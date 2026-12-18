@@ -5,6 +5,8 @@
 !frontend/**
 !deploy/
 !deploy/nginx.conf
+!deploy/render-ingress.sh
+!deploy/web-entrypoint.sh
 !deploy/api-entrypoint.sh
 **/target
 **/node_modules

@@ -1,9 +1,9 @@
-use crate::core::*;
+use crate::{core::*, sites::Site};
 use axum::{
     extract::{ConnectInfo, Path, State},
     http::{header, HeaderMap},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use chrono::{NaiveDate, Utc};
 use serde_json::{json, Value};
@@ -53,6 +53,7 @@ pub async fn setup(
 }
 pub async fn login(
     State(s): State<App>,
+    Extension(site): Extension<Site>,
     ConnectInfo(ip): ConnectInfo<SocketAddr>,
     Json(v): J,
 ) -> Result<Response, Error> {
@@ -101,9 +102,10 @@ pub async fn login(
     sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO sessions VALUES($1,$2,now()+interval '12 hours')")
+    sqlx::query("INSERT INTO sessions(token_digest,user_id,expires_at,site_key) VALUES($1,$2,now()+interval '12 hours',$3)")
         .bind(digest(&t))
         .bind(id)
+        .bind(site.key())
         .execute(&mut *tx)
         .await?;
     audit(&mut tx, Some(id), "auth.login", id).await?;
@@ -114,32 +116,34 @@ pub async fn login(
     let mut r = Json(user_json(&s, id).await?).into_response();
     r.headers_mut().insert(
         header::SET_COOKIE,
-        format!(
-            "lab_session={}; Max-Age=43200; Path=/; SameSite=Strict; HttpOnly{}",
-            t,
-            if s.secure { "; Secure" } else { "" }
-        )
-        .parse()
-        .unwrap(),
+        session_cookie(&s, &site, &t).parse().unwrap(),
     );
     Ok(r)
 }
-pub async fn logout(State(s): State<App>, h: HeaderMap) -> Result<Response, Error> {
-    if let Some(t) = cookie_token(&h) {
-        sqlx::query("DELETE FROM sessions WHERE token_digest=$1")
-            .bind(digest(t))
-            .execute(&s.pool)
-            .await?;
+pub fn session_cookie(_s: &App, site: &Site, token: &str) -> String {
+    format!(
+        "{}={}; Max-Age={}; Path={}; SameSite=Strict; HttpOnly{}",
+        site.cookie_name(),
+        token,
+        if token.is_empty() { 0 } else { 43200 },
+        site.cookie_path(),
+        if site.secure() { "; Secure" } else { "" }
+    )
+}
+pub async fn logout(
+    State(s): State<App>,
+    Extension(site): Extension<Site>,
+    h: HeaderMap,
+) -> Result<Response, Error> {
+    if let Some(t) = cookie_token(&h, site.cookie_name()) {
+        sqlx::query("DELETE FROM sessions WHERE token_digest=$1 AND (site_key=$2 OR ($3 AND site_key IS NULL))")
+            .bind(digest(t)).bind(site.key()).bind(s.sites.legacy_root())
+            .execute(&s.pool).await?;
     }
     let mut r = ok().into_response();
     r.headers_mut().insert(
         header::SET_COOKIE,
-        format!(
-            "lab_session=; Path=/; Max-Age=0; SameSite=Strict; HttpOnly{}",
-            if s.secure { "; Secure" } else { "" }
-        )
-        .parse()
-        .unwrap(),
+        session_cookie(&s, &site, "").parse().unwrap(),
     );
     Ok(r)
 }

@@ -32,6 +32,8 @@ services:
       LAB_BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
       LAB_MASTER_KEY_FILE: /run/secrets/master_key
       PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-http://127.0.0.1:18080}"
+      PUBLIC_BASE_PATH: "${PUBLIC_BASE_PATH:-/}"
+      PUBLIC_SITES: "${PUBLIC_SITES:-[]}"
       LAB_COOKIE_SECURE: "${LAB_COOKIE_SECURE:-false}"
       LAB_STORAGE_ROOT: /var/lib/lab/attachments
     secrets: [db_password, bootstrap_token, master_key]
@@ -55,6 +57,10 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    environment:
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-http://127.0.0.1:18080}"
+      PUBLIC_BASE_PATH: "${PUBLIC_BASE_PATH:-/}"
+      PUBLIC_SITES: "${PUBLIC_SITES:-[]}"
     ports: ["127.0.0.1:${LAB_HTTP_PORT:-18080}:8080"]
     read_only: true
     cap_drop: [ALL]
@@ -62,7 +68,7 @@ services:
     tmpfs: ["/tmp:size=64m,mode=1777"]
     networks: [app]
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
       interval: 15s
       timeout: 5s
       retries: 10

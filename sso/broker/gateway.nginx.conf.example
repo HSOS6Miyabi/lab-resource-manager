@@ -1,7 +1,9 @@
-# Example only: mount an upstream that supports this base path under the portal's SAME ORIGIN.
-# Do not expose that upstream directly, or it can be reached without this gate.
-# Include in the server block of a TLS portal reverse proxy.
-location ^~ /tools/analysis/ {
+# Example only: same HTTPS server name as a configured public profile. Here its
+# prefix is /lab; for nested prefixes change both lines marked PROFILE.
+# For a root profile use /tools/analysis/ and omit the empty prefix header.
+# Keep lab-api-internal and isolated-analysis-internal inaccessible directly;
+# API must trust this proxy's source address, not client-provided header values.
+location ^~ /lab/tools/analysis/ {                    # PROFILE
     auth_request /_lab_auth_analysis;
     auth_request_set $verified_lab_user $upstream_http_x_lab_user;
     proxy_set_header X-Lab-User $verified_lab_user;
@@ -15,6 +17,8 @@ location = /_lab_auth_analysis {
     proxy_method GET;
     proxy_pass_request_body off;
     proxy_set_header Content-Length "";
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Lab-Public-Base-Path /lab;      # PROFILE; set a literal
     proxy_set_header Cookie $http_cookie;
     # Mounted read-only by the operator, mode 0400: contains ONLY
     # proxy_set_header Authorization "Bearer ...";

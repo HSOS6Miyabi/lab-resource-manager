@@ -36,3 +36,9 @@
 | [LDAP 高可用](../ldap-ha/README.zh-CN.md) | OpenLDAP 主库单写、只读复制配 Rust 门禁。3 项原生单测、真实双 LDAPS 18 项回环检查通过，包括滞后隔离、过期、新旧会话拦截。Compose 配置语法通过。 | 无 Docker 守护进程启动验收，未在实际受管 SSSD/PAM/sshd 上登录；不自动提升备库写权限。 |
 | [Windows 原生客户端](../windows-rdp/README.zh-CN.md) | Rust 合成策略 14 项通过（包含 SID 名称解析回归），实际 x64 Windows 目标成功链接 PE，导入表核对 NetUser/NetLocalGroup 系统接口。受管账号绑定既有 SID，不接管同名账号；凭据代次变化后停止续租。 | Windows NLA 登录、真实 SAM 运维与权限、到期和撤权生效仍待 Windows 真机或隔离虚机验证；不是 AD 或无密码原生 RDP SSO。 |
 | SSO、打包和源码 | SSO 基线合成协议三类及 Rust 6 项测试仍作为组件证据。确认为 Rust/PG 主程序及 Linux/Windows 原生组件的源码检查点；Python 测试脚本及历史 PowerShell 不属于原生运行时。旧 Linux 公告需求继续暂停，不新增实现。 | 不代表所有镜像已经构建并启动或测试过生产。 |
+
+## 增量：同一 PostgreSQL 的多入口方案（整合中）
+
+[部署说明](PUBLIC_ENTRANCES.zh-CN.md)新增 `PUBLIC_ORIGIN`、`PUBLIC_BASE_PATH` 和 `PUBLIC_SITES` 白名单配置；按入口限制会话、Cookie、CSRF 及 OIDC 回调，同一数据库的数据可见性仍由业务授权决定。邮件统一采用主入口，邀请码采用实际创建入口；PAM 保持逐主机令牌与专用 HTTPS，测试栈不能复用生产目录的文件密钥。
+
+当前已有后端真实 PG 及 SMTP 合成回归、前端独立浏览器套件（261 项流程检查）。另有 [多入口 SSO 合成验收](../sso/evidence/MULTISITE-ACCEPTANCE.zh-CN.md)，包括三个入口和默认根部署分别完整重跑。真实 Nginx TLS、Chromium、Rust 和同一 PostgreSQL 17 通过双根、`/lab/`＋根、`/team/lab/`＋根三组合成验收：每组 13 个检查项（双根的两项子路径专属检查不适用）、8 张 390px 审核截图。验证实际源与路径、跨入口 Cookie/CSRF、邀请到同一数据库、邮件主入口、AVIF WASM 和重置后旧会话失效。截图、证书和凭据不入仓库；不代表 Docker 容器启动、真实 SSH/PAM、外部账户或生产公网域名已经验收。

@@ -69,7 +69,7 @@ impl ServiceState {
         root: PathBuf,
     ) -> crate::Result<Self> {
         let key: [u8; 32] = key.try_into().map_err(|_| ServiceError::Config)?;
-        let mut u = Url::parse(&public_origin).map_err(|_| ServiceError::Config)?;
+        let u = Url::parse(&public_origin).map_err(|_| ServiceError::Config)?;
         if u.host_str().is_none()
             || !matches!(u.scheme(), "http" | "https")
             || !u.username().is_empty()
@@ -80,14 +80,30 @@ impl ServiceState {
         {
             return Err(ServiceError::Config);
         }
-        u.set_path("");
+        let normalized = u.to_string();
+        let path = u.path().strip_suffix('/').unwrap_or(u.path());
+        if path.len() > 160
+            || (!path.is_empty()
+                && !path.split('/').skip(1).all(|part| {
+                    part.bytes()
+                        .next()
+                        .is_some_and(|b| b.is_ascii_alphanumeric())
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                }))
+            || normalized.strip_suffix('/').unwrap_or(&normalized)
+                != public_origin.strip_suffix('/').unwrap_or(&public_origin)
+        {
+            return Err(ServiceError::Config);
+        }
         Ok(Self {
             directory_reset: None,
             blob_cache: Arc::default(),
             smtp_cache: Arc::default(),
             pool,
             master: Arc::new(Zeroizing::new(key)),
-            origin: u.to_string().trim_end_matches('/').to_owned(),
+            origin: normalized.trim_end_matches('/').to_owned(),
             root,
         })
     }

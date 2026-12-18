@@ -138,6 +138,14 @@ export async function identityForm() {
     api("/admin/sso/broker").catch(() => null),
   ]);
   const rows = arr(map);
+  const callbacks = [
+    ...new Set(
+      [
+        s.redirect_uri,
+        ...(Array.isArray(s.redirect_uris) ? s.redirect_uris : []),
+      ].filter((v) => typeof v === "string" && v),
+    ),
+  ];
   return (
     '<div class="stack"><section><h3>OpenID Connect 登录</h3><p class="muted">使用受信任的身份提供方；外部身份按主体标识绑定，不按邮箱自动合并。</p>' +
     form(
@@ -157,6 +165,14 @@ export async function identityForm() {
         ">启用统一登录入口</label>",
       "保存认证配置",
     ) +
+    (callbacks.length
+      ? field("oidc_callback_urls", "精确回调地址", {
+          type: "textarea",
+          value: callbacks.join("\n"),
+          attrs: 'readonly spellcheck="false"',
+          help: "逐条登记到身份提供方。不同站点的回调互不替用。",
+        }) + button("copy-oidc-callbacks", "复制回调地址", "secondary")
+      : "") +
     "</section>" +
     (broker
       ? '<hr class="divider"><section><h3>Keycloak 应用注册</h3><p class="muted">复用上方签发者所属的 Keycloak realm。仅配置受限的服务账号，不使用个人管理员密码。' +

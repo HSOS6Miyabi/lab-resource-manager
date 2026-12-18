@@ -1,13 +1,13 @@
 //! Axum adapter included by the control plane; never exposes provider client secrets to browsers.
 #[path = "broker_adapter.rs"]
 mod managed;
-use crate::core::*;
+use crate::{core::*, sites::Site};
 use axum::{
     extract::{ConnectInfo, Path, Query, State},
     http::{header, HeaderMap},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -25,21 +25,29 @@ fn provider_err(e: lab_sso::Failure) -> Error {
 fn unconfigured() -> Error {
     Error::new(503, "sso_off", "单点登录未启用")
 }
-fn cookie(s: &App) -> &'static str {
-    if s.secure {
-        "__Host-lab_oidc"
-    } else {
-        "lab_oidc_dev"
-    }
+/// The verified profile is inserted by the global guard, never from forwarding headers here.
+const CALLBACK_PATH: &str = "api/v1/auth/oidc/callback";
+fn callback_url(site: &Site) -> String {
+    format!("{}{}", site.root_url(), CALLBACK_PATH)
 }
-fn mkcookie(s: &App, v: &str, age: u64) -> String {
+fn cookie(site: &Site) -> String {
+    let name = match (site.secure(), site.base_path.is_empty()) {
+        (true, true) => "__Host-lab_oidc",
+        (true, false) => "__Secure-lab_oidc",
+        _ => "lab_oidc_dev",
+    };
+    // Also disambiguate multiple nested prefixes on a single public origin.
+    format!("{name}-{}", hex::encode(&digest(&site.key())[..16]))
+}
+fn mkcookie(site: &Site, v: &str, age: u64) -> String {
     format!(
-        "{}={v}; Max-Age={age}; Path=/; SameSite=Lax; HttpOnly{}",
-        cookie(s),
-        if s.secure { "; Secure" } else { "" }
+        "{}={v}; Max-Age={age}; Path={}; SameSite=Lax; HttpOnly{}",
+        cookie(site),
+        site.cookie_path(),
+        if site.secure() { "; Secure" } else { "" }
     )
 }
-async fn config(s: &App) -> Result<(lab_sso::Config, i64), Error> {
+async fn config(s: &App, site: &Site) -> Result<(lab_sso::Config, i64), Error> {
     let (issuer,client_id,cipher,generation):(String,String,Vec<u8>,i64)=sqlx::query_as("SELECT issuer,client_id,client_secret_cipher,generation FROM oidc_provider WHERE id=1 AND enabled AND client_secret_cipher IS NOT NULL").fetch_optional(&s.pool).await?.ok_or_else(unconfigured)?;
     let secret = s
         .svc
@@ -50,8 +58,8 @@ async fn config(s: &App) -> Result<(lab_sso::Config, i64), Error> {
             issuer,
             client_id,
             client_secret: secret.to_string(),
-            redirect_uri: format!("{}/api/v1/auth/oidc/callback", s.origin),
-            dev_loopback: !s.secure,
+            redirect_uri: callback_url(site),
+            dev_loopback: !site.secure(),
         },
         generation,
     ))
@@ -64,22 +72,23 @@ async fn status(State(s): State<App>) -> R {
 }
 async fn start(
     State(s): State<App>,
+    Extension(site): Extension<Site>,
     ConnectInfo(ip): ConnectInfo<SocketAddr>,
 ) -> Result<Response, Error> {
     throttle(&s, format!("oidc-start:{}", ip.ip()), 60, 60)?;
-    let (cfg, gen) = config(&s).await?;
+    let (cfg, gen) = config(&s, &site).await?;
     let flow = lab_sso::start(&cfg).await.map_err(provider_err)?;
     let b = token();
     let mut tx = s.pool.begin().await?;
     sqlx::query("DELETE FROM oidc_login_flow WHERE expires_at<=now()")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO oidc_login_flow(state_hash,browser_hash,nonce,verifier,generation,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '5 minutes')").bind(digest(&flow.state)).bind(digest(&b)).bind(flow.nonce).bind(flow.verifier).bind(gen).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO oidc_login_flow(state_hash,browser_hash,nonce,verifier,generation,site_key,expires_at) VALUES($1,$2,$3,$4,$5,$6,now()+interval '5 minutes')").bind(digest(&flow.state)).bind(digest(&b)).bind(flow.nonce).bind(flow.verifier).bind(gen).bind(site.key()).execute(&mut *tx).await?;
     tx.commit().await?;
     let mut r = Redirect::to(&flow.location).into_response();
     r.headers_mut().append(
         header::SET_COOKIE,
-        mkcookie(&s, &b, 300)
+        mkcookie(&site, &b, 300)
             .parse()
             .map_err(|_| Error::internal())?,
     );
@@ -96,26 +105,19 @@ struct Callback {
 }
 async fn callback(
     State(s): State<App>,
+    Extension(site): Extension<Site>,
     ConnectInfo(ip): ConnectInfo<SocketAddr>,
     h: HeaderMap,
     Query(q): Query<Callback>,
 ) -> Result<Response, Error> {
     throttle(&s, format!("oidc-callback:{}", ip.ip()), 120, 60)?;
-    let b = h
-        .get(header::COOKIE)
-        .and_then(|s| s.to_str().ok())
-        .and_then(|h| {
-            h.split(';')
-                .filter_map(|kv| kv.trim().split_once('='))
-                .find(|(k, v)| *k == cookie(&s) && v.len() == 64)
-                .map(|(_, v)| v)
-        })
-        .ok_or_else(Error::unauth)?;
+    let cookie_name = cookie(&site);
+    let b = cookie_token(&h, &cookie_name).ok_or_else(Error::unauth)?;
     if q.state.is_empty() || q.state.len() > 512 {
         return Err(Error::unauth());
     }
-    let (nonce,verifier,gen):(String,String,i64)=sqlx::query_as("DELETE FROM oidc_login_flow WHERE state_hash=$1 AND browser_hash=$2 AND expires_at>now() RETURNING nonce,verifier,generation").bind(digest(&q.state)).bind(digest(b)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
-    let (c, current) = config(&s).await?;
+    let (nonce,verifier,gen):(String,String,i64)=sqlx::query_as("DELETE FROM oidc_login_flow WHERE state_hash=$1 AND browser_hash=$2 AND site_key=$3 AND expires_at>now() RETURNING nonce,verifier,generation").bind(digest(&q.state)).bind(digest(b)).bind(site.key()).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
+    let (c, current) = config(&s, &site).await?;
     if current != gen || q.iss.as_ref().is_some_and(|iss| iss != &c.issuer) || q.error.is_some() {
         return Err(Error::unauth());
     }
@@ -125,30 +127,25 @@ async fn callback(
     let mut tx = s.pool.begin().await?;
     let id:i64=sqlx::query_scalar("SELECT u.id FROM oidc_subject_link l JOIN users u ON u.id=l.user_id JOIN oidc_provider p ON p.id=1 AND p.enabled AND p.issuer=l.issuer WHERE l.issuer=$1 AND l.subject=$2 AND p.generation=$3 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) FOR SHARE OF u,l,p").bind(&verified.issuer).bind(&verified.subject).bind(gen).fetch_optional(&mut *tx).await?.ok_or_else(Error::forbidden)?;
     let t = token();
-    sqlx::query("INSERT INTO sessions(token_digest,user_id,expires_at) VALUES($1,$2,now()+interval '12 hours')").bind(digest(&t)).bind(id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO sessions(token_digest,user_id,expires_at,site_key) VALUES($1,$2,now()+interval '12 hours',$3)").bind(digest(&t)).bind(id).bind(site.key()).execute(&mut *tx).await?;
     audit(&mut tx, Some(id), "sso.login", id).await?;
     tx.commit().await?;
-    let mut r = Redirect::to("/").into_response();
+    let mut r = Redirect::to(&site.root_url()).into_response();
     r.headers_mut()
         .insert("referrer-policy", "no-referrer".parse().unwrap());
     r.headers_mut()
-        .append(header::SET_COOKIE, mkcookie(&s, "", 0).parse().unwrap());
+        .append(header::SET_COOKIE, mkcookie(&site, "", 0).parse().unwrap());
     r.headers_mut().append(
         header::SET_COOKIE,
-        format!(
-            "lab_session={t}; Max-Age=43200; Path=/; SameSite=Strict; HttpOnly{}",
-            if s.secure { "; Secure" } else { "" }
-        )
-        .parse()
-        .unwrap(),
+        crate::accounts::session_cookie(&s, &site, &t).parse().map_err(|_| Error::internal())?,
     );
     Ok(r)
 }
-async fn get_cfg(State(s): State<App>, h: HeaderMap) -> R {
+async fn get_cfg(State(s): State<App>, Extension(site): Extension<Site>, h: HeaderMap) -> R {
     administrator(&s, &h).await?;
     let (e,i,c,set):(bool,String,String,bool)=sqlx::query_as("SELECT enabled,issuer,client_id,client_secret_cipher IS NOT NULL FROM oidc_provider WHERE id=1").fetch_one(&s.pool).await?;
     Ok(Json(
-        json!({"enabled":e,"issuer":i,"client_id":c,"client_secret_set":set,"redirect_uri":format!("{}/api/v1/auth/oidc/callback",s.origin)}),
+        json!({"enabled":e,"issuer":i,"client_id":c,"client_secret_set":set,"redirect_uri":callback_url(&site),"redirect_uris":s.sites.all().iter().map(callback_url).collect::<Vec<_>>()}),
     ))
 }
 async fn set_cfg(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
@@ -183,15 +180,17 @@ async fn set_cfg(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
         return Err(Error::bad("更换身份提供方或客户端后，请重新填写密钥"));
     }
     if enabled {
-        lab_sso::Config {
-            issuer: issuer.into(),
-            client_id: client.into(),
-            client_secret: "configured".into(),
-            redirect_uri: format!("{}/api/v1/auth/oidc/callback", s.origin),
-            dev_loopback: !s.secure,
+        for site in s.sites.all() {
+            lab_sso::Config {
+                issuer: issuer.into(),
+                client_id: client.into(),
+                client_secret: "configured".into(),
+                redirect_uri: callback_url(site),
+                dev_loopback: !site.secure(),
+            }
+            .check()
+            .map_err(provider_err)?;
         }
-        .check()
-        .map_err(provider_err)?;
     }
     sqlx::query("UPDATE oidc_provider SET issuer=$1,client_id=$2,client_secret_cipher=$3,enabled=$4,generation=generation+1 WHERE id=1").bind(issuer).bind(client).bind(cipher).bind(enabled).execute(&mut *tx).await?;
     audit(&mut tx, Some(a), "sso.config.updated", "provider").await?;
@@ -325,11 +324,27 @@ async fn gateway_check(State(s): State<App>, h: HeaderMap) -> Result<Response, E
         .insert("x-lab-user", name.parse().map_err(|_| Error::internal())?);
     Ok(out)
 }
+async fn callback_privacy(mut response: Response) -> Response {
+    // Apply on rejection as well as successful redirects. Even a failed callback
+    // can have a short-lived authorization code in the request URL.
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        axum::http::HeaderValue::from_static("no-referrer"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/auth/oidc/status", get(status))
         .route("/auth/oidc/start", get(start))
-        .route("/auth/oidc/callback", get(callback))
+        .route(
+            "/auth/oidc/callback",
+            get(callback).layer(axum::middleware::map_response(callback_privacy)),
+        )
         .route("/admin/sso/config", get(get_cfg).put(set_cfg))
         .route(
             "/admin/sso/broker",

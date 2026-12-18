@@ -38,6 +38,7 @@ import {
 import { wireAvatar, cleanAvatar } from "./avatar.js";
 import { allItems } from "./grid.js";
 import { wireHomeTemplate } from "./linux-home.js";
+import { apiUrl, invitationUrl } from "./app-location.js";
 import { notificationKeys, wireStorage } from "./service-settings.js";
 import { canVisitAdmin, managerLanding, isGlobalAdmin } from "./roles.js";
 const app = document.getElementById("app"),
@@ -224,7 +225,9 @@ async function wireOidc(now) {
         .querySelector(".auth-foot")
         ?.insertAdjacentHTML(
           "beforebegin",
-          '<a class="secondary" style="margin-top:12px;width:100%" href="/api/v1/auth/oidc/start">使用统一身份登录</a>',
+          '<a class="secondary" style="margin-top:12px;width:100%" href="' +
+            esc(apiUrl("/auth/oidc/start")) +
+            '">使用统一身份登录</a>',
         );
   } catch {}
 }
@@ -329,7 +332,7 @@ async function wireProfile(now) {
     im.onload = () => {
       if (avatar.isConnected) avatar.prepend(im);
     };
-    im.src = "/api/v1/me/avatar?v=" + Date.now();
+    im.src = apiUrl("/me/avatar?v=" + Date.now());
   }
 }
 function mailStage(k) {
@@ -397,8 +400,8 @@ function wireDownloads(now) {
           const rows = arr(d)
             .map(
               (o) =>
-                '<a class="listitem" href="/api/v1/attachments/' +
-                id(o.id || o.uuid) +
+                '<a class="listitem" href="' +
+                esc(apiUrl("/attachments/" + id(o.id || o.uuid))) +
                 '" download>' +
                 esc(o.name || o.filename || "下载附件") +
                 "</a>",
@@ -725,8 +728,11 @@ document.addEventListener("click", async (e) => {
           '<button type="submit" class="secondary" data-intent="register">直接注册到 Keycloak</button>',
         );
       }
-    } else if (a === "copy-visible-value") {
-      const input = dialog.querySelector("[data-copy-value]");
+    } else if (a === "copy-visible-value" || a === "copy-oidc-callbacks") {
+      const input =
+        a === "copy-oidc-callbacks"
+          ? b.closest("section")?.querySelector("[name=oidc_callback_urls]")
+          : dialog.querySelector("[data-copy-value]");
       if (!input) throw Error("可复制内容已关闭。");
       try {
         await navigator.clipboard.writeText(input.value);
@@ -775,18 +781,10 @@ async function issueInvitation(data, autoCopy) {
   const v = await api("/admin/invitations", { method: "POST", body: data });
   let u;
   try {
-    u = new URL(v.url, window.location.origin);
+    u = invitationUrl(v.url);
   } catch {
     throw Error("邀请已创建，但服务器未返回可用链接。请撤销后重新生成。");
   }
-  if (
-    !["https:", "http:"].includes(u.protocol) ||
-    u.username ||
-    u.password ||
-    u.search ||
-    !/^#apply=[0-9a-f]{64}$/.test(u.hash)
-  )
-    throw Error("邀请已创建，但服务器未返回可用链接。请撤销后重新生成。");
   if (expected !== seq) return;
   app.querySelector("lab-data-grid[data-kind=invitations]")?.refresh();
   if (autoCopy && navigator.clipboard?.writeText) {
@@ -816,8 +814,8 @@ async function fileDialog(n) {
   const files = arr(r)
     .map(
       (o) =>
-        '<div class="listitem"><a href="/api/v1/attachments/' +
-        id(o.id || o.uuid) +
+        '<div class="listitem"><a href="' +
+        esc(apiUrl("/attachments/" + id(o.id || o.uuid))) +
         '" download>' +
         esc(o.name || o.filename || "附件") +
         "</a>" +

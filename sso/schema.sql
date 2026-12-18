@@ -6,8 +6,10 @@ CREATE TABLE IF NOT EXISTS oidc_provider (
 INSERT INTO oidc_provider(id) VALUES(1) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS oidc_login_flow (
  state_hash bytea PRIMARY KEY, browser_hash bytea NOT NULL, nonce text NOT NULL, verifier text NOT NULL,
- generation bigint NOT NULL, expires_at timestamptz NOT NULL
+ generation bigint NOT NULL, expires_at timestamptz NOT NULL, site_key text NOT NULL DEFAULT ''
 );
+-- Existing unbound five-minute flows cannot be resumed at any public profile.
+ALTER TABLE oidc_login_flow ADD COLUMN IF NOT EXISTS site_key text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS oidc_flow_expiry ON oidc_login_flow(expires_at);
 CREATE TABLE IF NOT EXISTS oidc_subject_link (
  id bigserial PRIMARY KEY, issuer text NOT NULL, subject text NOT NULL CHECK(length(subject) BETWEEN 1 AND 255),

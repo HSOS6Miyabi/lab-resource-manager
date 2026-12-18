@@ -172,7 +172,7 @@ pub async fn start(s: App) -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/v1/host/grants", get(crate::admin::host_grants))
         .fallback(|| async { Error::missing() })
         .layer(DefaultBodyLimit::max(8192))
-        .layer(middleware::from_fn_with_state(s.clone(), crate::guard))
+        .layer(middleware::from_fn(crate::host_guard))
         .with_state(s);
     let slots = Arc::new(tokio::sync::Semaphore::new(128));
     tokio::spawn(async move {

@@ -1,3 +1,4 @@
+import { apiUrl } from "./app-location.js";
 export const esc = (v) =>
   String(v ?? "").replace(
     /[&<>"']/g,
@@ -220,7 +221,7 @@ export async function api(path, opt = {}) {
     opt.body != null &&
     !(opt.body instanceof Blob) &&
     !(opt.body instanceof FormData);
-  const res = await fetch("/api/v1" + path, {
+  const res = await fetch(apiUrl(path), {
     credentials: "same-origin",
     method: opt.method || "GET",
     headers: {

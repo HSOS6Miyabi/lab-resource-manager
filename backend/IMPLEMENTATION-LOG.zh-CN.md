@@ -22,3 +22,8 @@
 ## 复现和交付
 `cargo build --locked` / `cargo test --locked`（在 backend）；系统集成按 `ACCEPTANCE.zh-CN.md` 中的 Docker/原生环境说明，以 `e2e/with-postgres.sh python3 backend/tests/<case>.py <binary>` 运行。用例只访问独立合成数据库；不需要用户凭据、群晖导出或生产主机。仓库应包含 Cargo.lock、所有源和合成夹具，不能包含测试证书私钥、生产密码、运行数据库或构建缓存。
 
+
+### 增量：同一个实例并行使用不同域名与子路径
+- `sites.rs` 保存静态可信入口的规范 origin/base_path，拒绝未配置或歧义请求。会话按入口绑定，登录/注销 cookie 作用域严格匹配；旧版单根兼容。健康检查和独立 PAM TLS 入口不依赖此标记。
+- `invitations.rs` 用实际创建入口生成邀请，`services/src/api/mod.rs` 保留主入口前缀，后台统一生成邮件 URL，无需从浏览器请求猜测。OIDC 在对应入口生成回调并约束一次性事务只能在同一个入口消费。
+- 验收：4 个 Rust 单测；PG 同时多入口、独立会话、错误域名/路径拒绝、真实 SMTP 捕获；原根路径/重启、旧模式数据库和独立 PAM TLS 全量回归。浏览器和真实代理层的报告单列。

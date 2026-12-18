@@ -5,6 +5,7 @@ Rust 后端、PostgreSQL、Web 管理和成员面板。服务器及应用权限�
 - [系统设计](docs/SYSTEM_DESIGN.zh-CN.md)
 - [实施台账](docs/IMPLEMENTATION_STATUS.zh-CN.md)
 - [Docker Compose 配置与部署](deploy/README.zh-CN.md)
+- [多域名和子路径部署](docs/PUBLIC_ENTRANCES.zh-CN.md)
 - [后端 API](backend/API.md)
 - [前端开发与测试](frontend/README.md)
 - [LDAP、Linux SSH 与 Windows RDP 接入](identity/README.zh-CN.md)

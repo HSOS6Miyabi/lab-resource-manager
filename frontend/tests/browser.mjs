@@ -8,13 +8,22 @@ import { createServer } from "node:http";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve, extname } from "node:path";
 import assert from "node:assert/strict";
+const mount = process.env.APP_MOUNT || "/";
+assert.match(mount, /^\/(?:[a-z0-9_-]+\/)*$/);
 const root = resolve("dist"),
   dir = resolve(process.env.SCREENSHOT_DIR || "test-output/visual");
 await mkdir(dir, { recursive: true });
 const server = createServer(async (req, res) => {
   try {
-    const p = new URL(req.url, "http://127.0.0.1").pathname,
-      loc = join(root, p === "/" ? "index.html" : p);
+    const u = new URL(req.url, "http://127.0.0.1");
+    if (mount !== "/" && u.pathname === mount.slice(0, -1)) {
+      res.writeHead(308, { Location: mount + u.search });
+      res.end();
+      return;
+    }
+    if (!u.pathname.startsWith(mount)) throw Error();
+    const p = u.pathname.slice(mount.length),
+      loc = join(root, p || "index.html");
     if (!loc.startsWith(root + "/")) throw Error();
     res.setHeader(
       "content-type",
@@ -32,7 +41,8 @@ const server = createServer(async (req, res) => {
   }
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
-const base = "http://127.0.0.1:" + server.address().port;
+const localOrigin = "http://127.0.0.1:" + server.address().port;
+const base = localOrigin + mount.slice(0, -1);
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM_BIN || "/tmp/chromium",
   headless: true,
@@ -50,6 +60,17 @@ try {
     });
     await cv.grantPermissions(["clipboard-read", "clipboard-write"]);
     page = await cv.newPage();
+    page.on("request", (request) => {
+      const u = new URL(request.url());
+      if (
+        u.origin === localOrigin &&
+        !u.pathname.startsWith(mount) &&
+        u.pathname !== mount.slice(0, -1)
+      )
+        errors.push("Request escaped the mount: " + u.pathname);
+    });
+    const verifyToken = randomBytes(32).toString("hex"),
+      resetToken = randomBytes(32).toString("hex");
     const inviteToken = randomBytes(32).toString("hex");
     const departments = [
       {
@@ -104,6 +125,7 @@ try {
           description: "计算服务",
           kind: "server",
           instructions: "连接地址：compute.example.test，端口 22",
+          url: "https://application.fixture.invalid/path/view",
           active: true,
         },
         {
@@ -139,7 +161,7 @@ try {
     await page.route("**/api/v1/**", async (rt) => {
       const req = rt.request(),
         z = new URL(req.url()),
-        p = z.pathname.replace("/api/v1", ""),
+        p = z.pathname.slice((mount + "api/v1").length),
         m = req.method();
       let body = {};
       if (req.headers()["content-type"]?.includes("application/json"))
@@ -184,7 +206,19 @@ try {
           body: JSON.stringify({ error: { message: msg, code: reason } }),
         });
       if (p === "/setup") return ok({ initialized: true });
-      if (p === "/auth/oidc/status") return ok({ enabled: false });
+      if (!z.pathname.startsWith(mount + "api/v1/")) {
+        errors.push("API escaped mount: " + z.pathname);
+        return err(404, "mount");
+      }
+      if (p === "/auth/oidc/status") return ok({ enabled: true });
+      if (p === "/auth/verify-email") {
+        assert.equal(body.token, verifyToken);
+        return ok({ ok: true });
+      }
+      if (p === "/auth/reset-password") {
+        assert.equal(body.token, resetToken);
+        return ok({ ok: true });
+      }
       if (p === "/public/mail-capabilities")
         return ok({ password_reset: true, email_verification: true });
       if (p === "/auth/login") {
@@ -222,7 +256,8 @@ try {
         );
         return ok({
           id: 1,
-          url: base + "/#apply=" + inviteToken,
+          url:
+            "https://canonical-primary.fixture.invalid/#apply=" + inviteToken,
           department_id: 81,
           department_name: departments[0].name,
           expires_at: "2030-01-01T00:00:00Z",
@@ -333,7 +368,8 @@ try {
       }
       if (p === "/admin/sso/apps/2/gate-token")
         return ok({ token: fixtureToken });
-      if (p.includes("/attachments")) return list([]);
+      if (p.includes("/attachments"))
+        return list([{ id: "attachment-fixture", name: "测试说明书.txt" }]);
       if (p === "/admin/audit")
         return list([
           {
@@ -405,7 +441,18 @@ try {
       await page.locator("[data-testid=submit-login]").click();
       await page.waitForFunction(() => document.querySelector(".frame"));
     };
+    if (mount !== "/") {
+      await page.goto(base + "#/login");
+      await page.getByTestId("submit-login").waitFor();
+      assert.equal(new URL(page.url()).pathname, mount);
+    }
     await open("login");
+    assert.equal(
+      await page
+        .getByRole("link", { name: "使用统一身份登录" })
+        .getAttribute("href"),
+      mount + "api/v1/auth/oidc/start",
+    );
     await snap("login");
     assert.equal(
       await page.getByRole("link", { name: "申请账号", exact: true }).count(),
@@ -558,6 +605,17 @@ try {
     await snap("resources");
     await page.getByRole("button", { name: "使用说明" }).click();
     await page.locator("dialog[open]").waitFor();
+    assert.equal(
+      await page.getByRole("link", { name: "打开资源" }).getAttribute("href"),
+      "https://application.fixture.invalid/path/view",
+    );
+    await page.getByRole("button", { name: "查看附件" }).click();
+    assert.equal(
+      await page
+        .getByRole("link", { name: "测试说明书.txt" })
+        .getAttribute("href"),
+      mount + "api/v1/attachments/attachment-fixture",
+    );
     await snap("resource-detail");
     await page.getByRole("button", { name: "关闭", exact: true }).click();
     await href("renew");
@@ -754,6 +812,23 @@ try {
     await page.goto(base + "/#apply=" + randomBytes(32).toString("hex"));
     await page.getByRole("heading", { name: "需要有效的邀请链接" }).waitFor();
     await snap("invalid-invitation");
+    if (width < 880 && (await page.locator("[data-a=menu]").count()))
+      await page.locator("[data-a=menu]").click();
+    await page.goto(base + "/#verify_email=" + verifyToken);
+    await page.getByTestId("submit-verify").click();
+    await page.getByRole("status").filter({ hasText: "邮箱已验证" }).waitFor();
+    assert(
+      new URL(page.url()).pathname === mount &&
+        !page.url().includes(verifyToken),
+    );
+    await page.goto(base + "/#reset_password=" + resetToken);
+    await page.getByLabel("新密码").fill(fixturePassword);
+    await page.getByTestId("submit-reset").click();
+    await page.getByRole("status").filter({ hasText: "密码已重置" }).waitFor();
+    assert(
+      new URL(page.url()).pathname === mount &&
+        !page.url().includes(resetToken),
+    );
 
     await cv.close();
   }
@@ -764,6 +839,7 @@ try {
       {
         test: "browser frontend synthetic API fixtures (not integration)",
         widths: [1366, 390, 360],
+        mount,
         steps: rec,
         errors,
       },

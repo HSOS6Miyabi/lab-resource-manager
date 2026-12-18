@@ -2,12 +2,17 @@ use crate::{admin::department_input, core::*, management};
 use axum::{
     extract::{ConnectInfo, Path, State},
     http::HeaderMap,
-    Json,
+    Extension, Json,
 };
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
-pub async fn create(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+pub async fn create(
+    State(s): State<App>,
+    Extension(site): Extension<crate::sites::Site>,
+    h: HeaderMap,
+    Json(v): J,
+) -> R {
     let sc = management_scope(&s, &h).await?;
     let dep = management::new_dep(sc, &v)?.ok_or_else(|| Error::bad("请选择邀请所属部门"))?;
     let days = v
@@ -30,7 +35,7 @@ pub async fn create(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     sqlx::query("INSERT INTO audit(actor_id,action,target,department_id) VALUES($1,'invitation.created',$2,$3)").bind(sc.actor()).bind(id.to_string()).bind(dep).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"id":id,"token":t,"url":format!("{}/#apply={}",s.origin,t),"department_id":dep,"department_name":name,"expires_at":expires}),
+        json!({"id":id,"token":t,"url":format!("{}#apply={}",site.root_url(),t),"department_id":dep,"department_name":name,"expires_at":expires}),
     ))
 }
 pub async fn checked(

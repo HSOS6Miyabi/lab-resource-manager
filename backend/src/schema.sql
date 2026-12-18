@@ -64,6 +64,7 @@ CREATE OR REPLACE FUNCTION allocate_lab_identity() RETURNS BIGINT LANGUAGE plpgs
         AND NOT EXISTS(SELECT 1 FROM directory_groups WHERE gid_number=n OR name='lab-u-'||n);
  END LOOP;RETURN n;END $$;
 CREATE INDEX IF NOT EXISTS users_gid ON users(gid_number);
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS site_key TEXT;
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
 
 

@@ -62,3 +62,18 @@
 - 服务器例外 > 全局值 > 目录的已有家目录 > `/home/<username>`。`GET /host/grants` 的顶层 `home_policy` 为合成的服务器/全局模板或 null；每条账号明确返回 `home_directory`、`directory_home`、`home_source`（server/global/directory/default）、`uid_number`、`gid_number`、`shell`、`ssh_public_keys` 及 `unix_groups: [{name,gid_number}]`。Unix 组来自导入的目录，或门户分配 UID/GID 时实际建立的私有 POSIX 组 `lab-u-<gid>`，不从业务权限推导 Linux 组。不补造迁移账号缺失的组。清单附数字 `credential_epoch` 供已授权主机判定先前凭据状态是否过时。只返回该服务器当前获授权且仍有效的成员。变更路径**不会搬迁或删除数据**，既有 LDAP 家目录保留；NSS/SSSD 和 PAM 会话初始化在主机上共同落实。
 - 可选独立 HTTPS 入口：`LAB_PAM_HTTPS_BIND`（例如 `0.0.0.0:8443`）、PEM 证书链 `LAB_PAM_TLS_CERT_FILE`、私钥 `LAB_PAM_TLS_KEY_FILE`。未配置不启用；部分配置、不匹配证书/密钥、占用端口会启动失败。只接受 TLS 1.2/1.3；验证方使用系统 CA 或指定可信 CA，验证服务器证书名称。业务 HTTP 端口以及伪造的转发头均不能启用 PAM 路由。生产须按域名配置证书/受限密钥挂载及主机 token，不将它们打包进镜像或提交。
 - 主机专用路由：`POST /api/v1/host/pam/auth` JSON `{username,uid_number,gid_number,password}`，`POST /api/v1/host/pam/account` 不带 password。Authorization 都用注册后只显示一次的本机资源 Bearer。TLS 同时提供 `GET /api/v1/host/grants`，不提供其他门户接口。账号检查成功仅返回 `{"ok":true}`；密码验证成功还包含数字 `user_id`、`resource_id` 和 `credential_epoch`，不创建会话、不返回密钥；同一 401 响应覆盖无授权、未知、UID/GID 不符、停用、过期、密码错误、token 无效。限流返回 429；需要目录但未配置/不可用时 503 且拒绝进入，无 PostgreSQL 密码回退。重复检查授权、账号版本和主机密钥，网络慢时撤权仍生效。仅记录结果和数字标识，不记录请求体或凭据。每次新的登录/账号检查生效，不声称会终止已存在的 OS 会话。
+
+### 一个实例，多个域名或 URL 子路径
+
+`PUBLIC_ORIGIN` 是主入口的浏览器源（协议、域名及必要的非默认端口，不含路径）；`PUBLIC_BASE_PATH` 是主入口的可选前缀（根可写 `/` 或留空）。`PUBLIC_SITES` 是附加入口 JSON 数组，元素为 `{"origin":"https://b.example.test","base_path":"/"}`，最多 15 个附加入口，全部共享 PostgreSQL 和账户、资源、审批。示例：
+
+```env
+PUBLIC_ORIGIN=https://a.example.test
+PUBLIC_BASE_PATH=/lab
+PUBLIC_SITES=[{"origin":"https://b.example.test","base_path":"/"}]
+LAB_COOKIE_SECURE=true
+```
+
+- 可信网关按真实访问的域名和路径匹配后，剥去前缀再转发后端，并覆盖 `Host` 为配置中的外部 authority、覆盖 `X-Lab-Public-Base-Path` 为规范 `/lab` 或根 `/`。不要直接暴露后端端口，也不要透传用户发来的入站标记。这些配置不是从 `Forwarded` 或任意 `X-Forwarded-*` 请求头解析的。网关必须先校验主机名及路径；错误组合或者多个标记在 API 返回 421。仅当单入口且在根时兼容省略标记。健康检查 `/healthz` 不需要门户标记。
+- 所有门户写请求，如有浏览器 `Origin`，须和已匹配入口完全相同。每个入口独立设置 host-only Cookie，Cookie 路径和清除路径相同。不同非根前缀使用不同 Cookie 名；数据库会话另绑定入口身份，修改 Cookie 名复制会话也不能跨入口。旧版无入口会话仅在单入口根模式保持读取兼容；多入口或子路径上线后需重新登录。通过 HTTPS 的入口强制发 Secure Cookie；开发用 HTTP 必须单独设置 `LAB_COOKIE_SECURE=false`。
+- 邀请链接用创建请求的有效入口，如在 B 站生成就链接到 B。出站 SMTP 邮件的登录、验证和重置链接统一用主入口（含前缀），与触发请求的域名无关。OIDC 为每个入口注册独立回调，详见 SSO 管理配置。主机 PAM 专用 TLS 服务始终使用自己原来的根路径，不读门户上下文/用户会话。

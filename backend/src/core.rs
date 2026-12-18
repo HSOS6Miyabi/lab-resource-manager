@@ -20,7 +20,8 @@ pub struct App {
     #[cfg(feature = "services")]
     pub svc: lab_services::api::ServiceState,
     pub bootstrap: Arc<Vec<u8>>,
-    pub origin: String,
+    pub sites: crate::sites::Sites,
+    #[cfg(feature = "sso")]
     pub secure: bool,
     pub lim: Arc<Mutex<HashMap<String, (Instant, usize)>>>,
     pub hash_slots: Arc<tokio::sync::Semaphore>,
@@ -231,18 +232,25 @@ pub fn list(v: Vec<Value>) -> J {
 pub fn ok() -> J {
     Json(json!({"ok":true}))
 }
-pub fn cookie_token(h: &HeaderMap) -> Option<&str> {
-    h.get("cookie")?
-        .to_str()
-        .ok()?
-        .split(';')
+pub fn cookie_token<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut matches = h
+        .get_all("cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
         .filter_map(|p| p.trim().split_once('='))
-        .find(|(k, v)| *k == "lab_session" && v.len() == 64)
-        .map(|(_, v)| v)
+        .filter(|(k, _)| *k == name);
+    let (_, t) = matches.next()?;
+    (matches.next().is_none()
+        && t.len() == 64
+        && t.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then_some(t)
 }
 pub async fn actor(s: &App, h: &HeaderMap) -> Result<(i64, String), Error> {
-    let t = cookie_token(h).ok_or_else(Error::unauth)?;
-    sqlx::query_as("SELECT u.id,u.role FROM sessions k JOIN users u ON u.id=k.user_id WHERE k.token_digest=$1 AND k.expires_at>now() AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)").bind(digest(t)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)
+    let site = s.sites.resolve(h).ok_or_else(Error::forbidden)?;
+    let t = cookie_token(h, site.cookie_name()).ok_or_else(Error::unauth)?;
+    sqlx::query_as("SELECT u.id,u.role FROM sessions k JOIN users u ON u.id=k.user_id WHERE k.token_digest=$1 AND (k.site_key=$2 OR ($3 AND k.site_key IS NULL)) AND k.expires_at>now() AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)").bind(digest(t)).bind(site.key()).bind(s.sites.legacy_root()).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)
 }
 pub async fn administrator(s: &App, h: &HeaderMap) -> Result<i64, Error> {
     let (a, r) = actor(s, h).await?;
@@ -333,8 +341,9 @@ impl ManagementScope {
 /// Fail closed: global is an explicit role, never a NULL department. Scope is freshly read from
 /// the database for this session, never from request payload, group membership or OIDC claims.
 pub async fn management_scope(s: &App, h: &HeaderMap) -> Result<ManagementScope, Error> {
-    let t = cookie_token(h).ok_or_else(Error::unauth)?;
-    let (id,role,dep):(i64,String,Option<i64>)=sqlx::query_as("SELECT u.id,u.role,u.department_id FROM sessions k JOIN users u ON u.id=k.user_id WHERE k.token_digest=$1 AND k.expires_at>now() AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date)").bind(digest(t)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
+    let site = s.sites.resolve(h).ok_or_else(Error::forbidden)?;
+    let t = cookie_token(h, site.cookie_name()).ok_or_else(Error::unauth)?;
+    let (id,role,dep):(i64,String,Option<i64>)=sqlx::query_as("SELECT u.id,u.role,u.department_id FROM sessions k JOIN users u ON u.id=k.user_id WHERE k.token_digest=$1 AND (k.site_key=$2 OR ($3 AND k.site_key IS NULL)) AND k.expires_at>now() AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date)").bind(digest(t)).bind(site.key()).bind(s.sites.legacy_root()).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
     match (role.as_str(), dep) {
         ("admin", _) => Ok(ManagementScope::Global(id)),
         ("department_admin", Some(d)) => Ok(ManagementScope::Department {

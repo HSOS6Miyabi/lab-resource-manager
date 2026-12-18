@@ -59,3 +59,6 @@ e2e/with-postgres.sh python3 backend/tests/schema_upgrade.py /absolute/path/to/l
 ### 独立 Linux 主机 HTTPS 接口和家目录策略
 通过 `e2e/with-postgres.sh python3 backend/tests/pam_https.py /absolute/path/to/lab-resource-manager` 启动一次性 PG、本地临时证书和真实 Rust TLS 服务；未信任该证书的请求失败。测试本地密码正/反例、资源凭据绑定、不同实际 UID/GID、停用、撤权和换发 token；对应账号检查禁止登录且响应一致。成功不会发门户会话，普通 HTTP 即使加转发头也没有 PAM 验证接口。核心 E2E 另验全局与服务器家目录优先级及清除、抗路径穿越、不覆盖之前目录、恢复时 PG 数据不变。应用层验证不等同于生产服务器装过 PAM/NSS、已实现全部目标发行版适配或实际迁移/移动过家目录；系统模块、安装包与主机实测见 identity 及独立 QA。
 
+
+### 多入口与子路径
+`backend/tests/multisite_e2e.py` 用同一 Rust 进程、真实一次性 PG、模拟可信网关的静态入口头与合成 SMTP 捕获验证。主入口 `/lab/`、第二域名根路径、第二域名独立子路径同时登录；邀请使用创建入口，SMTP 邮箱验证链接实际包含主入口前缀。拒绝未知 Host、错误路径、伪造转发头、外来 Origin、复制/改名复用的会话（包括同域不同前缀）。注销一个入口不注销其他入口。原有单根 HTTP/重启、上一版 PG 迁移及专用 PAM TLS 测试重新通过。反向代理和浏览器测试由部署 QA 另验，不能替代为此后端测试。

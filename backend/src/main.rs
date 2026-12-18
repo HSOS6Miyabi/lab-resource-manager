@@ -11,6 +11,7 @@ mod invitations;
 mod listing;
 mod management;
 mod pam;
+mod sites;
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
     middleware::{self, Next},
@@ -22,15 +23,28 @@ use core::*;
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
 use std::{env, sync::Arc, time::Duration};
-async fn guard(State(s): State<App>, req: Request, next: Next) -> Response {
+async fn guard(State(s): State<App>, mut req: Request, next: Next) -> Response {
+    let Some(site) = s.sites.resolve(req.headers()).cloned() else {
+        return Error::new(421, "unrecognized_public_site", "入口地址未配置").into_response();
+    };
+    req.extensions_mut().insert(site.clone());
+    request_guard(req, next, Some(&site.origin)).await
+}
+async fn host_guard(req: Request, next: Next) -> Response {
+    request_guard(req, next, None).await
+}
+async fn request_guard(req: Request, next: Next, origin: Option<&str>) -> Response {
     let unsafe_method = !matches!(
         *req.method(),
         axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
     );
     if unsafe_method {
         let h = req.headers();
-        if h.get("origin")
-            .is_some_and(|v| v.to_str().ok() != Some(s.origin.as_str()))
+        let mut origins = h.get_all("origin").iter();
+        if origins
+            .next()
+            .is_some_and(|v| origin.is_none() || v.to_str().ok() != origin)
+            || origins.next().is_some()
             || h.get("sec-fetch-site").is_some_and(|v| v == "cross-site")
         {
             return Err::<(), _>(Error::forbidden()).into_response();
@@ -106,13 +120,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("首次启动需设置不少于32字节的初始化令牌文件".into());
     }
-    let origin = env::var("PUBLIC_ORIGIN")
-        .unwrap_or_else(|_| "http://localhost:8080".to_string())
-        .trim_end_matches('/')
-        .to_owned();
-    let secure = env::var("LAB_COOKIE_SECURE")
-        .map(|v| v != "false")
-        .unwrap_or(true);
+    let require_https = env::var("LAB_COOKIE_SECURE").as_deref() != Ok("false");
+    let origin = env::var("PUBLIC_ORIGIN").unwrap_or_else(|_| {
+        if require_https {
+            "https://localhost:8080".to_owned()
+        } else {
+            "http://localhost:8080".to_owned()
+        }
+    });
+    let sites = sites::Sites::config(
+        &origin,
+        &env::var("PUBLIC_BASE_PATH").unwrap_or_default(),
+        &env::var("PUBLIC_SITES").unwrap_or_else(|_| "[]".into()),
+        require_https,
+    )?;
     #[cfg(feature = "services")]
     let svc = {
         let k = std::fs::read(env::var("LAB_MASTER_KEY_FILE")?)?;
@@ -124,7 +145,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let svc = lab_services::api::ServiceState::new(
             pool.clone(),
             &key,
-            origin.clone(),
+            sites.primary().root_url(),
             env::var("LAB_STORAGE_ROOT")
                 .unwrap_or_else(|_| "/var/lib/lab/blobs".into())
                 .into(),
@@ -148,8 +169,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(feature = "services")]
         svc,
         bootstrap: Arc::new(digest(&secret)),
-        origin,
-        secure,
+        #[cfg(feature = "sso")]
+        secure: require_https,
+        sites,
         lim: Default::default(),
         hash_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         dummy_hash: Arc::new(hash_sync(&token()).unwrap()),
@@ -259,6 +281,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "sso")]
     let api = api.merge(federation::routes());
     let api = api.with_state(s.clone()).merge(extensions::routes(&s));
+    let api = api
+        .layer(DefaultBodyLimit::max(128 * 1024))
+        .layer(middleware::from_fn_with_state(s.clone(), guard));
     let app = Router::new()
         .route(
             "/healthz",
@@ -271,9 +296,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
         )
         .with_state(s.clone())
-        .nest("/api/v1", api)
-        .layer(DefaultBodyLimit::max(128 * 1024))
-        .layer(middleware::from_fn_with_state(s.clone(), guard));
+        .nest("/api/v1", api);
     pam::start(s.clone()).await?;
     let listener = tokio::net::TcpListener::bind(
         env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),

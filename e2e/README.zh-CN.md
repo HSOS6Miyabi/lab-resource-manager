@@ -41,3 +41,6 @@ done
 在其上增加 `--pam-tls` 时，验收脚本生成两个一次性本机 CA，启动**真实** Rust 专用 TLS 监听器，验证正确主机密码、错误密码、正确密码但未获该主机授权、数字 ID 不匹配、禁用/撤权、证书 CA 与主机名校验等。普通 Web 网关返回 404，不接受此密码验证。结果见同轮 `pam-tls-receipt.json`。该结果不是本机操作系统 NSS/PAM 登录、sshd 真实登录或 Linux 家目录物理创建的证据，此三项由目标主机独立验收。
 
 为验证实际 TLS 授权名册可被 glibc NSS 使用，额外设置 `LAB_NSS_FIXTURE_MODULE` 为使用测试特性 `pam-fixture` 构建的独立 PAM/NSS 模块。脚本把真实 TLS 响应转换为测试进程私有的一次性租约，并用 `getent -s lab` 检查 UID/GID、家目录、Shell、主组、失效租约与撤权后的账号不可见；不写 /etc、/run 或真实账户。测试模块不得用于生产，实际常驻同步进程仍须在目标机安装并验收。
+
+## 多站点实际入口
+`ingress_multisite.py` 使用真实 Nginx、编译 Rust、全新 PG17、仅回环的两个站点名、合成 CA/证书和本地邮件转储。用 `with-postgres.sh` 启动，指定 `--prefix /lab` 或 `--prefix /team/lab`（`/` 双根），另需 `--dist` 指向实际 Vite bundle、`--api` 指向编译二进制、`--out` 新目录；沿用 `LAB_NGINX`、`LAB_NGINX_MIME`、`LAB_CHROME` 环境。只在合成 Chromium 任务的 IP 范围内信任临时测试证书所用 SPKI，普通用法不关闭客户端验签。SSO 三站路由、回调和防跨站状态的真实 Keycloak 单独由 `sso/tests/broker_e2e.py` 验证。

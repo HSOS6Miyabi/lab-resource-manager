@@ -28,5 +28,46 @@
         390
       ]
     }
-  ]
+  ],
+  "multisite_ingress": {
+    "synthetic_only": true,
+    "runtime": "actual Nginx TLS, Chromium, Rust and PG17",
+    "cohorts": [
+      {
+        "mounts": [
+          "/",
+          "/"
+        ],
+        "listed_checks": 13,
+        "verified_screenshots": 8,
+        "nonroot_only_checks": "not applicable; both sites served root"
+      },
+      {
+        "mounts": [
+          "/lab",
+          "/"
+        ],
+        "listed_checks": 13,
+        "verified_screenshots": 8,
+        "nonroot_only_checks": "tested"
+      },
+      {
+        "mounts": [
+          "/team/lab",
+          "/"
+        ],
+        "listed_checks": 13,
+        "verified_screenshots": 8,
+        "nonroot_only_checks": "tested"
+      }
+    ],
+    "screenshots": 24,
+    "rust_binary_sha256": "264f666069bccba8445dba996df6c200e830a07b3dc60e0169a3e1006a797fb4",
+    "vite_index_sha256": "dcf929185a8d9bea5490c9c32ae205841631fc644b40bc18b12604ff53d29239",
+    "not_verified": [
+      "Docker daemon",
+      "host PAM/SSH",
+      "production domains"
+    ]
+  }
 }
