@@ -116,7 +116,7 @@ pub(super) async fn change_email(
 ) -> Out {
     let a = actor(x)?;
     let addr = norm(&v.email)?;
-    let old: String = sqlx::query_scalar("SELECT email FROM users WHERE id=$1 AND state='active'")
+    let old: String = sqlx::query_scalar("SELECT COALESCE(email,'') FROM users WHERE id=$1 AND state='active'")
         .bind(a.user_id)
         .fetch_one(&s.pool)
         .await?;
@@ -172,7 +172,7 @@ pub(super) async fn verify(State(s): State<ServiceState>, Json(v): Json<TokenIn>
     let addr = row.get::<String, _>("address");
     let prev = row.get::<String, _>("prior_email");
     let n = sqlx::query(
-        "UPDATE users SET email=$2,email_verified=true WHERE id=$1 AND email=$3 AND state='active'",
+        "UPDATE users SET email=$2,email_verified=true WHERE id=$1 AND COALESCE(email,'')=$3 AND state='active'",
     )
     .bind(uid)
     .bind(&addr)
@@ -429,7 +429,7 @@ pub async fn notification_event(s: &ServiceState, event: MailEvent<'_>) -> crate
         let accepted = r.get::<String, _>("status") == "approved";
         if renewal && p.renewal || !renewal && !accepted && p.decline {
             queue(s,&format!("decision:{e}"),r.get("id"),&r.get::<String,_>("email"),if renewal{"renewal"}else{"decline"},
-  json!({"url":s.origin,"date":r.get::<Option<String>,_>("enddate").unwrap_or_default(),"accepted":accepted,"reason":r.get::<Option<String>,_>("decision_reason").unwrap_or_default()})).await?;
+  json!({"url":s.origin,"date":r.get::<Option<String>,_>("enddate").unwrap_or_else(|| "不限期".into()),"accepted":accepted,"reason":r.get::<Option<String>,_>("decision_reason").unwrap_or_default()})).await?;
         }
     }
     Ok(())
@@ -460,7 +460,7 @@ async fn deliver(s: &ServiceState, key: &str) -> crate::Result<()> {
     // At most one SMTP handoff, even across restarts. Acknowledgement loss becomes
     // 'unconfirmed', never an automatic second initial-password send.
     let mut tx = s.pool.begin().await.map_err(db)?;
-    let row=sqlx::query("SELECT e.kind,e.address,e.sealed,coalesce(u.email,'') AS email,coalesce(u.email_verified,false) AS email_verified,coalesce(u.password_changed,true) AS password_changed,a.status AS app_status,m.verified_at IS NOT NULL AS proof_verified,m.address AS proof_address FROM service_events e LEFT JOIN users u ON u.id=e.user_id LEFT JOIN applications a ON a.id=e.application_id LEFT JOIN service_application_emails m ON m.application_id=a.id WHERE e.event_key=$1 AND e.stage='pending' AND e.until>now() AND (u.state='active' OR (e.user_id IS NULL AND a.kind='new' AND lower(a.snapshot->>'email')=m.address)) FOR UPDATE OF e").bind(key).fetch_optional(&mut *tx).await.map_err(db)?;
+    let row=sqlx::query("SELECT e.kind,e.address,e.sealed,(u.expires_on IS NOT NULL AND e.event_key=('expires:'||u.id::text||':'||u.expires_on::text)) AS expiry_still_current,coalesce(u.email,'') AS email,coalesce(u.email_verified,false) AS email_verified,coalesce(u.password_changed,true) AS password_changed,a.status AS app_status,m.verified_at IS NOT NULL AS proof_verified,m.address AS proof_address FROM service_events e LEFT JOIN users u ON u.id=e.user_id LEFT JOIN applications a ON a.id=e.application_id LEFT JOIN service_application_emails m ON m.application_id=a.id WHERE e.event_key=$1 AND e.stage='pending' AND e.until>now() AND (u.state='active' OR (e.user_id IS NULL AND a.kind='new' AND lower(a.snapshot->>'email')=m.address)) FOR UPDATE OF e").bind(key).fetch_optional(&mut *tx).await.map_err(db)?;
     let Some(row) = row else { return Ok(()) };
     let addr = row.get::<String, _>("address");
     let kind = row.get::<String, _>("kind");
@@ -485,7 +485,9 @@ async fn deliver(s: &ServiceState, key: &str) -> crate::Result<()> {
         "initial_approval" => {
             p.approval && verified && addr == current && !row.get::<bool, _>("password_changed")
         }
-        "expiry" => p.expiry && verified && addr == current,
+        // A queued reminder for an old term must not be sent after a
+        // finite account is renewed or made unlimited.
+        "expiry" => p.expiry && verified && addr == current && row.get::<bool, _>("expiry_still_current"),
         "renewal" => p.renewal && verified && addr == current,
         "decline" => p.decline && verified && addr == current,
         "new_application" => p.new_application && verified && addr == current,

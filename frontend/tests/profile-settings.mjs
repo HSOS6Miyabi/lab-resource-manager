@@ -179,9 +179,9 @@ try {
         await page
           .getByText("管理员未启用邮箱验证", { exact: false })
           .waitFor();
-        assert.equal(await page.getByLabel("新邮箱").count(), 0);
+        assert.equal(await page.getByLabel("要验证的邮箱").count(), 0);
       } else {
-        await page.getByLabel("新邮箱").waitFor();
+        await page.getByLabel("要验证的邮箱").waitFor();
       }
       await page
         .getByText("目录同步：门户已保存，等待目录同步", { exact: true })

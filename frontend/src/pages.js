@@ -1,3 +1,5 @@
+import { termControl, termLabel } from "./account-term.js";
+import { allowedPrefill } from "./invitation-prefill.js";
 import { portalAuthShell, portalLanding } from "./portal-design.js";
 import {
   api,
@@ -105,7 +107,7 @@ export function shell(u, path, body) {
   );
 }
 const authShell = portalAuthShell;
-export function requestFields(labs, v = {}) {
+export function requestFields(labs, v = {}, labExempt = false) {
   return (
     '<div class="cols">' +
     field("real_name", "真实姓名", {
@@ -119,7 +121,9 @@ export function requestFields(labs, v = {}) {
       value: v.email,
       attrs: 'autocomplete="email" maxlength="254"',
     }) +
-    field("lab_id", "所在课题组", {
+    (labExempt
+      ? ""
+      : field("lab_id", "所在课题组", {
       type: "select",
       required: true,
       value: v.lab_id,
@@ -131,7 +135,7 @@ export function requestFields(labs, v = {}) {
           )
           .map((l) => [l.id, l.name]),
       ],
-    }) +
+    })) +
     field("student_level", "学生类别", {
       type: "select",
       required: true,
@@ -148,22 +152,17 @@ export function requestFields(labs, v = {}) {
       placeholder: "四位年份",
     }) +
     "</div>" +
-    field("expires_on", "预计使用时长", {
-      type: "date",
-      required: true,
-      value: v.expires_on,
-      help: "请填写合理的预计使用截止日期，通常为项目结题日期。",
-    }) +
+    termControl(v.expires_on) +
     field("reason", "申请理由", {
       required: true,
       type: "textarea",
       value: v.reason,
-      help: "请说明你需要用服务器做什么，以及为什么需要用到所选日期。",
+      help: "请说明资源用途和所申请使用时长的理由。",
       attrs: 'maxlength="3000"',
     })
   );
 }
-export async function authPage(path, token) {
+export async function authPage(path, token, suggestions = {}) {
   if (path === "setup")
     return authShell(
       heading(
@@ -218,7 +217,7 @@ export async function authPage(path, token) {
           : "") +
         (!labs.length
           ? '<p class="notice">暂无可选课题组，请联系发出邀请的管理员。</p>'
-          : form("apply", requestFields(labs), "提交申请")) +
+          : form("apply", requestFields(labs, allowedPrefill(suggestions, labs)), "提交申请")) +
         '<div class="auth-foot">' +
         link("login", "返回登录", "ghost") +
         "</div>",
@@ -276,10 +275,10 @@ export async function authPage(path, token) {
     heading("MEMBER ACCESS", "登录资源中心", "使用实验室账号查看已授权资源。") +
       form(
         "login",
-        field("username", "用户名", {
+        field("username", "用户名或邮箱", {
           required: true,
           attrs:
-            'autocomplete="username" autocapitalize="none" spellcheck="false"',
+            'autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="用户名或已验证邮箱"',
         }) +
           field("password", "密码", {
             type: "password",
@@ -333,7 +332,10 @@ export function histItem(h) {
           : "—",
     ) +
     "</p><p>预计使用时长：" +
-    esc(h.expires_on) +
+    esc(termLabel(h.expires_on)) +
+    (h.status === "approved" && Object.hasOwn(h.decision_term || {}, "expires_on")
+      ? "</p><p>核准使用时长：" + esc(termLabel(h.decision_term.expires_on))
+      : "") +
     '</p><p class="pre">申请理由：' +
     esc(h.reason) +
     "</p>" +
@@ -347,12 +349,19 @@ export function histItem(h) {
 }
 export async function memberPage(path, u) {
   if (path === "renew") {
-    const [l, h] = await Promise.all([
-      allItems("/me/labs").then((items) => ({ items })),
+    const [labs, h, latest] = await Promise.all([
+      allItems("/me/labs"),
       api("/me/applications?page=1&page_size=1&sort=id&order=desc"),
+      api("/me"),
     ]);
+    const current = currentUser(latest);
+    const labExempt = current.department_id === null;
     const last =
       arr(h).sort((a, b) => Number(b.id) - Number(a.id))[0]?.snapshot || {};
+    // A cleared, inactive or old-department lab is not a current selection.
+    const currentLab = labs.some((lab) => String(lab.id) === String(current.lab_id))
+      ? current.lab_id
+      : "";
     return (
       heading(
         "MEMBERSHIP",
@@ -360,15 +369,20 @@ export async function memberPage(path, u) {
         "按最新情况编辑，提交后不会覆盖原申请。",
       ) +
       '<div class="card">' +
-      form(
-        "renew",
-        requestFields(arr(l), {
-          ...last,
-          ...Object.fromEntries(Object.entries(u).filter(([, v]) => v != null)),
-          reason: "",
-        }),
-        "提交延期申请",
-      ) +
+      (labExempt ? '<p class="notice">暂无所属部门，不选择课题组。</p>' : "") +
+      (labs.length || labExempt
+        ? form(
+            "renew",
+            requestFields(labs, {
+              ...last,
+              ...Object.fromEntries(Object.entries(current).filter(([, v]) => v != null)),
+              lab_id: currentLab,
+              expires_on: Object.hasOwn(current, "expires_on") ? current.expires_on : last.expires_on,
+              reason: "",
+            }, labExempt),
+            "提交延期申请",
+          )
+        : '<p class="notice">你的部门暂无可选课题组，请联系管理员后再提交延期申请。</p>') +
       "</div>"
     );
   }
@@ -386,7 +400,7 @@ export async function memberPage(path, u) {
     );
   if (path === "profile") return profileSettings(u);
   return (
-    portalLanding(false, link("renew", "申请延期", "secondary") + '<span class="portal-expiry">账号有效至 <strong>' + esc(u.expires_on || "未指定") + '</strong></span>') +
+    portalLanding(false, link("renew", "申请延期", "secondary") + '<span class="portal-expiry">账号期限：<strong>' + esc(termLabel(u.expires_on)) + '</strong></span>') +
     (u.suggest_password_change
       ? '<div class="notice">迁移账号建议自行设置新密码，不影响登录。 ' +
         link("profile", "前往设置", "ghost") +

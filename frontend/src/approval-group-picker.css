@@ -1,0 +1,56 @@
+.approval-groups-hint {
+  font-size: 0.84rem;
+  color: var(--muted);
+  margin: 0;
+}
+.approval-groups-picked {
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  padding: 0.65rem;
+  background: var(--bg);
+}
+.approval-groups-picked p {
+  font-size: 0.84rem;
+  color: var(--muted);
+  margin: 0 0 0.4rem;
+}
+.approval-groups-picked ul {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+}
+.approval-groups-picked li {
+  max-width: 100%;
+  min-width: 0;
+}
+.approval-groups-picked button {
+  min-height: max(44px, var(--tap-target));
+  max-width: 100%;
+  gap: 0.55rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  line-height: 1.35;
+}
+.approval-groups .grant-picker,
+.approval-groups .picks,
+.approval-groups .picks label {
+  min-width: 0;
+}
+.approval-groups .picks {
+  align-content: start;
+}
+.approval-groups .picks label {
+  min-height: max(44px, var(--tap-target));
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.approval-groups .picks label input {
+  flex-shrink: 0;
+}
+.approval-groups .grant-picker-foot > .row {
+  gap: 0.45rem;
+}

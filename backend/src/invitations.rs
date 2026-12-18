@@ -98,6 +98,6 @@ pub async fn preference(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
 }
 pub async fn member_labs(State(s): State<App>, h: HeaderMap) -> R {
     let (id, _) = actor(&s, &h).await?;
-    let labs:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',l.id,'name',l.name) FROM labs l JOIN users u ON l.department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) WHERE u.id=$1 AND l.active ORDER BY l.name,l.id").bind(id).fetch_all(&s.pool).await?;
+    let labs:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',l.id,'name',l.name) FROM labs l JOIN users u ON l.department_id = lab_membership(u.role,u.department_id) WHERE u.id=$1 AND l.active ORDER BY l.name,l.id").bind(id).fetch_all(&s.pool).await?;
     Ok(list(labs))
 }

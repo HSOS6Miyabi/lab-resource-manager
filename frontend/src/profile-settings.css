@@ -182,6 +182,13 @@
   color: var(--muted);
   font-size: 13px;
 }
+.profile-current-email:has(+ .profile-email-status) {
+  margin-bottom: 8px;
+}
+.profile-email-status {
+  margin: 0 0 16px;
+  font-size: 13px;
+}
 .profile-keys {
   margin-bottom: 20px;
   display: grid;

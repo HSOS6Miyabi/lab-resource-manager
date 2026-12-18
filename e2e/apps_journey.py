@@ -43,7 +43,7 @@ def run_apps(i):
         dep_top=root.get_by_label('查看部门').bounding_box()['y']
         search_top=root.get_by_label('搜索应用').bounding_box()['y']
         assert abs(dep_top-search_top)<2,'Desktop filter controls must align.'
-    if page.viewport_size['width'] <= 350:
+    if page.viewport_size['width'] <= 480:
         wrap=root.locator('.table-wrap')
         assert wrap.evaluate("e=>e.scrollWidth<=e.clientWidth+1"),'App directory needs horizontal scrolling on narrow screen.'
         box=wrap.bounding_box()

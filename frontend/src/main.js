@@ -1,4 +1,8 @@
 import "./style.css";
+import "./account-term.css";
+import { readTerm, toggleTerm } from "./account-term.js";
+import { appendPrefill, parsePrefill } from "./invitation-prefill.js";
+import { invitationBuilder, wireInviteBuilders, readSuggestions } from "./invitation-builder.js";
 import "./grid.css";
 import "./portal-design.css";
 import "./profile-settings.css";
@@ -68,6 +72,10 @@ function close() {
   if (dialog.open) dialog.close();
   dialog.replaceChildren();
 }
+wireInviteBuilders(document);
+document.addEventListener("change", ({target}) => {
+  if (target.matches?.("[data-term-unlimited]")) toggleTerm(target);
+});
 let presentedLink = null;
 function readRoute() {
   const hash = location.hash.slice(1),
@@ -79,7 +87,8 @@ function readRoute() {
   };
   for (const k of Object.keys(keys))
     if (hash.startsWith(k + "=") && args.has(k)) {
-      presentedLink = { route: keys[k], token: args.get(k) };
+      presentedLink = { route: keys[k], token: args.get(k),
+        suggestions: k === "apply" ? parsePrefill(hash) : {} };
       history.replaceState(null, "", "#/" + keys[k]);
       return [keys[k], new URLSearchParams()];
     }
@@ -148,6 +157,7 @@ async function render() {
       out = await authPage(
         path,
         presentedLink?.route === path ? presentedLink.token : null,
+        presentedLink?.route === "apply" ? presentedLink.suggestions : {},
       );
     } else if (path.startsWith("admin/")) {
       if (!canVisitAdmin(user, path)) {
@@ -614,6 +624,12 @@ document.addEventListener("click", async (e) => {
       flash("存储连接测试通过");
     } else if (a === "copy-dept-invite" && isGlobalAdmin(user)) {
       await issueInvitation({ department_id: Number(i) }, true);
+    } else if (a === "prefill-dept-invite" && isGlobalAdmin(user)) {
+      const dep = (b.closest("lab-data-grid")?.rows || []).find((row) => String(row.id) === String(i));
+      if (!dep) throw Error("部门列表已变化，请刷新后重试。");
+      modal("复制预填申请链接", form("invite-copy",
+        hide("invite_department", dep.id) + '<p class="note">受邀部门：' +
+        esc(dep.name) + '</p>' + invitationBuilder(dep.id, true), "复制申请链接"));
     } else if (a === "invite-create") {
       const departments = isGlobalAdmin(user)
         ? await allItems("/admin/departments")
@@ -643,6 +659,7 @@ document.addEventListener("click", async (e) => {
               attrs: 'min="1" max="90" step="1"',
               help: "有效期内可多次使用。撤销后立即停止接受新申请。",
             }) +
+            invitationBuilder(isGlobalAdmin(user) ? "" : user.department_id) +
             "<p>创建后请复制并自行发送，系统不会代发。</p>",
           "生成邀请链接",
         ),
@@ -709,12 +726,12 @@ document.addEventListener("click", async (e) => {
     if (b.isConnected) b.disabled = false;
   }
 });
-async function issueInvitation(data, autoCopy) {
+async function issueInvitation(data, autoCopy, suggestions = {}) {
   const expected = seq;
   const v = await api("/admin/invitations", { method: "POST", body: data });
   let u;
   try {
-    u = invitationUrl(v.url);
+    u = appendPrefill(invitationUrl(v.url), suggestions);
   } catch {
     throw Error("邀请已创建，但服务器未返回可用链接。请撤销后重新生成。");
   }
@@ -723,6 +740,7 @@ async function issueInvitation(data, autoCopy) {
   if (autoCopy && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(u.href);
+      if (dialog.open) close();
       flash("申请链接已复制");
       return;
     } catch {}
@@ -807,12 +825,13 @@ document.addEventListener("submit", async (e) => {
       return;
     }
     if (a === "apply" || a === "renew") {
+      Object.assign(o, readTerm(f));
       if (a === "apply") {
         if (presentedLink?.route !== "apply")
           throw Error("请打开管理员发给你的邀请链接。");
         o.invite_token = presentedLink.token;
       }
-      o.lab_id = Number(o.lab_id);
+      o.lab_id = a === "renew" && !f.elements.namedItem("lab_id") ? null : Number(o.lab_id);
       if (o.enrollment_year) o.enrollment_year = Number(o.enrollment_year);
       else delete o.enrollment_year;
       if (!o.student_number) delete o.student_number;
@@ -908,6 +927,7 @@ document.addEventListener("submit", async (e) => {
                 group_ids: checkedList(f, "group_ids"),
                 resource_ids: checkedList(f, "resource_ids"),
               };
+      if (a === "approve") Object.assign(data, readTerm(f, true));
       const result = await post(
         "/admin/applications/" + id(o.id) + "/" + a,
         data,
@@ -928,7 +948,10 @@ document.addEventListener("submit", async (e) => {
       delete o._type;
       delete o._id;
       if ("active" in o) o.active = o.active === "true";
-      if (o.expires_on === "") o.expires_on = null;
+      if (k === "users") {
+        delete o.expires_on;
+        Object.assign(o, readTerm(f, !!n));
+      }
       if ((k === "groups" || k === "labs") && o.department_id)
         o.department_id = Number(o.department_id);
       if (k === "labs" && o.department_id === "") delete o.department_id;
@@ -964,6 +987,8 @@ document.addEventListener("submit", async (e) => {
             String(o.lab_id ?? "") === (f.dataset.originalLab ?? "")
           )
             delete o.lab_id;
+        } else if (n && String(o.lab_id ?? "") === (f.dataset.originalLab ?? "")) {
+          delete o.lab_id;
         }
       }
       await (n
@@ -999,7 +1024,7 @@ document.addEventListener("submit", async (e) => {
           ? { department_id: Number(o.invite_department) }
           : {}),
       };
-      await issueInvitation(data, a === "invite-copy");
+      await issueInvitation(data, a === "invite-copy", readSuggestions(f));
       return;
     }
     if (a === "invite-revoke") {

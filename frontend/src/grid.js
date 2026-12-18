@@ -210,7 +210,8 @@ function rowActions(k, o, readonly) {
   if (k === "departments")
     return (
       button("edit-departments", "编辑", "secondary", at) +
-      button("copy-dept-invite", "复制申请链接", "secondary", at)
+      button("copy-dept-invite", "复制申请链接", "secondary", at) +
+      button("prefill-dept-invite", "预填申请链接", "ghost", at)
     );
   if (k === "resources" && (readonly || o.can_edit === false))
     return button("resource-record", "详情", "secondary", at);
@@ -493,7 +494,7 @@ export class DataGrid extends HTMLElement {
                     (c) =>
                       "<td>" +
                       (o[c.key] == null
-                        ? "—"
+                        ? (c.key === "expires_on" && o[c.key] === null ? "不限期" : "—")
                         : c.fmt
                           ? c.fmt(o[c.key])
                           : c.key === "submitted_at" || c.key === "occurred_at"

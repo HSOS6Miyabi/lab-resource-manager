@@ -1,0 +1,65 @@
+.account-term {
+  min-width: 0;
+}
+.account-term .term-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  cursor: pointer;
+}
+.account-term .term-option input {
+  inline-size: 18px;
+  block-size: 18px;
+  accent-color: var(--accent-ink);
+}
+.account-term [data-term-date] {
+  margin-top: 8px;
+}
+.account-term [data-term-date] .field {
+  margin-block-end: 0;
+}
+.invitation-prefill {
+  min-width: 0;
+}
+.invitation-prefill > summary {
+  cursor: pointer;
+  padding: 10px 2px;
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.invitation-prefill .prefill-body {
+  padding: 14px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-block: 4px 10px;
+}
+.prefill-body .cols {
+  row-gap: 14px;
+}
+.prefill-body [data-prefill-date]:not([hidden]) {
+  margin-top: 14px;
+}
+.prefill-body .field,
+.user-invite .prefill-body .field {
+  margin: 0;
+  max-width: none;
+}
+.prefill-body p {
+  margin: 0 0 12px;
+}
+.prefill-body [data-prefill-lab-status]:empty {
+  display: none;
+}
+.prefill-body [data-prefill-lab-status]:not(:empty) {
+  margin: 10px 0 0;
+}
+.user-invite .invitation-prefill {
+  flex: 1 1 100%;
+}
+@media (max-width: 600px) {
+  .prefill-body .cols {
+    grid-template-columns: 1fr;
+  }
+}

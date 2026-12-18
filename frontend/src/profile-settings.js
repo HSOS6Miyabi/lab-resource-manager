@@ -28,6 +28,7 @@ export function accountProfileLink(u, selected) {
 export function profileSettings(u) {
   const {
     email,
+    email_verified,
     enrollment_year,
     department_name,
     department_id,
@@ -75,9 +76,16 @@ export function profileSettings(u) {
     '<p class="profile-current-email"><span>当前邮箱</span><strong>' +
     esc(email || "未填写") +
     "</strong></p>" +
+    (email
+      ? '<p class="muted profile-email-status">' +
+        (email_verified
+          ? "已验证，可用此邮箱登录。"
+          : "尚未验证。可在下方填入同一个邮箱，重新发送验证邮件。") +
+        "</p>"
+      : "") +
     form(
       "change-email",
-      field("new_email", "新邮箱", {
+      field("new_email", "要验证的邮箱", {
         required: true,
         type: "email",
         attrs: 'autocomplete="email"',

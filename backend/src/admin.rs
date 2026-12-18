@@ -158,9 +158,14 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
     if status != "pending" {
         return Err(Error::conflict("这条申请已审批"));
     }
-    let until = expiration(&form)?;
+    // The submitted snapshot stays immutable. A present override, including
+    // JSON null, is an explicit approval decision, not client-side authority.
+    let explicit_term = v.get("expires_on").is_some();
+    let until = crate::accounts::requested_term(if explicit_term { &v } else { &form })?;
     let uid = if k == "new" {
-        let new_id = new_member(&mut tx, &form, txt(&v, "username", 64)?, pw.unwrap()).await?;
+        let mut approved = form.clone();
+        approved["expires_on"] = json!(until);
+        let new_id = new_member(&mut tx, &approved, txt(&v, "username", 64)?, pw.unwrap()).await?;
         sqlx::query("UPDATE users SET department_id=$1 WHERE id=$2")
             .bind(owned)
             .bind(new_id)
@@ -178,7 +183,7 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
                 .bind(uid)
                 .fetch_one(&mut *tx)
                 .await?;
-        if old.1 != "active" || old.0.is_some_and(|o| o >= until) {
+        if old.1 != "active" || old.0.zip(until).is_some_and(|(o, u)| o >= u) {
             return Err(Error::conflict(
                 "续期日须晚于原到期日，且账号未被管理员停用",
             ));
@@ -188,7 +193,7 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
         uid
     };
     replace_user_grants(&mut tx, uid, &v).await?;
-    sqlx::query("UPDATE applications SET owner_id=$1,status='approved',decided_at=now(),decided_by=$2 WHERE id=$3").bind(uid).bind(who).bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE applications SET owner_id=$1,status='approved',decided_at=now(),decided_by=$2,decision_term=$4 WHERE id=$3").bind(uid).bind(who).bind(id).bind(json!({"expires_on":until})).execute(&mut *tx).await?;
     audit(&mut tx, Some(who), "application.approved", id).await?;
     tx.commit().await?;
     let directory_status = if kind == "new" {
@@ -236,7 +241,6 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let pw = hash(&s, p.to_owned()).await?;
     let mut tx = s.pool.begin().await?;
     crate::management::check_actor(&mut tx, scope).await?;
-    let id = new_member(&mut tx, &v, txt(&v, "username", 64)?, pw.clone()).await?;
     let role = v["role"].as_str().unwrap_or("member");
     let state = v["state"].as_str().unwrap_or("active");
     if !["admin", "department_admin", "member"].contains(&role)
@@ -248,7 +252,16 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     if role == "admin" && department.is_some() {
         return Err(Error::bad("全局管理员不属于部门"));
     }
-    if let Some(l) = v["lab_id"].as_i64() {
+    let lab = match v.get("lab_id") {
+        Some(Value::Null) | None => None,
+        Some(x) => Some(
+            x.as_i64()
+                .filter(|x| *x > 0)
+                .ok_or_else(|| Error::bad("课题组编号无效"))?,
+        ),
+    };
+    if let Some(l) = lab {
+        let department = department.ok_or_else(|| Error::bad("请先选择用户所属部门"))?;
         let good:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM labs WHERE id=$1 AND active AND department_id IS NOT DISTINCT FROM $2)").bind(l).bind(department).fetch_one(&mut *tx).await?;
         if !good {
             return Err(Error::bad("课题组与所属部门不一致"));
@@ -257,6 +270,7 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     if scope.department().is_some() && role != "member" {
         return Err(Error::forbidden());
     }
+    let id = new_member(&mut tx, &v, txt(&v, "username", 64)?, pw.clone()).await?;
     sqlx::query("UPDATE users SET role=$1,state=$2,department_id=$4 WHERE id=$3")
         .bind(role)
         .bind(state)
@@ -345,7 +359,7 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query("UPDATE users SET role=COALESCE($1,role), state=COALESCE($2,state),real_name=COALESCE($3,real_name),email_verified=CASE WHEN $4::text IS NOT NULL AND lower($4)<>lower(email) THEN false ELSE email_verified END,email=COALESCE(lower($4),email),shell=CASE WHEN $5 THEN $6 ELSE shell END,expires_on=CASE WHEN $7 THEN $8 ELSE expires_on END,department_id=CASE WHEN $10 THEN $11 ELSE department_id END WHERE id=$9").bind(role).bind(state).bind(name).bind(mail).bind(v.get("shell").is_some()).bind(shell).bind(v.get("expires_on").is_some()).bind(expires).bind(id).bind(dept_changes).bind(department).execute(&mut *tx).await?;
+    sqlx::query("UPDATE users SET role=COALESCE($1,role), state=COALESCE($2,state),real_name=COALESCE($3,real_name),email_verified=CASE WHEN $4::text IS NOT NULL AND lower($4) IS DISTINCT FROM lower(email) THEN false ELSE email_verified END,email=COALESCE(lower($4),email),shell=CASE WHEN $5 THEN $6 ELSE shell END,expires_on=CASE WHEN $7 THEN $8 ELSE expires_on END,department_id=CASE WHEN $10 THEN $11 ELSE department_id END WHERE id=$9").bind(role).bind(state).bind(name).bind(mail).bind(v.get("shell").is_some()).bind(shell).bind(v.get("expires_on").is_some()).bind(expires).bind(id).bind(dept_changes).bind(department).execute(&mut *tx).await?;
     let (sn, ey) = crate::accounts::student_meta(&v)?;
     let lab = match v.get("lab_id") {
         Some(Value::Null) | None => None,
@@ -356,7 +370,8 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
         ),
     };
     if let Some(l) = lab {
-        let dest = if dept_changes { department } else { owned };
+        let dest = (if dept_changes { department } else { owned })
+            .ok_or_else(|| Error::bad("请先选择用户所属部门"))?;
         if !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM labs WHERE id=$1 AND active AND department_id IS NOT DISTINCT FROM $2)",
         )
@@ -364,7 +379,7 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
         .fetch_one(&mut *tx)
         .await?
         {
-            return Err(Error::bad("课题组选项已停用"));
+            return Err(Error::bad("请选择用户所属部门内启用的课题组"));
         }
     }
     let lvl = match v.get("student_level") {
@@ -462,17 +477,16 @@ pub async fn create_lab(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let who = scope.actor();
     let mut tx = s.pool.begin().await?;
     crate::management::check_actor(&mut tx, scope).await?;
-    let id: i64 = sqlx::query_scalar("INSERT INTO labs(name,active) VALUES($1,$2) RETURNING id")
-        .bind(txt(&v, "name", 160)?)
-        .bind(v["active"].as_bool().unwrap_or(true))
-        .fetch_one(&mut *tx)
-        .await?;
-    let dep = crate::management::new_dep(scope, &v)?;
-    sqlx::query("UPDATE labs SET department_id=$1 WHERE id=$2")
-        .bind(dep)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    let dep = crate::management::new_dep(scope, &v)?
+        .ok_or_else(|| Error::bad("请选择课题组所属部门"))?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO labs(name,active,department_id) VALUES($1,$2,$3) RETURNING id",
+    )
+    .bind(txt(&v, "name", 160)?)
+    .bind(v["active"].as_bool().unwrap_or(true))
+    .bind(dep)
+    .fetch_one(&mut *tx)
+    .await?;
     audit(&mut tx, Some(who), "lab.created", id).await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id})))

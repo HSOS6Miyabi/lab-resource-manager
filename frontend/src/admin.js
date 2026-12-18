@@ -1,3 +1,5 @@
+import { termControl } from "./account-term.js";
+import { invitationBuilder } from "./invitation-builder.js";
 import { portalLanding } from "./portal-design.js";
 import {
   api,
@@ -94,7 +96,7 @@ export async function adminPage(p, u, tab = "general") {
         ? '<section class="card user-invite"><h2 class="card-head">邀请新用户</h2>' +
           form(
             "invite-copy",
-            isGlobalAdmin(u)
+            (isGlobalAdmin(u)
               ? field("invite_department", "受邀部门", {
                   type: "select",
                   required: true,
@@ -106,7 +108,7 @@ export async function adminPage(p, u, tab = "general") {
                 })
               : '<div class="field"><label>受邀部门</label><p class="note">' +
                   esc(u.department_name || "本部门") +
-                  "</p></div>",
+                  "</p></div>") + invitationBuilder(isGlobalAdmin(u) ? "" : u.department_id),
             "复制申请链接",
           ) +
           '<a class="ghost" href="#/admin/invitations">管理已发链接</a></section>'
@@ -200,6 +202,7 @@ export async function reviewDialog(n) {
                 dataid(n),
               ) +
               "</div>") +
+          termControl(h.expires_on, { approval: true }) +
           (!renewal
             ? "<fieldset><legend>直接授权资源</legend>" +
               grantPicker("resource_ids", [], h.department_id) +
@@ -278,13 +281,14 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         options: [
           ["", "未设置"],
           ...labs
+            .filter((l) => l.department_id != null)
             .filter(
               (l) =>
                 (l.department_id ?? null) ===
                   (v.department_id ?? actor?.department_id ?? null) &&
                 (l.active !== false || l.id === v.lab_id),
             )
-            .map((l) => [l.id, l.name]),
+            .map((l) => [l.id, l.name + (l.active === false ? "（已停用）" : "")]),
         ],
       }) +
       field("student_level", "学生类别", {
@@ -331,10 +335,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
           ["disabled", "已停用"],
         ],
       }) +
-      field("expires_on", "预计使用时长", {
-        type: "date",
-        value: v.expires_on,
-      });
+      termControl(n ? v.expires_on : null);
   } else {
     out += field("name", itemName + "名称", { required: true, value: v.name });
     if (k === "resources")
@@ -371,9 +372,9 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
           "</p>"
         : field("department_id", "所属部门", {
             type: "select",
-            required: k === "groups",
+            required: true,
             options: [
-              ["", k === "groups" ? "请选择部门" : "未分配部门"],
+              ["", "请选择部门"],
               ...deps.map((d) => [d.id, d.name]),
             ],
           });
@@ -459,7 +460,8 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       l.replaceChildren(new Option("未设置", ""));
       for (const x of labsForUser) {
         if (
-          (x.department_id ?? null) !== dep ||
+          dep === null ||
+          x.department_id !== dep ||
           (x.active === false && String(x.id) !== f.dataset.originalLab)
         )
           continue;
@@ -487,6 +489,13 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
     r.addEventListener("change", sync);
     s.addEventListener("change", sync);
     sync();
+    // A historical orphan remains stored, but is not a current selectable lab.
+    // If no actual choice changes, omit lab_id rather than erasing history.
+    f.dataset.originalLab = l.value;
+  }
+  if (k === "users" && !isGlobalAdmin(actor)) {
+    const lab = d.querySelector("[name=lab_id]");
+    if (lab) lab.form.dataset.originalLab = lab.value;
   }
   if (k === "resources") wireHomeTemplate(d);
   return d;

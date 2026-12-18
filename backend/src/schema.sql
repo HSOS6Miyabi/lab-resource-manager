@@ -7,6 +7,9 @@ INSERT INTO settings(id) VALUES(1) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS sessions(token_digest BYTEA PRIMARY KEY,user_id BIGINT REFERENCES users(id) NOT NULL, expires_at TIMESTAMPTZ NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 CREATE TABLE IF NOT EXISTS applications(id BIGSERIAL PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN('new','renewal')),owner_id BIGINT REFERENCES users(id),snapshot JSONB NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN('pending','approved','rejected')), decision_reason TEXT, submitted_at TIMESTAMPTZ NOT NULL DEFAULT now(),decided_at TIMESTAMPTZ,decided_by BIGINT REFERENCES users(id));
+-- SQL NULL means no recorded decision (pending or legacy). An object with
+-- expires_on:null is an explicit unlimited decision and remains immutable.
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS decision_term JSONB;
 CREATE UNIQUE INDEX IF NOT EXISTS app_one_renew ON applications(owner_id) WHERE status='pending' AND kind='renewal';
 CREATE UNIQUE INDEX IF NOT EXISTS app_one_new ON applications(lower(snapshot->>'email')) WHERE status='pending' AND kind='new';
 CREATE OR REPLACE FUNCTION keep_application_snapshot() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN

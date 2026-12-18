@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
 
-def run(base, out, width, mail=None, avatar_digest=None, departments=False, transfer_only=False, home_only=False, pam_tls=None, apps_only=False):
+def run(base, out, width, mail=None, avatar_digest=None, departments=False, transfer_only=False, home_only=False, pam_tls=None, apps_only=False, approval_groups_only=False):
     parsed=urlsplit(base); assert parsed.hostname in {"127.0.0.1","localhost","::1"}
     assert os.environ.get("LAB_E2E_EPHEMERAL")=="1", "requires isolated, explicitly disposable test DB"
     root=Path(out); root.mkdir(parents=True,exist_ok=False); steps=[]; failures=[]
@@ -101,6 +101,9 @@ def run(base, out, width, mail=None, avatar_digest=None, departments=False, tran
             goto(a,"setup");shot(a,"setup-empty")
             for key,val in {"bootstrap_token":os.environ["LAB_BOOTSTRAP_TOKEN"],"real_name":"合成管理员","username":"fixture_admin","email":"qa-admin@example.invalid","password":adminpw}.items():fill(a,"setup",key,val)
             submit(a,"setup");a.wait_for_url("**/#/login");login(a,"fixture_admin",adminpw);expect(a.locator("h1")).to_have_text("申请审批")
+            if approval_groups_only:
+                from approval_groups_journey import run_approval_groups
+                run_approval_groups(hooks);report();return
             if apps_only:
                 from apps_journey import run_apps
                 run_apps(hooks);report();return

@@ -1,4 +1,5 @@
 import { api, arr, esc } from "./ui.js";
+import "./approval-group-picker.css";
 const kinds = {
   resource_ids: ["resources", "资源", "name"],
   group_ids: ["groups", "用户组", "name"],
@@ -36,14 +37,30 @@ export class GrantPicker extends HTMLElement {
     this.term = "";
     this.visible = new Set();
     const label = this.kind[1];
+    this.approvalGroups =
+      this.nameKey === "group_ids" && !!this.closest('form[data-f="approve"]');
+    if (this.approvalGroups) {
+      this.classList.add("approval-groups");
+      this.selectedNames = new Map();
+    }
     this.innerHTML =
       '<div class="grant-picker"><label class="field">查找' +
       label +
-      '<input type="search" maxlength="160" placeholder="输入名称筛选" aria-label="查找' +
+      '<input type="search" maxlength="160" placeholder="' +
+      (this.approvalGroups ? "输入用户组名称" : "输入名称筛选") +
+      '" aria-label="查找' +
       label +
-      '"></label><div class="picks" data-options aria-live="polite">正在读取…</div><div data-hidden hidden></div><div class="row grant-picker-foot"><small role="status" data-count></small><div class="row"><button type="button" class="ghost" data-prev>上一页</button><button type="button" class="ghost" data-next>下一页</button></div></div><p role="alert" class="form-error" hidden></p></div>';
+      '"></label>' +
+      (this.approvalGroups
+        ? '<p class="approval-groups-hint">可多选。搜索和翻页不会清除已选用户组。</p><div data-picked class="approval-groups-picked" hidden></div>'
+        : "") +
+      '<div class="picks" data-options aria-live="polite">正在读取…</div><div data-hidden hidden></div><div class="row grant-picker-foot"><small role="status" data-count></small><div class="row"><button type="button" class="ghost" data-prev>上一页</button><button type="button" class="ghost" data-next>下一页</button></div></div><p role="alert" class="form-error" hidden></p></div>';
     this.querySelector("[type=search]").oninput = (e) => {
       clearTimeout(this.delay);
+      // Invalidate a slow reply before debounce, not when the next request starts.
+      this.seq++;
+      this.querySelector("[data-next]").disabled = true;
+      this.querySelector("[data-prev]").disabled = true;
       this.term = e.target.value.trim();
       this.page = 1;
       this.delay = setTimeout(() => this.reload(), 170);
@@ -63,10 +80,39 @@ export class GrantPicker extends HTMLElement {
     this.querySelector("[data-options]").onchange = (e) => {
       const b = e.target;
       if (b.type !== "checkbox") return;
-      if (b.checked) this.selected.add(b.value);
-      else this.selected.delete(b.value);
+      if (b.checked) {
+        this.selected.add(b.value);
+        if (this.approvalGroups)
+          this.selectedNames.set(b.value, b.labels[0].textContent);
+      } else {
+        this.selected.delete(b.value);
+        this.selectedNames?.delete(b.value);
+      }
       this.sync();
     };
+    if (this.approvalGroups) {
+      const picked = this.querySelector("[data-picked]");
+      picked.onclick = (e) => {
+        const choice = e.target.closest("[data-remove-group]");
+        if (!choice) return;
+        const idx = Array.from(picked.querySelectorAll("button")).indexOf(
+          choice,
+        );
+        const key = choice.dataset.removeGroup;
+        this.selected.delete(key);
+        this.selectedNames.delete(key);
+        const checkbox = Array.from(
+          this.querySelectorAll("[data-options] input"),
+        ).find((el) => el.value === key);
+        if (checkbox) checkbox.checked = false;
+        this.sync();
+        const rest = picked.querySelectorAll("button");
+        (
+          rest[Math.min(idx, rest.length - 1)] ||
+          this.querySelector("[type=search]")
+        ).focus();
+      };
+    }
     this.sync();
     this.reload();
   }
@@ -75,6 +121,25 @@ export class GrantPicker extends HTMLElement {
     this.seq++;
   }
   sync() {
+    if (this.approvalGroups) {
+      const picked = this.querySelector("[data-picked]");
+      picked.hidden = !this.selectedNames.size;
+      picked.innerHTML = this.selectedNames.size
+        ? "<p>已选用户组</p><ul>" +
+          Array.from(
+            this.selectedNames,
+            ([key, name]) =>
+              '<li><button class="secondary" type="button" data-remove-group="' +
+              esc(key) +
+              '" aria-label="移除 ' +
+              esc(name) +
+              '">' +
+              esc(name) +
+              '<span aria-hidden="true">×</span></button></li>',
+          ).join("") +
+          "</ul>"
+        : "";
+    }
     this.querySelector("[data-hidden]").innerHTML = Array.from(this.selected)
       .filter((x) => !this.visible.has(x))
       .map(
@@ -89,10 +154,11 @@ export class GrantPicker extends HTMLElement {
     this.querySelector("[data-count]").textContent =
       "已选 " +
       this.selected.size +
-      " 项" +
+      (this.approvalGroups ? " 个用户组" : " 项") +
       (this.pages > 1 ? " · " + this.page + " / " + this.pages + " 页" : "");
   }
   async reload() {
+    clearTimeout(this.delay);
     const n = ++this.seq;
     const err = this.querySelector(".form-error");
     err.hidden = true;
@@ -134,6 +200,7 @@ export class GrantPicker extends HTMLElement {
               "</label>",
           )
           .join("") || "<small>没有符合的选项</small>";
+      this.querySelector("[data-options]").scrollTop = 0;
       this.querySelector("[data-prev]").disabled = this.page <= 1;
       this.querySelector("[data-next]").disabled = this.page >= this.pages;
       this.querySelector("[data-prev]").parentElement.hidden = this.pages <= 1;

@@ -153,7 +153,7 @@ dialog:has(form[data-f="entity"] input[name="kind"][value="application"])
 
 /* On the smallest phones each application keeps its name, status, description
    and actions in one card; header buttons continue to sort all three columns. */
-@media (max-width: 350px) {
+@media (max-width: 480px) {
   .app-library .table-wrap {
     width: 100%;
     max-width: 100%;

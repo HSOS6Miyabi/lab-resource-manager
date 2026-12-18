@@ -57,7 +57,10 @@ pub async fn login(
     ConnectInfo(ip): ConnectInfo<SocketAddr>,
     Json(v): J,
 ) -> Result<Response, Error> {
-    let username = txt(&v, "username", 128)?.to_owned();
+    // Keep the username field for old clients. Only the new email branch is
+    // case-insensitive; existing directory usernames keep their exact spelling.
+    let identifier = txt(&v, "username", 254).map_err(|_| Error::unauth())?;
+    let by_email = identifier.contains('@');
     let pass = v
         .get("password")
         .and_then(Value::as_str)
@@ -65,29 +68,57 @@ pub async fn login(
         .ok_or_else(Error::unauth)?
         .to_owned();
     throttle(&s, format!("login:{}", ip.ip()), 180, 60)?;
+    type Identity = (i64, String, Option<String>, bool, i64);
+    let u: Option<Identity> = if by_email {
+        // The global lower(email) index covers non-deleted users, so an active
+        // verified address can never identify multiple accounts.
+        sqlx::query_as("SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE lower(email)=lower($1) AND email_verified AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)")
+            .bind(identifier).fetch_optional(&s.pool).await?
+    } else {
+        sqlx::query_as("SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE username=$1 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)")
+            .bind(identifier).fetch_optional(&s.pool).await?
+    };
+    // Successful lookups share the same login budget across both spellings.
+    let missing_key;
+    let throttle_key = if let Some((_, name, _, _, _)) = &u {
+        name.as_str()
+    } else if by_email {
+        missing_key = identifier.to_lowercase();
+        missing_key.as_str()
+    } else {
+        identifier
+    };
     throttle(
         &s,
-        format!("login-name:{}", hex::encode(digest(&username))),
+        format!("login-name:{}", hex::encode(digest(throttle_key))),
         30,
         300,
     )?;
-    let u:Option<(i64,Option<String>,bool,i64)>=sqlx::query_as("SELECT id,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE username=$1 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)").bind(&username).fetch_optional(&s.pool).await?;
     let h = u
         .as_ref()
-        .and_then(|u| u.1.clone())
+        .and_then(|u| u.2.clone())
         .unwrap_or_else(|| s.dummy_hash.as_ref().clone());
     let maybe_provision =
-        if u.as_ref().is_some_and(|x| !x.2) && std::env::var_os("LAB_IDENTITY_SOCKET").is_some() {
+        if u.as_ref().is_some_and(|x| !x.3) && std::env::var_os("LAB_IDENTITY_SOCKET").is_some() {
             Some(zeroize::Zeroizing::new(pass.clone()))
         } else {
             None
         };
-    let valid = if u.as_ref().is_some_and(|x| x.2) {
-        crate::directory::verify_login(&username, &pass).await?
+    let valid = if let Some((_, name, _, true, _)) = &u {
+        let result = crate::directory::verify_login(name, &pass).await;
+        if by_email && !matches!(&result, Ok(true)) {
+            // Do not reveal an address's association with LDAP when bind is
+            // rejected or the directory is offline. Username login keeps its
+            // existing directory-outage diagnostic.
+            let _ = verify(&s, pass, s.dummy_hash.as_ref().clone()).await?;
+            false
+        } else {
+            result?
+        }
     } else {
         verify(&s, pass, h).await?
     };
-    let Some((id, expected_hash, _, epoch)) = u else {
+    let Some((id, _, expected_hash, _, epoch)) = u else {
         return Err(Error::unauth());
     };
     if !valid {
@@ -95,7 +126,10 @@ pub async fn login(
     }
     let t = token();
     let mut tx = s.pool.begin().await?;
-    let still:Option<i64>=sqlx::query_scalar("SELECT id FROM users WHERE id=$1 AND auth_epoch=$2 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date) FOR SHARE").bind(id).bind(epoch).fetch_optional(&mut *tx).await?;
+    // Recheck the alias under the same row lock that protects session
+    // creation: a verification/address change can race password checking.
+    let still:Option<i64>=sqlx::query_scalar("SELECT id FROM users WHERE id=$1 AND auth_epoch=$2 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date) AND ($3::text IS NULL OR (email_verified AND lower(email)=lower($3))) FOR SHARE")
+        .bind(id).bind(epoch).bind(by_email.then_some(identifier)).fetch_optional(&mut *tx).await?;
     if still.is_none() {
         return Err(Error::unauth());
     }
@@ -251,6 +285,15 @@ pub fn expiration(v: &Value) -> Result<NaiveDate, Error> {
     }
     Ok(d)
 }
+/// Application terms must be chosen explicitly. JSON null is unlimited; a
+/// missing field is an incomplete form, never an implicit lifetime account.
+pub fn requested_term(v: &Value) -> Result<Option<NaiveDate>, Error> {
+    match v.get("expires_on") {
+        None => Err(Error::bad("请选择预计使用时长或不限期")),
+        Some(Value::Null) => Ok(None),
+        Some(_) => expiration(v).map(Some),
+    }
+}
 pub fn student_meta(v: &Value) -> Result<(Option<&str>, Option<i32>), Error> {
     let n = match v.get("student_number") {
         None | Some(Value::Null) => None,
@@ -269,7 +312,7 @@ pub fn student_meta(v: &Value) -> Result<(Option<&str>, Option<i32>), Error> {
     };
     Ok((n, y))
 }
-async fn snapshot(s: &App, v: &Value) -> Result<Value, Error> {
+async fn snapshot(tx: &mut Tx<'_>, v: &Value, department: Option<i64>) -> Result<Value, Error> {
     let real = txt(v, "real_name", 200)?;
     let mail = txt(v, "email", 254)?;
     if !email(mail) {
@@ -279,17 +322,32 @@ async fn snapshot(s: &App, v: &Value) -> Result<Value, Error> {
     if !["undergraduate", "graduate"].contains(&level) {
         return Err(Error::bad("请选择本科生或研究生"));
     }
-    let lab = v["lab_id"]
-        .as_i64()
-        .ok_or_else(|| Error::bad("请选择课题组"))?;
-    let name: String = sqlx::query_scalar("SELECT name FROM labs WHERE id=$1 AND active")
+    let lab = match (department, v.get("lab_id")) {
+        (None, None | Some(Value::Null)) => None,
+        (None, _) => return Err(Error::bad("没有所属部门，不能选择课题组")),
+        (Some(_), Some(l)) => Some(
+            l.as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| Error::bad("请选择本部门课题组"))?,
+        ),
+        (Some(_), None) => return Err(Error::bad("请选择本部门课题组")),
+    };
+    let name = if let Some(lab) = lab {
+        let name: String = sqlx::query_scalar(
+            "SELECT name FROM labs WHERE id=$1 AND active AND department_id=$2 FOR SHARE",
+        )
         .bind(lab)
-        .fetch_optional(&s.pool)
+        .bind(department)
+        .fetch_optional(&mut **tx)
         .await?
-        .ok_or_else(|| Error::bad("课题组选项已停用"))?;
+        .ok_or_else(|| Error::bad("请选择本部门启用的课题组"))?;
+        Some(name)
+    } else {
+        None
+    };
     let (number, year) = student_meta(v)?;
     Ok(
-        json!({"student_number":number,"enrollment_year":year,"real_name":real,"email":mail.to_lowercase(),"student_level":level,"lab_id":lab,"lab_name":name,"expires_on":expiration(v)?,"reason":txt(v,"reason",6000)?}),
+        json!({"student_number":number,"enrollment_year":year,"real_name":real,"email":mail.to_lowercase(),"student_level":level,"lab_id":lab,"lab_name":name,"expires_on":requested_term(v)?,"reason":txt(v,"reason",6000)?}),
     )
 }
 pub async fn apply(
@@ -304,16 +362,7 @@ pub async fn apply(
     let mut tx = s.pool.begin().await?;
     let (invite, dep, name, _) =
         crate::invitations::checked(&mut tx, v["invite_token"].as_str()).await?;
-    let mut form = snapshot(&s, &v).await?;
-    let lab_id = form["lab_id"].as_i64().ok_or_else(Error::internal)?;
-    let _: i64 = sqlx::query_scalar(
-        "SELECT id FROM labs WHERE id=$1 AND active AND department_id=$2 FOR SHARE",
-    )
-    .bind(lab_id)
-    .bind(dep)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| Error::bad("请选择本部门课题组"))?;
+    let mut form = snapshot(&mut tx, &v, Some(dep)).await?;
     form["department_id"] = json!(dep);
     form["department_name"] = json!(name);
     let id:Option<i64>=sqlx::query_scalar("INSERT INTO applications(kind,snapshot,department_id,invitation_id) VALUES('new',$1,$2,$3) ON CONFLICT DO NOTHING RETURNING id").bind(form).bind(dep).bind(invite).fetch_optional(&mut *tx).await?;
@@ -337,10 +386,9 @@ pub async fn renew(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     if v.get("department_id").is_some() || v.get("invite_token").is_some() {
         return Err(Error::bad("延期不能变更部门"));
     }
-    let mut form = snapshot(&s, &v).await?;
     let mut tx = s.pool.begin().await?;
     let (dep,name):(Option<i64>,Option<String>)=sqlx::query_as("SELECT lab_membership(u.role,u.department_id),d.name FROM users u LEFT JOIN departments d ON d.id=lab_membership(u.role,u.department_id) WHERE u.id=$1 FOR SHARE OF u").bind(id).fetch_one(&mut *tx).await?;
-    let _:i64=sqlx::query_scalar("SELECT id FROM labs WHERE id=$1 AND active AND department_id IS NOT DISTINCT FROM $2 FOR SHARE").bind(form["lab_id"].as_i64()).bind(dep).fetch_optional(&mut *tx).await?.ok_or_else(||Error::bad("请选择本部门课题组"))?;
+    let mut form = snapshot(&mut tx, &v, dep).await?;
     form["department_id"] = json!(dep);
     form["department_name"] = json!(name);
     let a:i64=sqlx::query_scalar("INSERT INTO applications(kind,owner_id,snapshot,department_id) VALUES('renewal',$1,$2,$3) RETURNING id").bind(id).bind(form).bind(dep).fetch_one(&mut *tx).await?;
