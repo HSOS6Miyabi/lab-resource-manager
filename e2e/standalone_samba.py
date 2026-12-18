@@ -6,7 +6,7 @@ from contextlib import ExitStack
 P=pathlib.Path
 repo=P.cwd()
 os.umask(0o077)
-assert os.getuid()==0 and os.environ.get('GITHUB_ACTIONS','') in ('true','') and set(os.listdir('/sys/class/net'))=={'lo'},'requires an isolated loopback-only disposable runner'
+assert os.getuid()==0 and os.environ.get('LAB_ACCEPTANCE_HOST')=='github-hosted' and {name for _,name in socket.if_nameindex()}=={'lo'},'requires an isolated loopback-only disposable runner'
 BASE='dc=lab,dc=example'; DOM='S-1-5-21-111-222-333'; DN='cn=fixture-admin,'+BASE
 ALICE=DOM+'-1801'; BO=DOM+'-1802'; GRP=DOM+'-1800'
 uri='ldaps://127.0.0.1:1636'; url='http://127.0.0.1:39172'; unc='//127.0.0.1/lab'
