@@ -23,7 +23,7 @@ def private(path, data):
  path.write_bytes(data);path.chmod(0o600)
 def start(stack,args,log):
  f=stack.enter_context(open(log,'ab'))
- proc=sp.Popen(list(map(str,args)),stdout=f,stderr=f,start_new_session=True)
+ proc=sp.Popen(list(map(str,args)),stdin=sp.DEVNULL,stdout=f,stderr=f,start_new_session=True)
  def stop():
   if proc.poll() is None:
    os.killpg(proc.pid,signal.SIGTERM)
