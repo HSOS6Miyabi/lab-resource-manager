@@ -44,3 +44,9 @@ LAB_PAM_TLS_CERT=/secure/path/host-access-chain.pem LAB_PAM_TLS_KEY=/secure/path
  docker compose -f compose.yaml -f pam-https.compose.yaml up -d --build --wait
 ```
 PAM/NSS 只配置在单独验收的目标 Linux 机器，避免修改部署 API 的宿主机账户。他人已创建的家目录不自动迁移；全局和逐主机策略只影响该用户在主机上的有效路径。请保留本地应急 SSH/控制台接入，不把 PAM 配置覆盖到全系统。容器启动、真正的目标主机 NSS/PAM 集成应分别执行验收。
+
+## 隔离测试与 Windows 主机登记
+
+运行合成验收前，先签出到一个全新的测试目录，再生成该目录专用的 `deploy/.secrets`，使用专用 Compose 项目和数据卷。**仅修改 Compose 项目名不会把现有目录里的文件式 secrets 隔离开**。不要在已有生产部署目录运行合成测试，也不要复用生产 LDAP、SMTP、S3、Keycloak 或主机凭据。
+
+[Windows 原生 RDP 客户端](../windows-rdp/README.zh-CN.md)和 Linux PAM 可使用同一个专用 HTTPS 服务地址，但每台资源主机都必须独立登记、使用自己的令牌；不要把同一个主机令牌复制给多台机器。
