@@ -1,0 +1,15 @@
+# Optional: explicitly delegated LDAP directory password reset after verified email. Fail-closed by default.
+services:
+  identity:
+    environment:
+      LAB_IDENTITY_RESET_DN: "${LAB_IDENTITY_RESET_DN:?dedicated scoped LDAP reset DN required}"
+      LAB_IDENTITY_RESET_PASSWORD_FILE: /run/secrets/id_reset_password
+      LAB_IDENTITY_RECOVERY_TOKEN_FILE: /run/secrets/id_recovery_token
+    secrets: [id_reset_password, id_recovery_token]
+  api:
+    environment:
+      LAB_IDENTITY_RECOVERY_TOKEN_FILE: /run/secrets/id_recovery_token
+    secrets: [id_recovery_token]
+secrets:
+  id_reset_password: {file: "${LAB_IDENTITY_RESET_FILE:?host file owned by uid 10001 mode 0400 or 0600}"}
+  id_recovery_token: {file: "${LAB_IDENTITY_RECOVERY_FILE:?dedicated min 32 char random token file owned by uid 10001 mode 0400 or 0600}"}

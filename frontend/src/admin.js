@@ -1,0 +1,576 @@
+import {
+  api,
+  arr,
+  esc,
+  id,
+  icon,
+  button,
+  field,
+  form,
+  heading,
+  badge,
+  empty,
+  picks,
+  levels,
+} from "./ui.js";
+import { histItem } from "./pages.js";
+import { grantPicker } from "./grant-picker.js";
+import { isGlobalAdmin } from "./roles.js";
+import { displayGrid, allItems } from "./grid.js";
+import { settingsForm, identityForm } from "./service-settings.js";
+const nms = {
+  users: "用户",
+  groups: "用户组",
+  resources: "资源",
+  labs: "课题组",
+  departments: "部门",
+};
+export const flatten = (a) => ({
+  ...a.snapshot,
+  ...a,
+  created_at: a.submitted_at || a.created_at,
+  rejection_reason: a.decision_reason || a.rejection_reason,
+});
+const dataid = (v) => 'data-id="' + esc(v) + '"';
+export async function adminPage(p, u, tab = "general") {
+  const k = p.split("/")[1];
+  if (
+    [
+      "users",
+      "groups",
+      "labs",
+      "resources",
+      "applications",
+      "audit",
+      "departments",
+      "invitations",
+    ].includes(k)
+  ) {
+    const titles = {
+      users: "用户管理",
+      groups: "用户组",
+      resources: isGlobalAdmin(u) ? "资源管理" : "本部门资源",
+      labs: "课题组",
+      departments: "部门管理",
+      invitations: "邀请链接",
+      applications: "申请审批",
+      audit: "审计日志",
+    };
+    const descriptions = {
+      users: "管理账号、角色和个人授权。",
+      groups: "用户组可批量授予资源权限。",
+      resources: isGlobalAdmin(u)
+        ? "管理服务器、应用及其所属部门。"
+        : "此处仅查看已分配给本部门的资源。给成员或用户组授权，请使用对应管理页。",
+      labs: "维护申请表里的课题组选项。",
+      departments: "维护组织部门。部门不同于课题组和授权用户组。",
+      invitations: "初次申请仅通过邀请链接。请复制链接，再自行发给申请人。",
+      applications: "核对信息、审批申请和延期。",
+      audit: "追踪谁在什么时间做了哪些更改。",
+    };
+    const scope =
+      isGlobalAdmin(u) && k !== "departments"
+        ? {
+            defaultId: u.preferred_department_id,
+            items: await allItems("/admin/departments"),
+          }
+        : null;
+    return (
+      heading(
+        "ADMINISTRATION",
+        titles[k],
+        descriptions[k],
+        k === "invitations"
+          ? button("invite-create", "＋ 新建邀请", "primary")
+          : nms[k] && (k !== "resources" || isGlobalAdmin(u))
+            ? button("edit-" + k, "＋ 新增" + nms[k], "primary")
+            : "",
+      ) +
+      (k === "users"
+        ? '<section class="card user-invite"><h2 class="card-head">邀请新用户</h2>' +
+          form(
+            "invite-copy",
+            isGlobalAdmin(u)
+              ? field("invite_department", "受邀部门", {
+                  type: "select",
+                  required: true,
+                  value: u.preferred_department_id ?? "",
+                  options: [
+                    ["", "请选择部门"],
+                    ...(scope?.items || []).map((d) => [d.id, d.name]),
+                  ],
+                })
+              : '<div class="field"><label>受邀部门</label><p class="note">' +
+                  esc(u.department_name || "本部门") +
+                  "</p></div>",
+            "复制申请链接",
+          ) +
+          '<a class="ghost" href="#/admin/invitations">管理已发链接</a></section>'
+        : "") +
+      '<div class="card">' +
+      displayGrid(k, scope, !isGlobalAdmin(u)) +
+      "</div>"
+    );
+  }
+
+  if (k === "directory") {
+    return (
+      heading(
+        "DIRECTORY",
+        "目录迁移",
+        "保留旧用户名、UID/GID 和密码凭据；先预检再迁移。",
+      ) +
+      '<section class="card stack"><h2>群晖 LDAP 迁移预检</h2><p>导入前应核对用户名冲突、UID/GID、组关联和凭据格式。为避免浏览器接触密码哈希，此页面不会接收或显示原始 LDAP 导出。</p>' +
+      form(
+        "dir-preflight",
+        field("source_id", "导入来源编号", {
+          required: true,
+          attrs: 'pattern="[a-zA-Z0-9_-]+" maxlength="100"',
+          help: "使用部署时预置的来源编号，不要输入路径、密码或 LDAP 导出正文。",
+        }),
+        "运行只读预检",
+      ) +
+      '<div id="directory-out" role="status" aria-live="polite"></div></section>'
+    );
+  }
+  return await settingsPage(tab);
+}
+export function modal(title, body) {
+  const d = document.querySelector("#modal");
+  d.innerHTML =
+    '<div class="row" style="justify-content:space-between"><h2 id="dialog-title">' +
+    esc(title) +
+    "</h2>" +
+    button("dismiss", icon("close", 16), "ghost", 'aria-label="关闭"') +
+    "</div>" +
+    body;
+  if (!d.open) d.showModal();
+  const focus = d.querySelector(
+    "input:not([type=hidden]),select,textarea,[type=submit]",
+  );
+  focus?.focus();
+  return d;
+}
+export async function reviewDialog(n) {
+  const [apps, df] = await Promise.all([
+    Promise.resolve({
+      items: document.querySelector("lab-data-grid")?.rows || [],
+    }),
+    api("/admin/applications/" + id(n) + "/defaults"),
+  ]);
+  const h = flatten(arr(apps).find((i) => String(i.id) === String(n)) || {});
+  if (h.status !== "pending") throw Error("申请已处理，请刷新列表。");
+  const renewal = h.kind === "renewal";
+  return modal(
+    renewal ? "审批延期" : "审批账号申请",
+    '<div class="note">' +
+      histItem(h) +
+      "</div>" +
+      form(
+        "approve",
+        '<input type="hidden" name="id" value="' +
+          esc(n) +
+          '"><input type="hidden" name="kind" value="' +
+          esc(h.kind) +
+          '">' +
+          (renewal
+            ? ""
+            : field("username", "用户名", {
+                required: true,
+                value: df.username,
+                attrs: 'autocapitalize="none" spellcheck="false"',
+              }) +
+              field("password", "初始密码", {
+                required: true,
+                value: df.password || df.initial_password,
+                attrs:
+                  'autocomplete="off" autocapitalize="none" spellcheck="false" minlength="12"',
+                help: "仅此次显示，可编辑或复制。",
+              }) +
+              button("copy-password", "复制初始密码", "secondary") +
+              button(
+                "username-suggestion",
+                "刷新可用用户名",
+                "ghost",
+                dataid(n),
+              )) +
+          (!renewal
+            ? "<fieldset><legend>直接授权资源</legend>" +
+              grantPicker("resource_ids", [], h.department_id) +
+              "</fieldset><fieldset><legend>加入用户组</legend>" +
+              grantPicker("group_ids", [], h.department_id) +
+              "</fieldset>"
+            : ""),
+        renewal ? "批准延期" : "批准并开通",
+      ),
+  );
+}
+export function rejectDialog(n) {
+  return modal(
+    "拒绝申请",
+    form(
+      "reject",
+      '<input type="hidden" name="id" value="' +
+        esc(n) +
+        '">' +
+        field("reason", "拒绝原因", {
+          type: "textarea",
+          required: true,
+          help: "说明需要补充或修正的信息。",
+        }),
+      "确认拒绝",
+    ),
+  );
+}
+const hide = (name, v) =>
+  '<input type="hidden" name="' + esc(name) + '" value="' + esc(v) + '">';
+export async function editDialog(k, n, actor) {
+  const o = n
+    ? k === "users"
+      ? await api("/admin/users/" + id(n))
+      : (
+          document.querySelector("lab-data-grid")?.rows ||
+          (await allItems("/admin/" + k))
+        ).find((o) => String(o.id) === String(n))
+    : {};
+  const v = o.user || o;
+  let out = hide("_id", n || "") + hide("_type", k);
+  let labsForUser = [];
+  if (k === "users") {
+    const [labs, departments] = await Promise.all([
+      allItems("/admin/labs"),
+      isGlobalAdmin(actor) ? allItems("/admin/departments") : [],
+    ]);
+    labsForUser = labs;
+    out +=
+      field("real_name", "真实姓名", { required: true, value: v.real_name }) +
+      (!n
+        ? field("username", "用户名", { required: true }) +
+          field("password", "初始密码", {
+            required: true,
+            attrs: 'autocomplete="off" minlength="12"',
+          })
+        : "") +
+      field("email", "邮箱", {
+        required: true,
+        type: "email",
+        value: v.email,
+      }) +
+      '<details class="profile-meta"><summary class="summary">课题组与学籍资料</summary><div class="cols">' +
+      field("lab_id", "所在课题组", {
+        type: "select",
+        value: v.lab_id ?? "",
+        options: [
+          ["", "未设置"],
+          ...labs
+            .filter(
+              (l) =>
+                (l.department_id ?? null) ===
+                  (v.department_id ?? actor?.department_id ?? null) &&
+                (l.active !== false || l.id === v.lab_id),
+            )
+            .map((l) => [l.id, l.name]),
+        ],
+      }) +
+      field("student_level", "学生类别", {
+        type: "select",
+        value: v.student_level ?? "",
+        options: [["", "未设置"], ...levels.filter(([k]) => k)],
+      }) +
+      field("student_number", "学号", {
+        value: v.student_number ?? "",
+        attrs: 'maxlength="80" autocomplete="off"',
+      }) +
+      field("enrollment_year", "入学年份", {
+        value: v.enrollment_year ?? "",
+        attrs: 'inputmode="numeric" pattern="[0-9]{4}" maxlength="4"',
+      }) +
+      "</div></details>" +
+      (isGlobalAdmin(actor)
+        ? '<div class="cols">' +
+          field("role", "角色", {
+            type: "select",
+            value: v.role || "member",
+            options: [
+              ["member", "成员"],
+              ["department_admin", "部门管理员"],
+              ["admin", "全局管理员"],
+            ],
+          }) +
+          field("department_id", "所属部门", {
+            type: "select",
+            value: v.department_id ?? "",
+            options: [
+              ["", "未分配部门"],
+              ...departments.map((d) => [d.id, d.name]),
+            ],
+            help: "只有全局管理员可以调整部门。",
+          }) +
+          "</div>"
+        : "") +
+      field("state", "账号状态", {
+        type: "select",
+        value: v.state || "active",
+        options: [
+          ["active", "已启用"],
+          ["disabled", "已停用"],
+        ],
+      }) +
+      field("expires_on", "预计使用时长", {
+        type: "date",
+        value: v.expires_on,
+      });
+  } else {
+    out += field("name", nms[k] + "名称", { required: true, value: v.name });
+    if (k === "resources")
+      out +=
+        field("kind", "资源类型", {
+          type: "select",
+          value: v.kind,
+          attrs: n ? "disabled" : "",
+          options: [
+            ["server", "服务器"],
+            ["application", "应用程序"],
+          ],
+        }) +
+        field("url", "访问地址", {
+          value: v.url,
+          placeholder: "例如 https://app.example.edu",
+        }) +
+        field("instructions", "使用说明", {
+          type: "textarea",
+          value: v.instructions,
+          help: "仅对获授权成员显示，例如主机地址、端口和连接步骤。",
+        });
+    if ((k === "groups" || k === "labs") && isGlobalAdmin(actor)) {
+      const deps = await allItems("/admin/departments");
+      out += n
+        ? '<p class="note">所属部门：' +
+          esc(
+            v.department_name ||
+              deps.find((d) => d.id === v.department_id)?.name ||
+              "未分配",
+          ) +
+          "</p>"
+        : field("department_id", "所属部门", {
+            type: "select",
+            required: k === "groups",
+            options: [
+              ["", k === "groups" ? "请选择部门" : "未分配部门"],
+              ...deps.map((d) => [d.id, d.name]),
+            ],
+          });
+    }
+    if (k === "resources" || k === "groups" || k === "departments")
+      out += field("description", "简要说明", {
+        type: "textarea",
+        value: v.description,
+      });
+    if (k === "resources" || k === "labs")
+      out += field("active", "状态", {
+        type: "select",
+        value: v.active === false ? "false" : "true",
+        options: [
+          ["true", "启用"],
+          ["false", "停用"],
+        ],
+      });
+  }
+  if (k === "resources" && isGlobalAdmin(actor)) {
+    const deps = await allItems("/admin/departments");
+    out +=
+      '<fieldset><legend>所属部门</legend><p class="muted">可以选择多个部门，也可以不选。</p>' +
+      picks(deps, "department_ids", v.department_ids || []) +
+      "</fieldset>";
+  }
+  const div = form("entity", out, "保存" + nms[k]);
+  const d = modal(
+    (n ? "编辑" : "新增") + nms[k],
+    div +
+      (n
+        ? '<hr class="divider">' +
+          button(
+            "delete-confirm",
+            "删除" + nms[k],
+            "danger",
+            'data-id="' + esc(n) + '" data-type="' + esc(k) + '"',
+          )
+        : "") +
+      (n && k === "resources" && v.kind === "server"
+        ? '<hr class="divider">' +
+          button(
+            "host-token-confirm",
+            "生成主机接入令牌",
+            "secondary",
+            dataid(n),
+          )
+        : "") +
+      (n &&
+      k === "resources" &&
+      v.kind === "application" &&
+      v.active !== false &&
+      isGlobalAdmin(actor)
+        ? '<hr class="divider">' +
+          button("app-sso", "设置应用身份接入", "secondary", dataid(n))
+        : ""),
+  );
+  if (k === "users" && isGlobalAdmin(actor)) {
+    const r = d.querySelector("[name=role]"),
+      s = d.querySelector("[name=department_id]"),
+      l = d.querySelector("[name=lab_id]");
+    const f = r.form;
+    f.dataset.originalDept = String(v.department_id ?? "");
+    f.dataset.originalLab = String(v.lab_id ?? "");
+    const sync = () => {
+      if (r.value === "admin") s.value = "";
+      s.disabled = r.value === "admin";
+      s.required = r.value === "department_admin";
+      const current = l.value,
+        dep = s.value ? Number(s.value) : null;
+      l.replaceChildren(new Option("未设置", ""));
+      for (const x of labsForUser) {
+        if (
+          (x.department_id ?? null) !== dep ||
+          (x.active === false && String(x.id) !== f.dataset.originalLab)
+        )
+          continue;
+        l.append(
+          new Option(
+            x.name + (x.active === false ? "（已停用）" : ""),
+            String(x.id),
+          ),
+        );
+      }
+      if (Array.from(l.options).some((x) => x.value === current))
+        l.value = current;
+      const moved = !!n && s.value !== f.dataset.originalDept;
+      let warning = f.querySelector("[data-department-change]");
+      if (moved && !warning) {
+        warning = document.createElement("p");
+        warning.className = "notice";
+        warning.dataset.departmentChange = "";
+        warning.textContent =
+          "转移部门会清除不再适用的资源和用户组授权，请在保存后重新授权。";
+        s.closest(".cols").after(warning);
+      }
+      if (!moved) warning?.remove();
+    };
+    r.addEventListener("change", sync);
+    s.addEventListener("change", sync);
+    sync();
+  }
+  return d;
+}
+export async function grantsDialog(k, n) {
+  const o =
+    k === "users"
+      ? await api("/admin/users/" + id(n))
+      : { items: document.querySelector("lab-data-grid")?.rows || [] };
+  const v =
+    k === "users" ? o : arr(o).find((j) => String(j.id) === String(n)) || {};
+  return modal(
+    k === "users" ? "成员授权" : "用户组授权",
+    form(
+      "grants",
+      hide("_id", n) +
+        hide("_type", k) +
+        "<fieldset><legend>直接授予的资源</legend>" +
+        grantPicker(
+          "resource_ids",
+          v.resource_ids || [],
+          v.department_id ?? null,
+        ) +
+        "</fieldset>" +
+        (k === "users"
+          ? "<fieldset><legend>所属用户组</legend>" +
+            grantPicker(
+              "group_ids",
+              v.group_ids || [],
+              v.department_id ?? null,
+            ) +
+            "</fieldset>"
+          : "<fieldset><legend>组内成员</legend>" +
+            grantPicker(
+              "user_ids",
+              v.user_ids || v.member_ids || [],
+              v.department_id ?? null,
+            ) +
+            "</fieldset>"),
+      "保存授权",
+    ),
+  );
+}
+export function deleteDialog(k, n) {
+  return modal(
+    "确认删除" + nms[k],
+    form(
+      "delete",
+      hide("_type", k) +
+        hide("_id", n) +
+        "<p>删除前请核对目标。需要暂时停止使用时，建议改为停用。</p>",
+      "确认删除",
+    ),
+  );
+}
+const tabs = {
+  general: "通用",
+  mail: "邮件通知",
+  storage: "附件存储",
+  identity: "认证接入",
+};
+async function settingsPage(tab) {
+  const lead =
+    heading(
+      "CONFIGURATION",
+      "系统设置",
+      "在此管理系统选项，无需手改配置文件。",
+    ) +
+    '<nav class="tabstrip" aria-label="设置分类">' +
+    Object.entries(tabs)
+      .map(([k, v]) =>
+        button(
+          "settings-tab",
+          v,
+          "secondary",
+          'data-tab="' + k + '" aria-pressed="' + String(k === tab) + '"',
+        ),
+      )
+      .join("") +
+    "</nav>";
+  let c;
+  try {
+    if (tab === "general") {
+      const s = await api("/admin/settings");
+      c = form(
+        "general",
+        field("default_shell", "全局默认 Shell", {
+          required: true,
+          value: s.default_shell,
+        }) +
+          field("shells", "允许使用的 Shell", {
+            type: "textarea",
+            value: (s.shells || []).join("\n"),
+            help: "每行一个绝对路径。",
+          }),
+        "保存通用设置",
+      );
+    } else if (tab === "mail" || tab === "storage") {
+      c = await settingsForm(tab);
+    } else {
+      c = await identityForm();
+    }
+  } catch (e) {
+    c =
+      '<div role="alert" class="form-error">未取得此配置：' +
+      esc(e.message) +
+      " 未保存任何更改。</div>";
+  }
+  return (
+    lead +
+    '<section class="card"><h2 class="card-head">' +
+    esc(tabs[tab] || "配置") +
+    "</h2>" +
+    c +
+    "</section>"
+  );
+}

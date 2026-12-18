@@ -1,0 +1,25 @@
+# Generated files and deployment secrets
+**/target/
+**/node_modules/
+**/dist/
+**/__pycache__/
+**/.venv/
+**/test-output/
+**/artifacts/
+**/.env
+**/.env.*
+!**/.env.example
+**/.secrets/
+**/secrets/
+*.pem
+*.key
+*.pfx
+*.db
+*.sqlite*
+*.log
+
+**/.runtime/
+**/_runtime/
+**/build/
+**/fixtures-generated/
+**/.pytest_cache/

@@ -1,0 +1,33 @@
+[package]
+name = "lab-services"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+bytes = "1"
+futures-util = "0.3"
+lettre = { version = "0.11", default-features = false, features = ["builder","smtp-transport","tokio1-rustls-tls","pool"] }
+object_store = { version = "0.11.2", default-features = false, features = ["aws"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util","fs","macros","rt-multi-thread","sync","process","time"] }
+url = "2"
+uuid = { version = "1", features = ["v4","serde"] }
+zeroize = "1"
+axum = { version="0.8", features=["json"] }
+sqlx = { version="0.8", default-features=false, features=["runtime-tokio-rustls","postgres","json","chrono","uuid"] }
+chrono = { version="0.4",features=["serde"] }
+chacha20poly1305 = "0.10"
+sha2 = "0.10"
+argon2 = { version="0.5",features=["std"] }
+rand = "0.8"
+hex = "0.4"
+[dev-dependencies]
+tower={version="0.5",features=["util"]}
+mailparse="0.16"
+tempfile = "3"
+
+[target.'cfg(target_os="linux")'.dependencies]
+tokio-uring={ version="0.5",features=["bytes"] }

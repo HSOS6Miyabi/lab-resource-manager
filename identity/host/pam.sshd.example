@@ -1,0 +1,5 @@
+# Add in the PAM service for the managed sshd listener, before optional
+# account allow/permit rules; use existing distribution auth/SSSD stack.
+account requisite pam_exec.so quiet /usr/libexec/lab-host-policy pam-account
+# Run in session phase only after success. Directory template is admin-owned.
+session required pam_mkhomedir.so skel=/etc/skel umask=0077

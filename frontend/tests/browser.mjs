@@ -1,0 +1,714 @@
+// Synthetic fixtures only. Never substitutes for live API integration.
+import { chromium } from "playwright";
+import { randomBytes } from "node:crypto";
+// Credentials are ephemeral and valid only in the in-memory browser fixture.
+const fixturePassword = "aA!9" + randomBytes(6).toString("hex"),
+  fixtureToken = randomBytes(24).toString("hex");
+import { createServer } from "node:http";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { join, resolve, extname } from "node:path";
+import assert from "node:assert/strict";
+const root = resolve("dist"),
+  dir = resolve(process.env.SCREENSHOT_DIR || "test-output/visual");
+await mkdir(dir, { recursive: true });
+const server = createServer(async (req, res) => {
+  try {
+    const p = new URL(req.url, "http://127.0.0.1").pathname,
+      loc = join(root, p === "/" ? "index.html" : p);
+    if (!loc.startsWith(root + "/")) throw Error();
+    res.setHeader(
+      "content-type",
+      {
+        ".js": "text/javascript",
+        ".css": "text/css",
+        ".wasm": "application/wasm",
+        ".html": "text/html",
+      }[extname(loc)] || "application/octet-stream",
+    );
+    res.end(await readFile(loc));
+  } catch {
+    res.statusCode = 404;
+    res.end();
+  }
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const base = "http://127.0.0.1:" + server.address().port;
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM_BIN || "/tmp/chromium",
+  headless: true,
+  args: ["--no-sandbox"],
+});
+const rec = [],
+  errors = [];
+let page;
+try {
+  for (const width of [1366, 390, 360]) {
+    const cv = await browser.newContext({
+      viewport: { width, height: width > 1000 ? 900 : 844 },
+      isMobile: width < 1000,
+      hasTouch: width < 1000,
+    });
+    await cv.grantPermissions(["clipboard-read", "clipboard-write"]);
+    page = await cv.newPage();
+    const inviteToken = randomBytes(32).toString("hex");
+    const departments = [
+      {
+        id: 81,
+        name: "测试科研部门",
+        description: "研发",
+        created_at: "2026-12-18T00:00:00Z",
+      },
+      {
+        id: 82,
+        name: "隔离部门",
+        description: "别的部门",
+        created_at: "2026-12-18T00:00:00Z",
+      },
+    ];
+    const member = {
+        id: 1,
+        username: "test_member",
+        state: "active",
+        real_name: "测试成员",
+        role: "member",
+        department_id: 81,
+        department_name: departments[0].name,
+        email: "member@example.test",
+        student_number: "A00123",
+        enrollment_year: 2025,
+        expires_on: "2030-05-01",
+        shell: null,
+        lab_id: 1,
+        student_level: "graduate",
+      },
+      admin = {
+        ...member,
+        id: 9,
+        username: "test_admin",
+        real_name: "测试管理员",
+        role: "admin",
+        department_id: null,
+        department_name: null,
+        preferred_department_id: null,
+      },
+      labs = [
+        { id: 1, name: "机器人课题组", active: true, department_id: 81 },
+        { id: 2, name: "视觉课题组", active: true, department_id: 82 },
+      ],
+      resources = [
+        {
+          id: 1,
+          name: "研究计算节点 A",
+          department_id: 81,
+          department_ids: [81, 82],
+          description: "计算服务",
+          kind: "server",
+          instructions: "连接地址：compute.example.test，端口 22",
+          active: true,
+        },
+        {
+          id: 2,
+          name: "实验记录簿",
+          department_id: 81,
+          department_ids: [81],
+          description: "实验记录系统",
+          kind: "application",
+          instructions: "进入应用后使用个人账号。",
+          active: true,
+        },
+      ],
+      groups = [
+        {
+          id: 3,
+          name: "项目成员",
+          department_id: 81,
+          department_name: departments[0].name,
+          description: "项目授权",
+          resource_ids: [1],
+          user_ids: [1],
+        },
+      ];
+    let u = null,
+      items = [],
+      shot = 0,
+      avatar = null,
+      usernameConflict = false;
+    const keys = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.route("**/api/v1/**", async (rt) => {
+      const req = rt.request(),
+        z = new URL(req.url()),
+        p = z.pathname.replace("/api/v1", ""),
+        m = req.method();
+      let body = {};
+      if (req.headers()["content-type"]?.includes("application/json"))
+        body = req.postDataJSON() || {};
+      const ok = (d) =>
+        rt.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(d),
+        });
+      const list = (a) => {
+        let rows = [...a];
+        for (const [k, v] of z.searchParams)
+          if (k.startsWith("filter.")) {
+            rows = rows.filter((r) =>
+              String({ ...r.snapshot, ...r }[k.slice(7)] ?? "").includes(v),
+            );
+          }
+        if (z.searchParams.get("q"))
+          rows = rows.filter((r) =>
+            JSON.stringify(r).includes(z.searchParams.get("q")),
+          );
+        const key = z.searchParams.get("sort") || "id";
+        rows.sort(
+          (a, b) =>
+            String({ ...a.snapshot, ...a }[key] ?? "").localeCompare(
+              String({ ...b.snapshot, ...b }[key] ?? ""),
+              "zh-CN",
+            ) * (z.searchParams.get("order") === "asc" ? 1 : -1),
+        );
+        return ok({
+          items: rows,
+          total: rows.length,
+          page: 1,
+          page_size: Number(z.searchParams.get("page_size") || 50),
+        });
+      };
+      const err = (code, msg, reason) =>
+        rt.fulfill({
+          status: code,
+          contentType: "application/json",
+          body: JSON.stringify({ error: { message: msg, code: reason } }),
+        });
+      if (p === "/setup") return ok({ initialized: true });
+      if (p === "/auth/oidc/status") return ok({ enabled: false });
+      if (p === "/public/mail-capabilities")
+        return ok({ password_reset: true, email_verification: true });
+      if (p === "/auth/login") {
+        u =
+          body.username === "test_admin"
+            ? admin
+            : body.username === "test_department_admin"
+              ? {
+                  ...member,
+                  id: 22,
+                  role: "department_admin",
+                  username: body.username,
+                }
+              : member;
+        return ok(u);
+      }
+      if (p === "/auth/logout") {
+        u = null;
+        return ok({});
+      }
+      if (p === "/me" && m === "GET") return u ? ok(u) : err(401, "请登录");
+      if (p === "/me/preferences" && m === "PATCH") {
+        assert.equal(u.role, "admin");
+        u.preferred_department_id = body.preferred_department_id;
+        assert.equal(u.department_id, null);
+        return ok(u);
+      }
+      if (p === "/admin/departments")
+        return u?.role === "admin" ? list(departments) : err(403, "无权访问");
+      if (p === "/admin/invitations" && m === "POST") {
+        assert(
+          u?.role === "admin"
+            ? body.department_id === 81
+            : !Object.hasOwn(body, "department_id"),
+        );
+        return ok({
+          id: 1,
+          url: base + "/#apply=" + inviteToken,
+          department_id: 81,
+          department_name: departments[0].name,
+          expires_at: "2030-01-01T00:00:00Z",
+        });
+      }
+      if (p === "/admin/invitations")
+        return list([
+          {
+            id: 1,
+            department_name: departments[0].name,
+            status: "active",
+            department_id: 81,
+          },
+        ]);
+      if (p === "/public/invitations/resolve")
+        return body.token === inviteToken
+          ? ok({
+              department_id: 81,
+              department_name: departments[0].name,
+              labs,
+            })
+          : err(410, "链接不可用");
+      if (p === "/me" && m === "PATCH") {
+        Object.assign(u, body);
+        return ok(u);
+      }
+      if (p === "/me/labs" || p === "/admin/labs") return list(labs);
+      if (p === "/applications" || p === "/me/renewals") {
+        if (p === "/applications") {
+          assert.equal(body.invite_token, inviteToken);
+          assert(!Object.hasOwn(body, "department_id"));
+          delete body.invite_token;
+        }
+        items.unshift({
+          id: items.length + 1,
+          department_id: 81,
+          department_name: departments[0].name,
+          kind: p === "/applications" ? "new" : "renewal",
+          snapshot: { ...body, lab_name: labs[0].name },
+          status: "pending",
+          submitted_at: "2026-12-18T12:00:00Z",
+        });
+        return ok({ ok: true });
+      }
+      if (p === "/admin/applications" || p === "/me/applications")
+        return list(items);
+      if (p.endsWith("/defaults"))
+        return ok({
+          username: usernameConflict ? "ceshichengyuan2" : "ceshichengyuan",
+          password: fixturePassword,
+        });
+      if (p.endsWith("/approve")) {
+        if (!usernameConflict) {
+          usernameConflict = true;
+          return err(409, "用户名不可用", "username_taken");
+        }
+        assert.equal(body.username, "ceshichengyuan2");
+        assert.equal(body.password, fixturePassword);
+        assert.deepEqual(body.resource_ids, [1]);
+        items.find((i) => i.id == Number(p.split("/")[3])).status = "approved";
+        return ok({});
+      }
+      if (p === "/me/resources") return list([resources[0]]);
+      if (p === "/admin/resources") return list(resources);
+      if (p === "/admin/users")
+        return list(
+          u?.role === "department_admin" ? [member] : [admin, member],
+        );
+      if (p === "/admin/groups") return list(groups);
+      if (p.match(/^\/admin\/users\/\d+$/)) {
+        const who = p.endsWith("/9") ? admin : member;
+        if (m === "PATCH") {
+          assert(!Object.hasOwn(body, "department_id"));
+          assert.equal(admin.preferred_department_id, 81);
+        }
+        return ok({ ...who, group_ids: [3], resource_ids: [1] });
+      }
+      if (p === "/me/options")
+        return ok({
+          shells: ["/bin/sh", "/bin/bash"],
+          default_shell: "/bin/bash",
+        });
+      if (p === "/me/ssh-keys") return list(keys);
+      if (p === "/me/avatar" && m === "PUT") {
+        avatar = req.postDataBuffer();
+        assert.equal(req.headers()["content-type"], "image/avif");
+        return ok({});
+      }
+      if (p === "/me/avatar")
+        return avatar
+          ? rt.fulfill({ status: 200, contentType: "image/avif", body: avatar })
+          : err(404, "无");
+      if (p === "/admin/sso/apps/2/client-export") {
+        assert(["oidc", "saml"].includes(body.protocol));
+        assert(body.callback_url.startsWith("https://"));
+        if (body.protocol === "saml")
+          assert(body.entity_id && body.sp_certificate);
+        return ok({
+          clientId: "test-app",
+          protocol: body.protocol,
+          secret: fixtureToken,
+        });
+      }
+      if (p === "/admin/sso/apps/2/gate-token")
+        return ok({ token: fixtureToken });
+      if (p.includes("/attachments")) return list([]);
+      if (p === "/admin/audit")
+        return list([
+          {
+            id: 1,
+            action: "application.approved",
+            department_id: 81,
+            actor_id: 9,
+            target: "1",
+            occurred_at: "2026-12-18T12:12:12Z",
+          },
+        ]);
+      if (p === "/admin/settings")
+        return ok({
+          default_shell: "/bin/bash",
+          shells: ["/bin/bash", "/bin/sh"],
+        });
+      return err(404, p);
+    });
+    const snap = async (label) => {
+      await page.waitForTimeout(100);
+      const dims = await page.evaluate(() => ({
+        doc: document.documentElement.scrollWidth,
+        width: innerWidth,
+      }));
+      assert(
+        dims.doc <= dims.width + 1,
+        label + " overflow " + JSON.stringify(dims),
+      );
+      const file =
+        String(width) +
+        "-" +
+        String(++shot).padStart(2, "0") +
+        "-" +
+        label +
+        ".png";
+      await page.screenshot({
+        path: join(dir, file),
+        fullPage: true,
+        style: `:is(input[type=password],input[name=password],input[name=bootstrap_token],input[name=client_secret],input[name=secret_key],input[name=access_key],textarea[name=app_registration],input[name=app_token],input[name=host_token],input[name=invitation_link],input[name=registered_client_secret]){color:transparent !important;-webkit-text-fill-color:transparent !important;text-shadow:none !important;caret-color:transparent !important;background:#c2cec5 !important;}`,
+        maskColor: "#c2cec5",
+        mask: [
+          page.locator(
+            "input[name=password],input[name=current_password],input[name=new_password],input[name=client_secret],input[name=secret_key],textarea[name=app_registration],input[name=app_token],input[name=host_token],input[name=invitation_link],input[name=registered_client_secret]",
+          ),
+        ],
+      });
+      rec.push({ width, label, file });
+    };
+    const open = async (route) => {
+      await page.goto(base + "/#/" + route);
+      await page.waitForFunction(() => document.querySelector("#main h1"));
+    };
+    const href = async (route) => {
+      await page.evaluate((r) => (location.hash = "/" + r), route);
+      await page.waitForTimeout(150);
+    };
+    const login = async (name) => {
+      await open("login");
+      await page.locator("[name=username]").fill(name);
+      await page.locator("[name=password]").fill(fixturePassword);
+      await page.locator("[data-testid=submit-login]").click();
+      await page.waitForFunction(() => document.querySelector(".frame"));
+    };
+    await open("login");
+    await snap("login");
+    assert.equal(
+      await page.getByRole("link", { name: "申请账号", exact: true }).count(),
+      0,
+    );
+    await open("apply");
+    await page.getByRole("heading", { name: "需要有效的邀请链接" }).waitFor();
+    await snap("no-public-application");
+    await login("test_admin");
+    await href("admin/users");
+    await page.locator("[name=invite_department]").selectOption("81");
+    await snap("invite-copy-admin");
+    await page.getByTestId("submit-invite-copy").click();
+    await page
+      .getByRole("status")
+      .filter({ hasText: "申请链接已复制" })
+      .waitFor();
+    const generated = await page.evaluate(() => navigator.clipboard.readText());
+    assert.equal(generated, base + "/#apply=" + inviteToken);
+    await page.locator("#grid-department").selectOption("81");
+    await page.locator("[data-a=save-dept-view]").click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector("#toast")?.textContent === "默认管理视图已保存",
+    );
+    assert.equal(admin.preferred_department_id, 81);
+    await href("admin/departments");
+    await page
+      .locator("tr")
+      .filter({ hasText: departments[0].name })
+      .locator("[data-a=copy-dept-invite]")
+      .waitFor();
+    await snap("invite-copy-department-row");
+    await page
+      .locator("tr")
+      .filter({ hasText: departments[0].name })
+      .locator("[data-a=copy-dept-invite]")
+      .click();
+    await page
+      .getByRole("status")
+      .filter({ hasText: "申请链接已复制" })
+      .waitFor();
+    if (width < 880) await page.locator("[data-a=menu]").click();
+    await page.locator("[data-a=logout]").click();
+    await page.getByTestId("submit-login").waitFor();
+    await page.goto(generated);
+    await page.getByText("受邀部门：" + departments[0].name).waitFor();
+    assert(!page.url().includes(inviteToken));
+    assert.equal(await page.locator("[name=department_id]").count(), 0);
+    await page.locator("[name=real_name]").fill(member.real_name);
+    await page.locator("[name=email]").fill(member.email);
+    await page.locator("[name=lab_id]").selectOption("1");
+    await page.locator("[name=student_level]").selectOption("graduate");
+    await page.locator("[name=student_number]").fill("A00123");
+    await page.locator("[name=enrollment_year]").fill("2025");
+    await page.locator("[name=expires_on]").fill("2030-05-01");
+    await page.locator("[name=reason]").fill("课题项目计算到结题。");
+    await snap("apply");
+    await page.locator("[data-testid=submit-apply]").click();
+    await page.getByRole("heading", { name: "申请已提交" }).waitFor();
+    await snap("applied");
+    assert.equal(items[0].snapshot.student_number, "A00123");
+    assert.equal(items[0].snapshot.enrollment_year, 2025);
+    await login("test_admin");
+    await page.getByRole("button", { name: "处理申请" }).waitFor();
+    await snap("approvals");
+    await page.getByRole("button", { name: "处理申请" }).click();
+    await page.waitForSelector("dialog[open] [name=password]");
+    assert.equal(
+      await page.locator("dialog [name=password]").getAttribute("type"),
+      "text",
+    );
+    const gp = page.locator("lab-grant-picker[data-name=resource_ids]");
+    await gp.getByLabel("研究计算节点 A").check();
+    await gp.getByRole("searchbox", { name: "查找资源" }).fill("实验记录簿");
+    await gp
+      .locator("[data-options]")
+      .getByLabel("研究计算节点 A")
+      .waitFor({ state: "detached" });
+    assert.deepEqual(
+      await page
+        .locator("form[data-f=approve]")
+        .evaluate((f) => new FormData(f).getAll("resource_ids")),
+      ["1"],
+    );
+    await gp.getByRole("searchbox", { name: "查找资源" }).fill("");
+    await gp.getByLabel("研究计算节点 A").waitFor();
+    assert(await gp.getByLabel("研究计算节点 A").isChecked());
+    await snap("approval-editor");
+    await page.locator("[data-testid=submit-approve]").click();
+    await page.locator('[name="username"][aria-invalid=true]').waitFor();
+    await snap("username-conflict");
+    await page.getByRole("button", { name: "刷新可用用户名" }).click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('dialog [name="username"]')?.value ===
+        "ceshichengyuan2",
+    );
+    await page.locator("[data-testid=submit-approve]").click();
+    await page.waitForFunction(() => !document.querySelector("dialog[open]"));
+    assert.equal(items[0].status, "approved");
+    await href("admin/users");
+    await page.getByRole("button", { name: "真实姓名" }).click();
+    await page.getByRole("button", { name: "真实姓名" }).click();
+    await page.waitForSelector(
+      "[data-sort-th=real_name][aria-sort=descending]",
+    );
+    await page.getByText("组合筛选", { exact: true }).click();
+    await page.locator("[data-filter-key=state]").selectOption("active");
+    await page.locator("[data-filter-key=role]").selectOption("member");
+    await page.waitForTimeout(400);
+    await snap("combined-filter");
+    await page.getByRole("button", { name: "清除筛选" }).click();
+    await page
+      .locator("tr")
+      .filter({ hasText: member.username })
+      .getByRole("button", { name: "编辑", exact: true })
+      .click();
+    await page.locator("dialog [name=department_id]").selectOption("82");
+    assert.deepEqual(
+      await page
+        .locator("dialog [name=lab_id] option")
+        .evaluateAll((xs) => xs.map((x) => x.value)),
+      ["", "2"],
+    );
+    await snap("transfer-scope");
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.locator("#grid-department").selectOption("");
+    await page
+      .locator("tr")
+      .filter({ hasText: admin.username })
+      .getByRole("button", { name: "编辑", exact: true })
+      .click();
+    assert.equal(
+      await page.locator("dialog [name=department_id]").isDisabled(),
+      true,
+    );
+    await page.getByTestId("submit-entity").click();
+    await page.locator("dialog[open]").waitFor({ state: "hidden" });
+    assert.equal(admin.preferred_department_id, 81);
+    await href("admin/audit");
+    await page.locator("td").first().waitFor();
+    await snap("audit");
+    if (width < 880) await page.locator("[data-a=menu]").click();
+    await page.locator("[data-a=logout]").click();
+    await page.locator("[data-testid=submit-login]").waitFor();
+    await login("test_member");
+    await page.getByRole("button", { name: "使用说明" }).waitFor();
+    assert(!(await page.getByText("实验记录簿", { exact: true }).count()));
+    await snap("resources");
+    await page.getByRole("button", { name: "使用说明" }).click();
+    await page.locator("dialog[open]").waitFor();
+    await snap("resource-detail");
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
+    await href("renew");
+    assert.equal(
+      await page.locator("[name=student_number]").inputValue(),
+      "A00123",
+    );
+    await page.locator("[name=expires_on]").fill("2031-05-01");
+    await page.locator("[name=reason]").fill("研究延长一年。");
+    await snap("renew");
+    await page.locator("[data-testid=submit-renew]").click();
+    await page.locator("lab-data-grid tbody tr").first().waitFor();
+    assert.equal(items.length, 2);
+    assert.equal(items[1].snapshot.expires_on, "2030-05-01");
+    await snap("history");
+    await href("profile");
+    await page.getByRole("heading", { name: "SSH 公钥" }).waitFor();
+    await snap("profile");
+    const png = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = 2048;
+      c.height = 1536;
+      const g = c.getContext("2d");
+      g.fillStyle = "#f8c400";
+      g.fillRect(0, 0, 2048, 1536);
+      for (let i = 0; i < 2048; i += 8) {
+        g.fillStyle = "#3b62bb";
+        g.fillRect(i, 0, 3, 1536);
+      }
+      return c.toDataURL().split(",")[1];
+    });
+    await page.locator("#avatar-input").setInputFiles({
+      name: "stripes.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(png, "base64"),
+    });
+    await page.locator("#avatar-preview").waitFor({ state: "visible" });
+    await page.locator("#avatar-crop [name=z]").fill("1.51");
+    await snap("avatar-crop");
+    await page.locator("[data-a=avatar-save]").click();
+    await page.waitForFunction(
+      () => document.querySelector("#toast")?.textContent === "头像已保存",
+      {},
+      { timeout: 40000 },
+    );
+    assert(avatar?.includes(Buffer.from("ftypavif")), "actual AVIF encoded");
+    const saved = avatar;
+    await writeFile(join(dir, width + "-fixture.avif"), saved);
+    await page.waitForFunction(
+      () => document.querySelector('img[alt="当前头像"]')?.naturalWidth === 256,
+    );
+    await snap("avatar-saved");
+    await page.reload();
+    await page.waitForFunction(
+      () => document.querySelector('img[alt="当前头像"]')?.naturalWidth === 256,
+    );
+    if (width < 880) await page.locator("[data-a=menu]").click();
+    await page.locator("[data-a=logout]").click();
+    await page.locator("[data-testid=submit-login]").waitFor();
+    await login("test_admin");
+    await page.locator("lab-data-grid").waitFor();
+    await href("admin/resources");
+    const openSso = async () => {
+      await page
+        .locator("tr")
+        .filter({ hasText: "实验记录簿" })
+        .getByRole("button", { name: "编辑", exact: true })
+        .click();
+      await page.getByRole("button", { name: "设置应用身份接入" }).click();
+    };
+    await openSso();
+    await page
+      .getByLabel("精确回调地址")
+      .fill("https://example.test/auth/callback");
+    await snap("app-oidc-registration");
+    await page.getByRole("button", { name: "生成注册配置" }).click();
+    await page.getByLabel("注册配置 JSON").waitFor();
+    assert(
+      JSON.parse(await page.getByLabel("注册配置 JSON").inputValue())
+        .protocol === "oidc",
+    );
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
+    await openSso();
+    await page.getByLabel("接入协议").selectOption("saml");
+    await page.getByLabel("精确回调地址").fill("https://example.test/saml/acs");
+    await page.getByLabel("SAML 实体标识").fill("https://example.test/saml");
+    await page
+      .getByLabel("服务提供方签名公认证书")
+      .fill("synthetic fixture; adapter verifies certificates separately");
+    await snap("app-saml-registration");
+    await page.getByRole("button", { name: "生成注册配置" }).click();
+    await page.getByLabel("注册配置 JSON").waitFor();
+    assert(
+      JSON.parse(await page.getByLabel("注册配置 JSON").inputValue())
+        .protocol === "saml",
+    );
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
+    await openSso();
+    await page.getByRole("button", { name: "生成或轮换权限检查令牌" }).click();
+    await snap("app-gate-confirm");
+    await page.getByRole("button", { name: "确认生成令牌" }).click();
+    await page.getByLabel("权限检查令牌").waitFor();
+    assert.equal(
+      await page.getByLabel("权限检查令牌").inputValue(),
+      fixtureToken,
+    );
+    await snap("app-gate-result");
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
+    if (width < 880) await page.locator("[data-a=menu]").click();
+    await page.locator("[data-a=logout]").click();
+    await page.getByTestId("submit-login").waitFor();
+    await login("test_department_admin");
+    await href("admin/users");
+    await page
+      .getByText(departments[0].name, { exact: true })
+      .first()
+      .waitFor();
+    assert.equal(
+      await page
+        .locator(
+          '[name=invite_department], #grid-department, a[href="#/admin/settings"], a[href="#/admin/departments"]',
+        )
+        .count(),
+      0,
+    );
+    await snap("department-admin-invitation");
+    await page.getByTestId("submit-invite-copy").click();
+    await page
+      .getByRole("status")
+      .filter({ hasText: "申请链接已复制" })
+      .waitFor();
+    await href("admin/resources");
+    await page.getByRole("heading", { name: "本部门资源" }).waitFor();
+    await page.locator("[data-a=resource-record]").first().waitFor();
+    assert.equal(
+      await page
+        .locator("[data-a=edit-resources], [data-a=manage-files]")
+        .count(),
+      0,
+    );
+    await snap("department-resources-readonly");
+    await href("admin/settings");
+    await page.getByRole("heading", { name: "申请审批" }).waitFor();
+    await page.goto(base + "/#apply=" + randomBytes(32).toString("hex"));
+    await page.getByRole("heading", { name: "需要有效的邀请链接" }).waitFor();
+    await snap("invalid-invitation");
+
+    await cv.close();
+  }
+  assert.deepEqual(errors, []);
+  await writeFile(
+    join(dir, "ui-smoke.json"),
+    JSON.stringify(
+      {
+        test: "browser frontend synthetic API fixtures (not integration)",
+        widths: [1366, 390, 360],
+        steps: rec,
+        errors,
+      },
+      null,
+      2,
+    ),
+  );
+  console.log(JSON.stringify({ steps: rec.length, errors, dir }));
+} finally {
+  await browser.close();
+  await new Promise((r) => server.close(r));
+}

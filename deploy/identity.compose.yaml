@@ -1,0 +1,44 @@
+# Optional: isolated Unix-socket identity bridge. Apply only with explicit operator-provided directory material.
+services:
+  identity:
+    build: {context: ../identity}
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      LAB_IDENTITY_BIND: 127.0.0.1:39172
+      LAB_IDENTITY_SOCKET: /run/lab-identity-ipc/auth.sock
+      LAB_IDENTITY_TOKEN_FILE: /run/secrets/identity_token
+      LAB_IDENTITY_BASE: "${LAB_IDENTITY_BASE:?LDAP base DN required}"
+      LAB_IDENTITY_TARGET_URI: "${LAB_IDENTITY_TARGET_URI:?verified ldaps:// endpoint required}"
+      LAB_IDENTITY_CA: /run/lab-identity/ca.pem
+      LAB_IDENTITY_STAGE: /run/lab-identity/staged
+      LAB_IDENTITY_TARGET_SNAPSHOT: /run/lab-identity/target.ldif
+      LAB_IDENTITY_USERS_DN: "${LAB_IDENTITY_USERS_DN:?users DN required}"
+      LAB_IDENTITY_PASSWORD_CHANGE_MODE: ldap-only
+    volumes:
+      - idipc:/run/lab-identity-ipc
+      - type: bind
+        source: "${LAB_IDENTITY_MATERIAL:?read-only directory materials path required}"
+        target: /run/lab-identity
+        read_only: true
+        bind: {create_host_path: false}
+    secrets: [identity_token]
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "/usr/bin/test", "-S", "/run/lab-identity-ipc/auth.sock"]
+      interval: 5s
+      timeout: 2s
+      retries: 8
+  api:
+    depends_on: {identity: {condition: service_healthy}}
+    environment:
+      LAB_IDENTITY_SOCKET: /run/lab-identity-ipc/auth.sock
+      LAB_IDENTITY_TOKEN_FILE: /run/secrets/identity_token
+    volumes: [idipc:/run/lab-identity-ipc:ro]
+    secrets: [identity_token]
+volumes: {idipc: {}}
+secrets: {identity_token: {file: "./.secrets/identity-token"}}

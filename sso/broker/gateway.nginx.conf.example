@@ -1,0 +1,23 @@
+# Example only: mount an upstream that supports this base path under the portal's SAME ORIGIN.
+# Do not expose that upstream directly, or it can be reached without this gate.
+# Include in the server block of a TLS portal reverse proxy.
+location ^~ /tools/analysis/ {
+    auth_request /_lab_auth_analysis;
+    auth_request_set $verified_lab_user $upstream_http_x_lab_user;
+    proxy_set_header X-Lab-User $verified_lab_user;
+    proxy_set_header X-Forwarded-User "";
+    proxy_set_header Authorization "";
+    proxy_set_header Cookie "";
+    proxy_pass http://isolated-analysis-internal/;
+}
+location = /_lab_auth_analysis {
+    internal;
+    proxy_method GET;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Cookie $http_cookie;
+    # Mounted read-only by the operator, mode 0400: contains ONLY
+    # proxy_set_header Authorization "Bearer ...";
+    include /run/secrets/lab-analysis-gate.nginx;
+    proxy_pass http://lab-api-internal/api/v1/sso/gateway/authorize;
+}

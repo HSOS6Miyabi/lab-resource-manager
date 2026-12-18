@@ -1,0 +1,344 @@
+use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use axum::{
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use pinyin::ToPinyin;
+use rand::{rngs::OsRng, seq::SliceRandom, Rng, RngCore};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Postgres, Transaction};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+#[derive(Clone)]
+pub struct App {
+    pub pool: PgPool,
+    #[cfg(feature = "services")]
+    pub svc: lab_services::api::ServiceState,
+    pub bootstrap: Arc<Vec<u8>>,
+    pub origin: String,
+    pub secure: bool,
+    pub lim: Arc<Mutex<HashMap<String, (Instant, usize)>>>,
+    pub hash_slots: Arc<tokio::sync::Semaphore>,
+    pub dummy_hash: Arc<String>,
+}
+pub type J = Json<Value>;
+pub type R = Result<J, Error>;
+pub type Tx<'a> = Transaction<'a, Postgres>;
+#[derive(Debug)]
+pub struct Error(pub StatusCode, pub &'static str, pub &'static str);
+impl Error {
+    pub fn new(s: u16, c: &'static str, m: &'static str) -> Self {
+        Self(StatusCode::from_u16(s).unwrap(), c, m)
+    }
+    pub fn bad(m: &'static str) -> Self {
+        Self::new(422, "invalid", m)
+    }
+    pub fn unauth() -> Self {
+        Self::new(401, "unauthenticated", "请先登录或重新登录")
+    }
+    pub fn forbidden() -> Self {
+        Self::new(403, "forbidden", "无权执行此操作")
+    }
+    pub fn missing() -> Self {
+        Self::new(404, "not_found", "记录不存在")
+    }
+    pub fn conflict(m: &'static str) -> Self {
+        Self::new(409, "conflict", m)
+    }
+    pub fn internal() -> Self {
+        Self::new(500, "internal", "操作未完成，请稍后重试")
+    }
+}
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (
+            self.0,
+            Json(json!({"error":{"code":self.1,"message":self.2}})),
+        )
+            .into_response()
+    }
+}
+impl From<sqlx::Error> for Error {
+    fn from(e: sqlx::Error) -> Self {
+        match e {
+            sqlx::Error::RowNotFound => Self::missing(),
+            sqlx::Error::Database(ref db)
+                if db.is_unique_violation()
+                    && matches!(
+                        db.constraint(),
+                        Some("users_login_casefold" | "users_username_key")
+                    ) =>
+            {
+                Self::new(
+                    409,
+                    "username_taken",
+                    "此用户名不可用，请刷新建议或选择其他名称",
+                )
+            }
+            sqlx::Error::Database(ref db) if db.is_unique_violation() => {
+                Self::conflict("记录重复，请检查用户名、邮箱或待审申请")
+            }
+            sqlx::Error::Database(ref db)
+                if db.is_foreign_key_violation() || db.is_check_violation() =>
+            {
+                Self::bad("关联数据不存在或无效")
+            }
+            _ => Self::internal(),
+        }
+    }
+}
+pub fn token() -> String {
+    let mut b = [0u8; 32];
+    OsRng.fill_bytes(&mut b);
+    hex::encode(b)
+}
+pub fn digest(t: &str) -> Vec<u8> {
+    Sha256::digest(t.as_bytes()).to_vec()
+}
+pub fn hash_sync(p: &str) -> Result<String, Error> {
+    Argon2::default()
+        .hash_password(p.as_bytes(), &SaltString::generate(&mut OsRng))
+        .map(|x| x.to_string())
+        .map_err(|_| Error::internal())
+}
+pub async fn hash(s: &App, p: String) -> Result<String, Error> {
+    let permit = s
+        .hash_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::new(429, "busy", "请稍后重试"))?;
+    tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        hash_sync(&p)
+    })
+    .await
+    .map_err(|_| Error::internal())?
+}
+pub async fn verify(s: &App, p: String, h: String) -> Result<bool, Error> {
+    let permit = s
+        .hash_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Error::new(429, "busy", "请稍后重试"))?;
+    tokio::task::spawn_blocking(move || {
+        let _p = permit;
+        PasswordHash::new(&h).ok().is_some_and(|parsed| {
+            Argon2::default()
+                .verify_password(p.as_bytes(), &parsed)
+                .is_ok()
+        })
+    })
+    .await
+    .map_err(|_| Error::internal())
+}
+pub fn suggest_password() -> String {
+    let sets: [&[u8]; 4] = [
+        b"ABCDEFGHJKLMNPQRSTUVWXYZ",
+        b"abcdefghijkmnopqrstuvwxyz",
+        b"23456789",
+        b"!@#$%&*+-=?",
+    ];
+    let all = sets.concat();
+    let mut rng = OsRng;
+    let mut v: Vec<u8> = sets.iter().map(|s| s[rng.gen_range(0..s.len())]).collect();
+    v.extend((0..8).map(|_| all[rng.gen_range(0..all.len())]));
+    v.shuffle(&mut rng);
+    String::from_utf8(v).unwrap()
+}
+pub fn suggest_name(n: &str) -> String {
+    let mut out = String::new();
+    for c in n.trim().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if c.is_whitespace() || c == '_' {
+            if !out.ends_with('_') {
+                out.push('_');
+            }
+        } else if let Some(p) = c.to_pinyin() {
+            out.push_str(p.plain());
+        }
+    }
+    out.trim_matches('_').chars().take(60).collect()
+}
+pub fn valid_username(n: &str) -> bool {
+    (1..=64).contains(&n.len())
+        && n.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b))
+        && n.as_bytes()[0].is_ascii_alphanumeric()
+}
+pub fn check_pass(p: &str) -> Result<(), Error> {
+    if !(12..=200).contains(&p.len())
+        || !p.chars().any(|c| c.is_ascii_lowercase())
+        || !p.chars().any(|c| c.is_ascii_uppercase())
+        || !p.chars().any(|c| c.is_ascii_digit())
+        || !p.chars().any(|c| c.is_ascii_punctuation())
+    {
+        return Err(Error::bad("密码至少 12 位并包含大小写字母、数字和符号"));
+    }
+    Ok(())
+}
+pub fn secret<'a>(v: &'a Value, k: &str) -> Result<&'a str, Error> {
+    v.get(k)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 200 && !s.chars().any(char::is_control))
+        .ok_or_else(|| Error::bad("密码不能为空或过长"))
+}
+pub fn txt<'a>(v: &'a Value, k: &str, max: usize) -> Result<&'a str, Error> {
+    v.get(k)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|a| !a.is_empty() && a.len() <= max && !a.contains('\0'))
+        .ok_or_else(|| Error::bad("缺少必填字段或内容过长"))
+}
+pub fn email(s: &str) -> bool {
+    let Some((l, d)) = s.split_once('@') else {
+        return false;
+    };
+    !l.is_empty()
+        && d.contains('.')
+        && !d.contains('@')
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+        && s.len() <= 254
+}
+pub fn ids(v: &Value, k: &str) -> Result<Vec<i64>, Error> {
+    let Some(a) = v.get(k) else { return Ok(vec![]) };
+    let ar = a
+        .as_array()
+        .filter(|l| l.len() <= 2000)
+        .ok_or_else(|| Error::bad("资源列表无效"))?;
+    let mut n = ar
+        .iter()
+        .map(|n| {
+            n.as_i64()
+                .filter(|i| *i > 0)
+                .ok_or_else(|| Error::bad("资源标识无效"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    n.sort();
+    n.dedup();
+    Ok(n)
+}
+pub fn list(v: Vec<Value>) -> J {
+    Json(json!({"items":v}))
+}
+pub fn ok() -> J {
+    Json(json!({"ok":true}))
+}
+pub fn cookie_token(h: &HeaderMap) -> Option<&str> {
+    h.get("cookie")?
+        .to_str()
+        .ok()?
+        .split(';')
+        .filter_map(|p| p.trim().split_once('='))
+        .find(|(k, v)| *k == "lab_session" && v.len() == 64)
+        .map(|(_, v)| v)
+}
+pub async fn actor(s: &App, h: &HeaderMap) -> Result<(i64, String), Error> {
+    let t = cookie_token(h).ok_or_else(Error::unauth)?;
+    sqlx::query_as("SELECT u.id,u.role FROM sessions k JOIN users u ON u.id=k.user_id WHERE k.token_digest=$1 AND k.expires_at>now() AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)").bind(digest(t)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)
+}
+pub async fn administrator(s: &App, h: &HeaderMap) -> Result<i64, Error> {
+    let (a, r) = actor(s, h).await?;
+    if r == "admin" {
+        Ok(a)
+    } else {
+        Err(Error::forbidden())
+    }
+}
+pub async fn user_json(s: &App, id: i64) -> Result<Value, Error> {
+    Ok(
+        sqlx::query_scalar("SELECT to_jsonb(p) FROM public_users p WHERE id=$1")
+            .bind(id)
+            .fetch_one(&s.pool)
+            .await?,
+    )
+}
+pub async fn audit(
+    tx: &mut Tx<'_>,
+    who: Option<i64>,
+    action: &str,
+    target: impl ToString,
+) -> Result<(), Error> {
+    sqlx::query("INSERT INTO audit(actor_id,action,target) VALUES($1,$2,$3)")
+        .bind(who)
+        .bind(action)
+        .bind(target.to_string())
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+pub fn throttle(s: &App, key: String, max: usize, seconds: u64) -> Result<(), Error> {
+    let mut map = s.lim.lock().map_err(|_| Error::internal())?;
+    let now = Instant::now();
+    if map.len() > 10000 {
+        map.retain(|_, (i, _)| now.duration_since(*i) < Duration::from_secs(900));
+        if map.len() > 10000 && !map.contains_key(&key) {
+            return Err(Error::new(429, "rate_limited", "请求太频繁"));
+        }
+    }
+    let x = map.entry(key).or_insert((now, 0));
+    if now.duration_since(x.0) >= Duration::from_secs(seconds) {
+        *x = (now, 0);
+    }
+    if x.1 >= max {
+        return Err(Error::new(429, "rate_limited", "请求太频繁，请稍后再试"));
+    }
+    x.1 += 1;
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn names() {
+        assert_eq!(suggest_name("李田所"), "litiansuo");
+        assert_eq!(suggest_name(" Jane  Doe "), "jane_doe");
+    }
+    #[test]
+    fn pass() {
+        for _ in 0..128 {
+            let p = suggest_password();
+            assert_eq!(p.len(), 12);
+            assert!(check_pass(&p).is_ok());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ManagementScope {
+    Global(i64),
+    Department { actor: i64, department: i64 },
+}
+impl ManagementScope {
+    pub fn actor(self) -> i64 {
+        match self {
+            Self::Global(id) => id,
+            Self::Department { actor, .. } => actor,
+        }
+    }
+    pub fn department(self) -> Option<i64> {
+        match self {
+            Self::Global(_) => None,
+            Self::Department { department, .. } => Some(department),
+        }
+    }
+}
+/// Fail closed: global is an explicit role, never a NULL department. Scope is freshly read from
+/// the database for this session, never from request payload, group membership or OIDC claims.
+pub async fn management_scope(s: &App, h: &HeaderMap) -> Result<ManagementScope, Error> {
+    let t = cookie_token(h).ok_or_else(Error::unauth)?;
+    let (id,role,dep):(i64,String,Option<i64>)=sqlx::query_as("SELECT u.id,u.role,u.department_id FROM sessions k JOIN users u ON u.id=k.user_id WHERE k.token_digest=$1 AND k.expires_at>now() AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date)").bind(digest(t)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
+    match (role.as_str(), dep) {
+        ("admin", _) => Ok(ManagementScope::Global(id)),
+        ("department_admin", Some(d)) => Ok(ManagementScope::Department {
+            actor: id,
+            department: d,
+        }),
+        _ => Err(Error::forbidden()),
+    }
+}

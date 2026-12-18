@@ -1,0 +1,189 @@
+"""Start isolated Keycloak and Rust against one disposable PostgreSQL cluster, on loopback only.
+Never run on real deployment. No credentials, codes, assertions, or tokens in results."""
+from __future__ import annotations
+import base64, hashlib, contextlib, datetime, os, secrets, signal, socket, subprocess, tempfile, time
+from pathlib import Path
+from urllib.parse import urlencode,urlparse,parse_qs
+import httpx
+from playwright.sync_api import sync_playwright
+from cryptography import x509
+from cryptography.x509.oid import NameOID
+from cryptography.hazmat.primitives import hashes,serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from onelogin.saml2.auth import OneLogin_Saml2_Auth
+from onelogin.saml2.idp_metadata_parser import OneLogin_Saml2_IdPMetadataParser
+from onelogin.saml2.constants import OneLogin_Saml2_Constants as SA
+ROOT=Path(__file__).resolve().parents[2]
+def port():
+ with socket.socket() as s:s.bind(("127.0.0.1",0));return s.getsockname()[1]
+def checked(resp,*codes):
+ if resp.status_code not in codes and resp.request.url.path=='/admin/realms':
+  print("Synthetic realm import diagnostic:",resp.text[:140],flush=True)
+ if resp.status_code not in codes: raise RuntimeError(f'{resp.request.method} {resp.request.url.path} status={resp.status_code} expected={codes}')
+ return resp
+def wait(client,url,proc,n=150):
+ for _ in range(n):
+  if proc.poll() is not None:raise RuntimeError(f'{proc.args[0]} exited code {proc.returncode}')
+  try:
+   if client.get(url,timeout=1).is_success:return
+  except httpx.HTTPError:pass
+  time.sleep(.4)
+ raise RuntimeError("Local readiness timeout: "+urlparse(url).path)
+def terminate(p):
+ if p.poll() is None:
+  os.killpg(p.pid,signal.SIGTERM)
+  try:p.wait(8)
+  except subprocess.TimeoutExpired:os.killpg(p.pid,signal.SIGKILL);p.wait()
+def keycert():
+ key=rsa.generate_private_key(65537,2048)
+ name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"Synthetic lab SP")]);now=datetime.datetime.now(datetime.timezone.utc)
+ cert=x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(minutes=5)).not_valid_after(now+datetime.timedelta(days=2)).sign(key,hashes.SHA256())
+ return key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()).decode(),cert.public_bytes(serialization.Encoding.PEM).decode()
+def idp_login(browser, authurl, user, password, callback):
+ if urlparse(authurl).hostname!='127.0.0.1' or urlparse(callback).hostname!='127.0.0.1':raise RuntimeError("Fixture is localhost only")
+ with browser.new_context() as ctx:
+  page=ctx.new_page();page.goto(authurl,wait_until='domcontentloaded')
+  if os.environ.get("LAB_SSO_EVIDENCE_DIR"):
+   dest=Path(os.environ["LAB_SSO_EVIDENCE_DIR"]);dest.mkdir(mode=0o700,parents=True,exist_ok=True)
+   region=page.locator('main');region=region if region.count() else page.locator('body')
+   # Before filling any credentials. No query strings, cookies, codes or assertions in images.
+   label='saml' if '/saml' in urlparse(authurl).path else ('oauth' if '/oauth/' in urlparse(callback).path else 'oidc')
+   region.screenshot(path=str(dest/(label+'-broker-login.png')))
+  page.locator('#username').fill(user);page.locator('#password').fill(password)
+  # Playwright routing callbacks do not intercept every request after a 302.
+  # Record the browser request instead. The RP here has no binding cookie; the
+  # other SP endpoint is an unused loopback port, so no external data is sent.
+  with page.expect_request(lambda r:r.url==callback or r.url.startswith(callback+'?'),timeout=15000) as event:
+   page.locator('#kc-login').click(no_wait_after=True)
+  r=event.value
+  return {'url':r.url,'method':r.method,'data':r.post_data or ''}
+def main():
+ assert os.environ.get("LAB_E2E_EPHEMERAL")=="1"
+ dsn=urlparse(os.environ["DATABASE_URL"]);assert dsn.hostname=="127.0.0.1"
+ kc=Path(os.environ["KC_BIN"]);bin=Path(os.environ["LAB_API_BIN"])
+ assert kc.is_file() and bin.is_file()
+ with tempfile.TemporaryDirectory(prefix="lab6-oidc-saml-") as temp,contextlib.ExitStack() as stack:
+  td=Path(temp);mkey=td/'master-key';mkey.write_text(secrets.token_hex(32));mkey.chmod(0o600);(td/'storage').mkdir(mode=0o700)
+  kp,ap,sp=port(),port(),port();api=f'http://127.0.0.1:{ap}';base=api+'/api/v1';broker=f'http://127.0.0.1:{kp}';issuer=broker+'/realms/fixture';spbase=f'http://127.0.0.1:{sp}'
+  admin_name='qaadmin';admin_pw='Test!'+secrets.token_urlsafe(16)+'8a';user_name='examplemember';user_pw='Test!'+secrets.token_urlsafe(16)+'8a';boot=secrets.token_hex(32);kc_admin=secrets.token_hex(24)
+  psql=os.getenv('PG_BIN',str(ROOT/'e2e/.runtime/apt/pgroot/usr/lib/postgresql/17/bin'))+'/psql'
+  subprocess.run([psql,'-Xq','-v','ON_ERROR_STOP=1','-d','lab_acceptance','-c','CREATE SCHEMA keycloak_fixture'],check=True,env={**os.environ,'PGUSER':dsn.username,'PGPASSWORD':dsn.password,'PGHOST':'127.0.0.1','PGPORT':str(dsn.port)})
+  kcenv={**os.environ,'KC_DB':'postgres','KC_DB_URL':f'jdbc:postgresql://127.0.0.1:{dsn.port}{dsn.path}','KC_DB_USERNAME':dsn.username,'KC_DB_PASSWORD':dsn.password,'KC_DB_SCHEMA':'keycloak_fixture','KC_BOOTSTRAP_ADMIN_USERNAME':'synthetic-kc-admin','KC_BOOTSTRAP_ADMIN_PASSWORD':kc_admin,'JAVA_OPTS_APPEND':'-Xmx420m -Xms80m -XX:ActiveProcessorCount=2'}
+  api_env={**os.environ,'PUBLIC_ORIGIN':api,'BIND_ADDR':f'127.0.0.1:{ap}','LAB_COOKIE_SECURE':'false','LAB_MASTER_KEY_FILE':str(mkey),'LAB_STORAGE_ROOT':str(td/'storage'),'LAB_BOOTSTRAP_TOKEN':boot}
+  kp_log=stack.enter_context((td/'kc.log').open('wb'));ap_log=stack.enter_context((td/'api.log').open('wb'))
+  kp_proc=subprocess.Popen([str(kc),'start-dev','--http-host','127.0.0.1','--http-port',str(kp),'--hostname',broker,'--cache','local'],env=kcenv,stdout=kp_log,stderr=kp_log,start_new_session=True);stack.callback(terminate,kp_proc)
+  ap_proc=subprocess.Popen([str(bin)],env=api_env,stdout=ap_log,stderr=ap_log,start_new_session=True);stack.callback(terminate,ap_proc)
+  a=stack.enter_context(httpx.Client(trust_env=False,timeout=12))
+  pw=stack.enter_context(sync_playwright());browser=pw.chromium.launch(executable_path=os.getenv("LAB_CHROME") or None,headless=True,args=['--disable-dev-shm-usage']);stack.callback(browser.close)
+  try:
+   wait(a,api+'/healthz',ap_proc);wait(a,broker+'/realms/master/.well-known/openid-configuration',kp_proc)
+  except Exception:
+   print('Local API startup:',(td/'api.log').read_text(errors='replace')[-1200:].replace(dsn.password,'[redacted]').replace(boot,'[redacted]'));print('Broker startup diagnostics:');print((td/'kc.log').read_text(errors='replace')[-2200:].replace(dsn.password,'[redacted]').replace(kc_admin,'[redacted]'));raise
+  kt=checked(a.post(broker+'/realms/master/protocol/openid-connect/token',data={'client_id':'admin-cli','grant_type':'password','username':'synthetic-kc-admin','password':kc_admin}),200).json()['access_token']
+  auth={'Authorization':'Bearer '+kt}
+  checked(a.post(broker+'/admin/realms',headers=auth,json={'realm':'fixture','enabled':True,'sslRequired':'none','registrationAllowed':False,'loginWithEmailAllowed':False,'attributes':{'allowedProtocolMapperTypesForClientAdministrators':'oidc-audience-mapper,saml-user-property-mapper'}}),201)
+  ar=broker+'/admin/realms/fixture'
+  # Unique fake person, solely for this isolated realm.
+  ru=checked(a.post(ar+'/users',headers=auth,json={'username':user_name,'enabled':True,'firstName':'Example','lastName':'Member','email':'example@example.invalid','emailVerified':True,'credentials':[{'type':'password','value':user_pw,'temporary':False}]}),201)
+  sub=ru.headers['location'].rsplit('/',1)[1]
+  checked(a.post(base+'/setup',json={'bootstrap_token':boot,'username':admin_name,'password':admin_pw,'real_name':'QA','email':'qa@example.invalid'}),200)
+  checked(a.post(base+'/auth/login',json={'username':admin_name,'password':admin_pw}),200)
+  member=checked(a.post(base+'/admin/users',json={'username':user_name,'password':user_pw,'real_name':'Example','email':'example@example.invalid'}),200).json()['id']
+  def resource(n):return checked(a.post(base+'/admin/resources',json={'kind':'application','name':n}),200).json()['id']
+  rid=resource('Synthetic OIDC');sid=resource('Synthetic SAML')
+  def export(i,data):return checked(a.post(base+f'/admin/sso/apps/{i}/client-export',json=data),200).json()
+  reg=export(rid,{'protocol':'oidc','callback_url':base+'/auth/oidc/callback'})
+  checked(a.post(ar+'/clients',headers=auth,json=reg),201)
+  checked(a.put(base+'/admin/sso/config',json={'enabled':True,'issuer':issuer,'client_id':reg['clientId'],'client_secret':reg['secret']}),200)
+  status=checked(a.get(base+'/admin/sso/config'),200).json();assert 'client_secret' not in status and status['client_secret_set']
+  # Real service account has only the realm's built-in create-client role; never realm-admin.
+  svc='lab-test-provisioner';ss=secrets.token_urlsafe(32)
+  servicerep={'clientId':svc,'enabled':True,'protocol':'openid-connect','publicClient':False,'secret':ss,'serviceAccountsEnabled':True,'standardFlowEnabled':False,'implicitFlowEnabled':False,'directAccessGrantsEnabled':False}
+  own=checked(a.post(ar+'/clients',headers=auth,json=servicerep),201).headers['location']
+  service_user=checked(a.get(own+'/service-account-user',headers=auth),200).json()['id']
+  management=checked(a.get(ar+'/clients',headers=auth,params={'clientId':'realm-management'}),200).json()[0]['id']
+  role=checked(a.get(ar+'/clients/'+management+'/roles/create-client',headers=auth),200).json()
+  checked(a.post(ar+'/users/'+service_user+'/role-mappings/clients/'+management,headers=auth,json=[role]),204)
+  # Bootstrap only this brand-new isolated lab realm: permit the two built-in
+  # mapping types used by our audited templates for authenticated registrations.
+  # The running Rust service has NO permission to edit a policy.
+  policies=checked(a.get(ar+'/components',headers=auth,params={'type':'org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy'}),200).json()
+  selected=[x for x in policies if x['providerId']=='allowed-protocol-mappers' and x.get('subType')=='authenticated']
+  assert len(selected)==1,[(x['providerId'],x.get('subType')) for x in policies]
+  policy=selected[0];allow=policy['config'].setdefault('allowed-protocol-mapper-types',[])
+  for mapper in ['oidc-audience-mapper','saml-user-property-mapper']:
+   if mapper not in allow:allow.append(mapper)
+  checked(a.put(ar+'/components/'+policy['id'],headers=auth,json=policy),204)
+  checked(a.put(base+'/admin/sso/broker',json={'enabled':True,'service_client_id':svc,'service_client_secret':ss}),200)
+  view=checked(a.get(base+'/admin/sso/broker'),200).json();assert view['issuer']==issuer and view['secret_set'] and 'service_client_secret' not in view
+  def managed(i,d,expected=200):
+   return checked(a.post(base+f'/admin/sso/apps/{i}/register',json=d),expected).json()
+  scoped=checked(a.post(issuer+'/protocol/openid-connect/token',auth=(svc,ss),data={'grant_type':'client_credentials'}),200).json()['access_token']
+  rawclaims=scoped.split('.')[1];roles=__import__('json').loads(base64.urlsafe_b64decode(rawclaims+'='*(-len(rawclaims)%4))).get('resource_access',{}).get('realm-management',{}).get('roles',[])
+  assert roles==['create-client'],f'unexpected provisioner realm-management roles: {roles}'
+  managed(rid,{'protocol':'oidc','callback_url':base+'/auth/oidc/callback'},409) # outsider's existing client is not overwritten.
+  def browser_login(linked):
+   with httpx.Client(trust_env=False) as member_client:
+    started=checked(member_client.get(base+'/auth/oidc/start'),303);loc=started.headers['location'];assert parse_qs(urlparse(loc).query)['code_challenge_method']==['S256']
+    result=idp_login(browser,loc,user_name,user_pw,base+'/auth/oidc/callback');back=result['url'];assert back.startswith(base+'/auth/oidc/callback?')
+    # Different browser must not consume the original transaction.
+    with httpx.Client(trust_env=False) as other:checked(other.get(back),401)
+    outcome=member_client.get(back);checked(outcome,303 if linked else 403)
+    checked(member_client.get(back),401)
+    if linked:
+     me=checked(member_client.get(base+'/me'),200).json();assert me['id']==member and me['role']=='member'
+     return member_client.cookies.get('lab_session')
+  browser_login(False)
+  checked(a.post(base+'/admin/sso/links',json={'subject':sub,'user_id':member}),200)
+  member_token=browser_login(True)
+  print('PASS real Keycloak OIDC login + PKCE + same-browser binding + replay rejection + explicit linked subject',flush=True)
+  # Pure OAuth2 authorization code + S256 PKCE: do not use OAuth as an authentication assertion.
+  oid=resource('Synthetic OAuth API');oauth_cb=spbase+'/oauth/callback'
+  creation={'protocol':'oauth2','callback_url':oauth_cb}
+  result=managed(oid,creation);assert result['status']=='created'
+  oauth={'clientId':result['client_id'],'secret':result['client_secret']}
+  again=managed(oid,creation);assert again=={'status':'already_registered','client_id':oauth['clientId']}
+  managed(oid,{**creation,'callback_url':spbase+'/another/callback'},409)
+  verifier=secrets.token_urlsafe(48);challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+  st=secrets.token_urlsafe(24);params={'client_id':oauth['clientId'],'response_type':'code','redirect_uri':oauth_cb,'state':st,'code_challenge':challenge,'code_challenge_method':'S256'}
+  cap=idp_login(browser,issuer+'/protocol/openid-connect/auth?'+urlencode(params),user_name,user_pw,oauth_cb)
+  q=parse_qs(urlparse(cap['url']).query);assert q['state']==[st];code=q['code'][0]
+  clientauth=(oauth['clientId'],oauth['secret'])
+  tok=checked(a.post(issuer+'/protocol/openid-connect/token',auth=clientauth,data={'grant_type':'authorization_code','code':code,'redirect_uri':oauth_cb,'code_verifier':verifier}),200).json()
+  assert 'access_token' in tok and 'id_token' not in tok
+  introspection=checked(a.post(issuer+'/protocol/openid-connect/token/introspect',auth=clientauth,data={'token':tok['access_token']}),200).json()
+  assert introspection.get('active'), 'inactive at introspection for the designated resource audience'
+  assert introspection.get('client_id')==oauth['clientId'],'introspection client mismatch'
+  assert introspection.get('sub')==sub,'introspection subject mismatch'
+  print('PASS real Keycloak pure OAuth2 code + S256 PKCE, introspection reports bound subject; no ID token',flush=True)
+  private,cert=keycert();entity=spbase+'/app/metadata';acs=spbase+'/app/acs'
+  saml=managed(sid,{'protocol':'saml','entity_id':entity,'callback_url':acs,'sp_certificate':cert});assert saml=={'status':'created','client_id':entity}
+  print('PASS portal provisioning under dedicated create-client role; exact retries idempotent, unrelated clients and different specs not overwritten',flush=True)
+  meta=checked(a.get(issuer+'/protocol/saml/descriptor'),200).text
+  parsed=OneLogin_Saml2_IdPMetadataParser.parse(meta)['idp'];assert parsed['entityId']==issuer
+  info={'strict':True,'debug':False,'sp':{'entityId':entity,'assertionConsumerService':{'url':acs,'binding':SA.BINDING_HTTP_POST},'NameIDFormat':SA.NAMEID_PERSISTENT,'x509cert':cert,'privateKey':private},'idp':parsed,'security':{'authnRequestsSigned':True,'wantAssertionsSigned':True,'wantMessagesSigned':True,'wantXMLValidation':True,'rejectUnsolicitedResponsesWithInResponseTo':True,'signatureAlgorithm':SA.RSA_SHA256,'digestAlgorithm':SA.SHA256}}
+  req={'https':'off','http_host':'127.0.0.1:'+str(sp),'server_port':str(sp),'script_name':'/app/acs','get_data':{},'post_data':{}}
+  spauth=OneLogin_Saml2_Auth(req,old_settings=info);login_url=spauth.login();requestid=spauth.get_last_request_id()
+  captured=idp_login(browser,login_url,user_name,user_pw,acs);assert captured['url']==acs and captured['method']=='POST'
+  assertion=parse_qs(captured['data'])['SAMLResponse'][0]
+  req['post_data']={'SAMLResponse':assertion};spauth=OneLogin_Saml2_Auth(req,old_settings=info)
+  spauth.process_response(request_id=requestid)
+  if spauth.get_errors():raise RuntimeError('SAML verification failed: '+str(spauth.get_errors())+' '+str(spauth.get_last_error_reason()))
+  assert spauth.is_authenticated() and spauth.get_attributes().get('lab_subject')==[sub]
+  print('PASS real Keycloak signed SAML request and signed assertion/response, request ID/recipient/audience verification',flush=True)
+  keys={i:checked(a.post(base+f'/admin/sso/apps/{i}/gate-token',json={}),200).json()['token'] for i in [rid,sid]}
+  with httpx.Client(trust_env=False) as service:
+   def grant(i,code):return checked(service.post(base+'/sso/grants/check',headers={'Authorization':'Bearer '+keys[i]},json={'issuer':issuer,'subject':sub}),code)
+   grant(rid,403);grant(sid,403)
+   checked(a.put(base+f'/admin/users/{member}/grants',json={'resource_ids':[rid]}),200);grant(rid,200);grant(sid,403)
+   checked(a.put(base+f'/admin/users/{member}/grants',json={'resource_ids':[sid]}),200);grant(rid,403);grant(sid,200)
+   checked(a.put(base+f'/admin/users/{member}/grants',json={'resource_ids':[]}),200);grant(rid,403);grant(sid,403)
+   group=checked(a.post(base+'/admin/groups',json={'name':'Synthetic gated group','user_ids':[member],'resource_ids':[rid]}),200).json()['id']
+   grant(rid,200);grant(sid,403)
+   checked(a.patch(base+f'/admin/groups/{group}',json={'user_ids':[]}),200);grant(rid,403)
+   def proxy(i,code):
+    return checked(service.get(base+'/sso/gateway/authorize',headers={'Authorization':'Bearer '+keys[i],'Cookie':'lab_session='+member_token}),code)
+   proxy(rid,403);checked(a.put(base+f'/admin/users/{member}/grants',json={'resource_ids':[rid]}),200);rr=proxy(rid,204);assert rr.headers.get('x-lab-user')==user_name;proxy(sid,403)
+   checked(a.put(base+f'/admin/users/{member}/grants',json={'resource_ids':[]}),200);proxy(rid,403)
+  print('PASS PostgreSQL-backed application-specific grant enforcement, and revocation for both resources',flush=True)
+if __name__=='__main__':main()

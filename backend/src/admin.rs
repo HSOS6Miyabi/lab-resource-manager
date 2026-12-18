@@ -1,0 +1,834 @@
+use crate::{
+    accounts::{check_shell, expiration},
+    core::*,
+};
+use axum::{
+    extract::{Path, State},
+    http::HeaderMap,
+    Json,
+};
+use chrono::NaiveDate;
+use serde_json::{json, Value};
+pub async fn defaults(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let (n, k): (String, String) = sqlx::query_as(
+        "SELECT snapshot->>'real_name',kind FROM applications WHERE id=$1 AND status='pending' AND ($2::bigint IS NULL OR department_id=$2)",
+    )
+    .bind(id).bind(scope.department())
+    .fetch_one(&s.pool)
+    .await?;
+    Ok(Json(if k == "new" {
+        let mut base = suggest_name(&n);
+        if base.is_empty() {
+            base = "member".into()
+        };
+        let candidate:String=sqlx::query_scalar("WITH RECURSIVE candidates(n,name) AS (SELECT 1::bigint,$1::text UNION ALL SELECT c.n+1,left($1::text,64-length((c.n+1)::text))||(c.n+1)::text FROM candidates c WHERE EXISTS(SELECT 1 FROM users u WHERE lower(u.username)=c.name)) SELECT c.name FROM candidates c WHERE NOT EXISTS(SELECT 1 FROM users u WHERE lower(u.username)=c.name) LIMIT 1").bind(base).fetch_one(&s.pool).await?;
+        json!({"username":candidate,"password":suggest_password()})
+    } else {
+        json!({"kind":"renewal"})
+    }))
+}
+async fn replace_user_grants(tx: &mut Tx<'_>, user: i64, v: &Value) -> Result<(), Error> {
+    let dep: Option<i64> = sqlx::query_scalar(
+        "SELECT lab_membership(role,department_id) FROM users WHERE id=$1 FOR UPDATE",
+    )
+    .bind(user)
+    .fetch_one(&mut **tx)
+    .await?;
+    if dep.is_none() && v.get("group_ids").is_some() {
+        let prior: Vec<i64> =
+            sqlx::query_scalar("SELECT group_id FROM group_members WHERE user_id=$1")
+                .bind(user)
+                .fetch_all(&mut **tx)
+                .await?;
+        if ids(v, "group_ids")?.iter().any(|g| !prior.contains(g)) {
+            return Err(Error::bad("无部门旧组只保留历史成员，不能新增成员"));
+        }
+    }
+    if dep.is_none()
+        && !ids(v, "resource_ids")?.is_empty()
+        && !sqlx::query_scalar::<_, bool>("SELECT role='member' FROM users WHERE id=$1")
+            .bind(user)
+            .fetch_one(&mut **tx)
+            .await?
+    {
+        return Err(Error::forbidden());
+    }
+    crate::management::refs(
+        tx,
+        dep,
+        v,
+        &[
+            ("group_ids", "resource_groups"),
+            ("resource_ids", "resources"),
+        ],
+    )
+    .await?;
+    if v.get("group_ids").is_some() {
+        let groups = ids(v, "group_ids")?;
+        sqlx::query("DELETE FROM group_members WHERE user_id=$1")
+            .bind(user)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("INSERT INTO group_members(user_id,group_id) SELECT $1,unnest($2::bigint[])")
+            .bind(user)
+            .bind(groups)
+            .execute(&mut **tx)
+            .await?;
+    }
+    if v.get("resource_ids").is_some() {
+        let res = ids(v, "resource_ids")?;
+        sqlx::query("DELETE FROM user_grants WHERE user_id=$1")
+            .bind(user)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("INSERT INTO user_grants(user_id,resource_id) SELECT $1,unnest($2::bigint[])")
+            .bind(user)
+            .bind(res)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String) -> Result<i64, Error> {
+    if !valid_username(n) {
+        return Err(Error::bad(
+            "用户名应由小写拉丁字母、数字、点、下划线或连字符组成",
+        ));
+    }
+    let e = txt(v, "email", 254)?;
+    if !email(e) {
+        return Err(Error::bad("邮箱格式无效"));
+    }
+    let real = txt(v, "real_name", 200)?;
+    let ext = if v["expires_on"].is_null() {
+        None
+    } else {
+        Some(expiration(v)?)
+    };
+    let uid: i64 = sqlx::query_scalar("SELECT allocate_lab_identity()")
+        .fetch_one(&mut **tx)
+        .await?;
+    let (sn, ey) = crate::accounts::student_meta(v)?;
+    Ok(sqlx::query_scalar("INSERT INTO users(username,password_hash,email,real_name,lab_id,student_level,expires_on,uid_number,gid_number,home_directory,student_number,enrollment_year) VALUES($1,$2,lower($3),$4,$5,$6,$7,$8,$8,$9,$10,$11) RETURNING id").bind(n).bind(pw).bind(e).bind(real).bind(v["lab_id"].as_i64()).bind(v["student_level"].as_str()).bind(ext).bind(uid).bind(format!("/home/{n}")).bind(sn).bind(ey).fetch_one(&mut **tx).await?)
+}
+pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let who = scope.actor();
+    let kind: String = sqlx::query_scalar(
+        "SELECT kind FROM applications WHERE id=$1 AND ($2::bigint IS NULL OR department_id=$2)",
+    )
+    .bind(id)
+    .bind(scope.department())
+    .fetch_one(&s.pool)
+    .await?;
+    if v.get("department_id").is_some() || v.get("role").is_some() {
+        return Err(Error::forbidden());
+    }
+    let pw = if kind == "new" {
+        let p = secret(&v, "password")?;
+        check_pass(p)?;
+        Some(hash(&s, p.into()).await?)
+    } else {
+        None
+    };
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    let owned = crate::management::target(&mut tx, scope, "applications", id).await?;
+    let initial_hash = pw.clone();
+    let (k, owner, form, status): (String, Option<i64>, Value, String) = sqlx::query_as(
+        "SELECT kind,owner_id,snapshot,status FROM applications WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if status != "pending" {
+        return Err(Error::conflict("这条申请已审批"));
+    }
+    let until = expiration(&form)?;
+    let uid = if k == "new" {
+        let new_id = new_member(&mut tx, &form, txt(&v, "username", 64)?, pw.unwrap()).await?;
+        sqlx::query("UPDATE users SET department_id=$1 WHERE id=$2")
+            .bind(owned)
+            .bind(new_id)
+            .execute(&mut *tx)
+            .await?;
+        new_id
+    } else {
+        let uid = owner.ok_or_else(Error::internal)?;
+        let actual = crate::management::target(&mut tx, scope, "users", uid).await?;
+        if actual != owned {
+            return Err(Error::conflict("账号部门已变，需重新提交续期申请"));
+        }
+        let old: (Option<NaiveDate>, String) =
+            sqlx::query_as("SELECT expires_on,state FROM users WHERE id=$1 FOR UPDATE")
+                .bind(uid)
+                .fetch_one(&mut *tx)
+                .await?;
+        if old.1 != "active" || old.0.is_some_and(|o| o >= until) {
+            return Err(Error::conflict(
+                "续期日须晚于原到期日，且账号未被管理员停用",
+            ));
+        }
+        let (sn, ey) = crate::accounts::student_meta(&form)?;
+        sqlx::query("UPDATE users SET real_name=$1,lab_id=$2,student_level=$3,expires_on=$4,student_number=$6,enrollment_year=$7 WHERE id=$5").bind(form["real_name"].as_str()).bind(form["lab_id"].as_i64()).bind(form["student_level"].as_str()).bind(until).bind(uid).bind(sn).bind(ey).execute(&mut *tx).await?;
+        uid
+    };
+    replace_user_grants(&mut tx, uid, &v).await?;
+    sqlx::query("UPDATE applications SET owner_id=$1,status='approved',decided_at=now(),decided_by=$2 WHERE id=$3").bind(uid).bind(who).bind(id).execute(&mut *tx).await?;
+    audit(&mut tx, Some(who), "application.approved", id).await?;
+    tx.commit().await?;
+    let directory_status = if kind == "new" {
+        crate::directory::provision_if_configured(
+            &s,
+            uid,
+            secret(&v, "password")?,
+            initial_hash.as_deref(),
+        )
+        .await
+    } else {
+        "unchanged"
+    };
+    let delivery = if kind == "new" {
+        crate::extensions::initial_mail(&s, id, uid, secret(&v, "password")?).await
+    } else {
+        crate::extensions::notify(&s, id, true).await;
+        "not_applicable"
+    };
+    Ok(Json(
+        json!({"ok":true,"id":id,"user_id":uid,"status":"approved","mail_status":delivery,"directory_status":directory_status}),
+    ))
+}
+pub async fn reject(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let who = scope.actor();
+    let reason = txt(&v, "reason", 3000)?;
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    crate::management::target(&mut tx, scope, "applications", id).await?;
+    let n=sqlx::query("UPDATE applications SET status='rejected',decision_reason=$1,decided_at=now(),decided_by=$2 WHERE id=$3 AND status='pending'").bind(reason).bind(who).bind(id).execute(&mut *tx).await?.rows_affected();
+    if n != 1 {
+        return Err(Error::conflict("申请不存在或已审批"));
+    }
+    audit(&mut tx, Some(who), "application.rejected", id).await?;
+    tx.commit().await?;
+    crate::extensions::notify(&s, id, true).await;
+    Ok(ok())
+}
+pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let who = scope.actor();
+    let p = secret(&v, "password")?;
+    check_pass(p)?;
+    let pw = hash(&s, p.to_owned()).await?;
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    let id = new_member(&mut tx, &v, txt(&v, "username", 64)?, pw.clone()).await?;
+    let role = v["role"].as_str().unwrap_or("member");
+    let state = v["state"].as_str().unwrap_or("active");
+    if !["admin", "department_admin", "member"].contains(&role)
+        || !["active", "disabled"].contains(&state)
+    {
+        return Err(Error::bad("角色或账号状态无效"));
+    }
+    let department = crate::management::new_dep(scope, &v)?;
+    if role == "admin" && department.is_some() {
+        return Err(Error::bad("全局管理员不属于部门"));
+    }
+    if let Some(l) = v["lab_id"].as_i64() {
+        let good:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM labs WHERE id=$1 AND active AND department_id IS NOT DISTINCT FROM $2)").bind(l).bind(department).fetch_one(&mut *tx).await?;
+        if !good {
+            return Err(Error::bad("课题组与所属部门不一致"));
+        }
+    }
+    if scope.department().is_some() && role != "member" {
+        return Err(Error::forbidden());
+    }
+    sqlx::query("UPDATE users SET role=$1,state=$2,department_id=$4 WHERE id=$3")
+        .bind(role)
+        .bind(state)
+        .bind(id)
+        .bind(department)
+        .execute(&mut *tx)
+        .await?;
+    replace_user_grants(&mut tx, id, &v).await?;
+    audit(&mut tx, Some(who), "user.created", id).await?;
+    tx.commit().await?;
+    crate::directory::provision_if_configured(&s, id, p, Some(&pw)).await;
+    Ok(Json(user_json(&s, id).await?))
+}
+pub async fn user_detail(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let j:Value=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('group_ids',ARRAY(SELECT group_id FROM group_members WHERE user_id=p.id),'resource_ids',ARRAY(SELECT resource_id FROM user_grants WHERE user_id=p.id)) FROM public_users p WHERE p.id=$1 AND ($2::bigint IS NULL OR p.department_id=$2)").bind(id).bind(scope.department()).fetch_one(&s.pool).await?;
+    Ok(Json(j))
+}
+pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let who = scope.actor();
+    if scope.department().is_some() && (v.get("department_id").is_some() || v.get("role").is_some())
+    {
+        return Err(Error::forbidden());
+    }
+    let role = v.get("role").map(|_| txt(&v, "role", 32)).transpose()?;
+    if role.is_some_and(|r| !["admin", "department_admin", "member"].contains(&r)) {
+        return Err(Error::bad("角色无效"));
+    }
+    let state = v.get("state").map(|_| txt(&v, "state", 16)).transpose()?;
+    if state.is_some_and(|x| !["active", "disabled"].contains(&x)) {
+        return Err(Error::bad("账号状态无效"));
+    }
+    let name = v
+        .get("real_name")
+        .map(|_| txt(&v, "real_name", 200))
+        .transpose()?;
+    let mail = v.get("email").map(|_| txt(&v, "email", 254)).transpose()?;
+    if mail.is_some_and(|x| !email(x)) {
+        return Err(Error::bad("邮箱格式无效"));
+    }
+    let shell = check_shell(&s, &v).await?;
+    let expires = if v["expires_on"].is_null() {
+        None
+    } else {
+        Some(expiration(&v)?)
+    };
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    let owned = crate::management::target(&mut tx, scope, "users", id).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(993324)")
+        .execute(&mut *tx)
+        .await?;
+    let old: (String, String, Option<String>,Option<i64>) =
+        sqlx::query_as("SELECT role,state,email,lab_membership(role,department_id) FROM users WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if old.1 == "deleted" {
+        return Err(Error::missing());
+    }
+    if who == id
+        && (role.is_some_and(|r| r != "admin") || state == Some("disabled") || expires.is_some())
+    {
+        return Err(Error::conflict("不能停用、降权或限制当前管理员账号"));
+    }
+    let department = department_input(&v)?;
+    let new_role = role.unwrap_or(&old.0);
+    let crossing_global = (old.0 == "admin") != (new_role == "admin");
+    let dept_changes = v.get("department_id").is_some() || crossing_global;
+    if new_role == "admin" && department.is_some() {
+        return Err(Error::bad(
+            "全局管理员没有所属部门；默认显示部门须使用本人偏好设置",
+        ));
+    }
+    if old.0 == "admin" && new_role == "department_admin" && department.is_none() {
+        return Err(Error::bad("角色转换必须明确选择所属部门"));
+    }
+    if scope.department().is_some() && old.0 != "member" {
+        return Err(Error::forbidden());
+    }
+    if dept_changes && (owned != department || crossing_global) {
+        replace_user_grants(&mut tx, id, &json!({"resource_ids":[],"group_ids":[]})).await?;
+        sqlx::query("UPDATE users SET lab_id=NULL WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE users SET role=COALESCE($1,role), state=COALESCE($2,state),real_name=COALESCE($3,real_name),email_verified=CASE WHEN $4::text IS NOT NULL AND lower($4)<>lower(email) THEN false ELSE email_verified END,email=COALESCE(lower($4),email),shell=CASE WHEN $5 THEN $6 ELSE shell END,expires_on=CASE WHEN $7 THEN $8 ELSE expires_on END,department_id=CASE WHEN $10 THEN $11 ELSE department_id END WHERE id=$9").bind(role).bind(state).bind(name).bind(mail).bind(v.get("shell").is_some()).bind(shell).bind(v.get("expires_on").is_some()).bind(expires).bind(id).bind(dept_changes).bind(department).execute(&mut *tx).await?;
+    let (sn, ey) = crate::accounts::student_meta(&v)?;
+    let lab = match v.get("lab_id") {
+        Some(Value::Null) | None => None,
+        Some(x) => Some(
+            x.as_i64()
+                .filter(|x| *x > 0)
+                .ok_or_else(|| Error::bad("课题组编号无效"))?,
+        ),
+    };
+    if let Some(l) = lab {
+        let dest = if dept_changes { department } else { owned };
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM labs WHERE id=$1 AND active AND department_id IS NOT DISTINCT FROM $2)",
+        )
+        .bind(l).bind(dest)
+        .fetch_one(&mut *tx)
+        .await?
+        {
+            return Err(Error::bad("课题组选项已停用"));
+        }
+    }
+    let lvl = match v.get("student_level") {
+        Some(Value::Null) | None => None,
+        Some(x) => Some(
+            x.as_str()
+                .filter(|x| ["undergraduate", "graduate"].contains(x))
+                .ok_or_else(|| Error::bad("培养层次无效"))?,
+        ),
+    };
+    sqlx::query("UPDATE users SET student_number=CASE WHEN $1 THEN $2 ELSE student_number END,enrollment_year=CASE WHEN $3 THEN $4 ELSE enrollment_year END,lab_id=CASE WHEN $5 THEN $6 ELSE lab_id END,student_level=CASE WHEN $7 THEN $8 ELSE student_level END WHERE id=$9").bind(v.get("student_number").is_some()).bind(sn).bind(v.get("enrollment_year").is_some()).bind(ey).bind(v.get("lab_id").is_some()).bind(lab).bind(v.get("student_level").is_some()).bind(lvl).bind(id).execute(&mut *tx).await?;
+    if (v.get("department_id").is_some() && old.3 != department)
+        || role.is_some_and(|r| r != old.0)
+        || state.is_some_and(|u| u != old.1)
+        || mail.is_some_and(|m| !old.2.as_ref().is_some_and(|m0| m0.eq_ignore_ascii_case(m)))
+    {
+        sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    replace_user_grants(&mut tx, id, &v).await?;
+    ensure_admin(&mut tx).await?;
+    audit(&mut tx, Some(who), "user.updated", id).await?;
+    tx.commit().await?;
+    Ok(Json(user_json(&s, id).await?))
+}
+pub async fn delete_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let who = scope.actor();
+    if who == id {
+        return Err(Error::conflict("不能删除当前管理员账号"));
+    }
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    crate::management::target(&mut tx, scope, "users", id).await?;
+    if scope.department().is_some() {
+        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if role != "member" {
+            return Err(Error::forbidden());
+        }
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(993324)")
+        .execute(&mut *tx)
+        .await?;
+    let n = sqlx::query(
+        "UPDATE users SET state='deleted',password_hash=NULL WHERE id=$1 AND state<>'deleted'",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if n != 1 {
+        return Err(Error::missing());
+    }
+    sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    replace_user_grants(&mut tx, id, &json!({"resource_ids":[],"group_ids":[]})).await?;
+    ensure_admin(&mut tx).await?;
+    audit(&mut tx, Some(who), "user.deleted", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+pub async fn user_grants(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let who = scope.actor();
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    crate::management::target(&mut tx, scope, "users", id).await?;
+    if scope.department().is_some() {
+        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if role != "member" {
+            return Err(Error::forbidden());
+        }
+    }
+    sqlx::query("SELECT 1 FROM users WHERE id=$1 AND state<>'deleted' FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    replace_user_grants(&mut tx, id, &v).await?;
+    audit(&mut tx, Some(who), "user.grants_updated", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+pub async fn create_lab(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let who = scope.actor();
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    let id: i64 = sqlx::query_scalar("INSERT INTO labs(name,active) VALUES($1,$2) RETURNING id")
+        .bind(txt(&v, "name", 160)?)
+        .bind(v["active"].as_bool().unwrap_or(true))
+        .fetch_one(&mut *tx)
+        .await?;
+    let dep = crate::management::new_dep(scope, &v)?;
+    sqlx::query("UPDATE labs SET department_id=$1 WHERE id=$2")
+        .bind(dep)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    audit(&mut tx, Some(who), "lab.created", id).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":id})))
+}
+pub async fn patch_lab(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let who = scope.actor();
+    if v.get("department_id").is_some() {
+        return Err(Error::bad("资源、组或课题组的所属部门不能从编辑表单更改"));
+    }
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    crate::management::target(&mut tx, scope, "labs", id).await?;
+    sqlx::query("UPDATE labs SET name=COALESCE($1,name),active=COALESCE($2,active) WHERE id=$3 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["active"].as_bool()).bind(id).fetch_one(&mut *tx).await?;
+    audit(&mut tx, Some(who), "lab.updated", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+pub async fn delete_lab(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+    patch_lab(State(s), h, Path(id), Json(json!({"active":false}))).await
+}
+pub async fn create_group(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let who = scope.actor();
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO resource_groups(name,description) VALUES($1,$2) RETURNING id",
+    )
+    .bind(txt(&v, "name", 160)?)
+    .bind(v["description"].as_str().unwrap_or(""))
+    .fetch_one(&mut *tx)
+    .await?;
+    let dep = crate::management::new_dep(scope, &v)?
+        .ok_or_else(|| Error::bad("新权限组必须选择所属部门"))?;
+    sqlx::query("UPDATE resource_groups SET department_id=$1 WHERE id=$2")
+        .bind(dep)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    replace_group(&mut tx, id, &v).await?;
+    audit(&mut tx, Some(who), "group.created", id).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":id})))
+}
+pub async fn patch_group(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let who = scope.actor();
+    if v.get("department_id").is_some() {
+        return Err(Error::bad("资源、组或课题组的所属部门不能从编辑表单更改"));
+    }
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    crate::management::target(&mut tx, scope, "resource_groups", id).await?;
+    sqlx::query("UPDATE resource_groups SET name=COALESCE($1,name),description=COALESCE($2,description) WHERE id=$3 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["description"].as_str()).bind(id).fetch_one(&mut *tx).await?;
+    replace_group(&mut tx, id, &v).await?;
+    audit(&mut tx, Some(who), "group.updated", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+pub async fn delete_group(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let who = scope.actor();
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    crate::management::target(&mut tx, scope, "resource_groups", id).await?;
+    sqlx::query("DELETE FROM resource_groups WHERE id=$1 RETURNING id")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    audit(&mut tx, Some(who), "group.deleted", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+async fn replace_group(tx: &mut Tx<'_>, id: i64, v: &Value) -> Result<(), Error> {
+    let dep: Option<i64> =
+        sqlx::query_scalar("SELECT department_id FROM resource_groups WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await?;
+    if dep.is_none() {
+        if v.get("resource_ids").is_some() {
+            let prior: Vec<i64> =
+                sqlx::query_scalar("SELECT resource_id FROM group_grants WHERE group_id=$1")
+                    .bind(id)
+                    .fetch_all(&mut **tx)
+                    .await?;
+            if ids(v, "resource_ids")?.iter().any(|n| !prior.contains(n)) {
+                return Err(Error::bad("无部门资源只能直接授予无部门普通成员"));
+            }
+        }
+        if v.get("user_ids").is_some() {
+            let prior: Vec<i64> =
+                sqlx::query_scalar("SELECT user_id FROM group_members WHERE group_id=$1")
+                    .bind(id)
+                    .fetch_all(&mut **tx)
+                    .await?;
+            if ids(v, "user_ids")?.iter().any(|n| !prior.contains(n)) {
+                return Err(Error::bad("无部门旧组不能新增成员"));
+            }
+        }
+    }
+    crate::management::refs(
+        tx,
+        dep,
+        v,
+        &[("user_ids", "users"), ("resource_ids", "resources")],
+    )
+    .await?;
+    if v.get("user_ids").is_some() {
+        let users = ids(v, "user_ids")?;
+        sqlx::query("DELETE FROM group_members WHERE group_id=$1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("INSERT INTO group_members(group_id,user_id) SELECT $1,unnest($2::bigint[])")
+            .bind(id)
+            .bind(users)
+            .execute(&mut **tx)
+            .await?;
+    }
+    if v.get("resource_ids").is_some() {
+        let r = ids(v, "resource_ids")?;
+        sqlx::query("DELETE FROM group_grants WHERE group_id=$1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO group_grants(group_id,resource_id) SELECT $1,unnest($2::bigint[])",
+        )
+        .bind(id)
+        .bind(r)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+pub async fn group_grants(s: State<App>, h: HeaderMap, p: Path<i64>, v: J) -> R {
+    patch_group(s, h, p, v).await
+}
+fn safe_url(v: &Value) -> Result<Option<&str>, Error> {
+    match v.get("url") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(x))
+            if x.is_empty()
+                || ((x.starts_with("https://") || x.starts_with("http://"))
+                    && x.len() <= 2048
+                    && !x.chars().any(char::is_control)) =>
+        {
+            Ok(Some(x))
+        }
+        _ => Err(Error::bad("链接需要使用 HTTP 或 HTTPS")),
+    }
+}
+pub async fn create_resource(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let scope = management_scope(&s, &h).await?;
+    if scope.department().is_some() {
+        return Err(Error::forbidden());
+    }
+    let who = scope.actor();
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    let k = txt(&v, "kind", 20)?;
+    if !["application", "server"].contains(&k) {
+        return Err(Error::bad("资源类型无效"));
+    }
+    let id:i64=sqlx::query_scalar("INSERT INTO resources(name,kind,description,instructions,url,active) VALUES($1,$2,$3,$4,$5,$6) RETURNING id").bind(txt(&v,"name",160)?).bind(k).bind(v["description"].as_str().unwrap_or("")).bind(v["instructions"].as_str().unwrap_or("")).bind(safe_url(&v)?.unwrap_or("")).bind(v["active"].as_bool().unwrap_or(true)).fetch_one(&mut *tx).await?;
+    crate::management::resource_departments(&mut tx, scope, &v, id, true).await?;
+    audit(&mut tx, Some(who), "resource.created", id).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":id})))
+}
+pub async fn patch_resource(
+    State(s): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+    Json(v): J,
+) -> R {
+    let scope = management_scope(&s, &h).await?;
+    if scope.department().is_some() {
+        return Err(Error::forbidden());
+    }
+    let who = scope.actor();
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    crate::management::target(&mut tx, scope, "resources", id).await?;
+    if let Some(kind) = v["kind"].as_str() {
+        let old: String = sqlx::query_scalar("SELECT kind FROM resources WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if old != kind {
+            return Err(Error::bad("资源类型创建后不可修改"));
+        }
+    }
+    sqlx::query("UPDATE resources SET name=COALESCE($1,name),description=COALESCE($2,description),instructions=COALESCE($3,instructions),url=COALESCE($4,url),active=COALESCE($5,active) WHERE id=$6 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["description"].as_str()).bind(v["instructions"].as_str()).bind(safe_url(&v)?).bind(v["active"].as_bool()).bind(id).fetch_one(&mut *tx).await?;
+    crate::management::resource_departments(&mut tx, scope, &v, id, false).await?;
+    audit(&mut tx, Some(who), "resource.updated", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+pub async fn delete_resource(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+    let scope = management_scope(&s, &h).await?;
+    if scope.department().is_some() {
+        return Err(Error::forbidden());
+    }
+    let who = scope.actor();
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    crate::management::target(&mut tx, scope, "resources", id).await?;
+    sqlx::query("DELETE FROM resources WHERE id=$1 RETURNING id")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    audit(&mut tx, Some(who), "resource.deleted", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+pub async fn settings(State(s): State<App>, h: HeaderMap) -> R {
+    administrator(&s, &h).await?;
+    Ok(Json(
+        sqlx::query_scalar("SELECT to_jsonb(a)-'id' FROM settings a WHERE id=1")
+            .fetch_one(&s.pool)
+            .await?,
+    ))
+}
+pub async fn member_options(State(s): State<App>, h: HeaderMap) -> R {
+    actor(&s, &h).await?;
+    Ok(Json(sqlx::query_scalar("SELECT jsonb_build_object('shells',shells,'default_shell',default_shell) FROM settings WHERE id=1").fetch_one(&s.pool).await?))
+}
+pub async fn patch_settings(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let who = administrator(&s, &h).await?;
+    let mut tx = s.pool.begin().await?;
+    let (mut a, mut default): (Value, String) =
+        sqlx::query_as("SELECT shells,default_shell FROM settings WHERE id=1 FOR UPDATE")
+            .fetch_one(&mut *tx)
+            .await?;
+    if let Some(x) = v.get("shells") {
+        a = x.clone()
+    }
+    if let Some(x) = v.get("default_shell") {
+        default = x
+            .as_str()
+            .ok_or_else(|| Error::bad("默认 Shell 无效"))?
+            .to_owned()
+    }
+    let arr = a
+        .as_array()
+        .filter(|x| !x.is_empty() && x.len() <= 32)
+        .ok_or_else(|| Error::bad("请配置可用 Shell 列表"))?;
+    if !arr.iter().all(|x| {
+        x.as_str().is_some_and(|s| {
+            s.starts_with('/')
+                && s.len() <= 200
+                && !s.contains("..")
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))
+        })
+    }) || !arr.iter().any(|x| x.as_str() == Some(&default))
+    {
+        return Err(Error::bad("默认值须为允许的绝对 Shell 路径"));
+    }
+    sqlx::query("UPDATE settings SET shells=$1,default_shell=$2 WHERE id=1")
+        .bind(&a)
+        .bind(default)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE users SET shell=NULL WHERE shell IS NOT NULL AND NOT($1::jsonb ? shell)")
+        .bind(a)
+        .execute(&mut *tx)
+        .await?;
+    audit(&mut tx, Some(who), "settings.shell_updated", 1).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+pub async fn host_token(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+    let scope = management_scope(&s, &h).await?;
+    if scope.department().is_some() {
+        return Err(Error::forbidden());
+    }
+    let who = scope.actor();
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    crate::management::target(&mut tx, scope, "resources", id).await?;
+    sqlx::query("SELECT 1 FROM resources WHERE id=$1 AND kind='server' AND active FOR UPDATE")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let t = token();
+    sqlx::query("INSERT INTO host_keys VALUES($1,$2) ON CONFLICT(resource_id) DO UPDATE SET token_digest=EXCLUDED.token_digest").bind(id).bind(digest(&t)).execute(&mut *tx).await?;
+    audit(&mut tx, Some(who), "host.token_rotated", id).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"resource_id":id,"token":t})))
+}
+pub async fn host_grants(State(s): State<App>, h: HeaderMap) -> R {
+    let t = h
+        .get("authorization")
+        .and_then(|x| x.to_str().ok())
+        .and_then(|x| x.strip_prefix("Bearer "))
+        .filter(|x| x.len() == 64)
+        .ok_or_else(Error::unauth)?;
+    let id:i64=sqlx::query_scalar("SELECT r.id FROM resources r JOIN host_keys k ON k.resource_id=r.id WHERE r.active AND r.kind='server' AND k.token_digest=$1").bind(digest(t)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
+    let users:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',p.id,'username',p.username,'uid_number',p.uid_number,'gid_number',p.gid_number,'shell',p.effective_shell,'home_directory',p.home_directory,'ssh_public_keys',ARRAY(SELECT k.public_key FROM ssh_keys k WHERE k.user_id=p.id ORDER BY k.id)) FROM public_users p JOIN effective_grants g ON g.user_id=p.id WHERE g.resource_id=$1 AND p.state='active' AND (p.expires_on IS NULL OR p.expires_on >= (now() AT TIME ZONE 'UTC')::date) ORDER BY p.id").bind(id).fetch_all(&s.pool).await?;
+    Ok(Json(
+        json!({"resource_id":id,"users":users,"expires_at":(chrono::Utc::now()+chrono::Duration::seconds(60)).to_rfc3339()}),
+    ))
+}
+
+async fn ensure_admin(tx: &mut Tx<'_>) -> Result<(), Error> {
+    let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE role='admin' AND state='active' AND expires_on IS NULL)").fetch_one(&mut **tx).await?;
+    if !ok {
+        Err(Error::conflict("必须保留一名有效且无到期日的管理员"))
+    } else {
+        Ok(())
+    }
+}
+
+pub fn department_input(v: &Value) -> Result<Option<i64>, Error> {
+    match v.get("department_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(d) => Ok(Some(
+            d.as_i64()
+                .filter(|i| *i > 0)
+                .ok_or_else(|| Error::bad("部门编号无效"))?,
+        )),
+    }
+}
+pub async fn create_department(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let who = administrator(&s, &h).await?;
+    let mut tx = s.pool.begin().await?;
+    let id: i64 =
+        sqlx::query_scalar("INSERT INTO departments(name,description) VALUES($1,$2) RETURNING id")
+            .bind(txt(&v, "name", 160)?)
+            .bind(v["description"].as_str().unwrap_or(""))
+            .fetch_one(&mut *tx)
+            .await?;
+    audit(&mut tx, Some(who), "department.created", id).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":id})))
+}
+pub async fn patch_department(
+    State(s): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+    Json(v): J,
+) -> R {
+    let who = administrator(&s, &h).await?;
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("UPDATE departments SET name=COALESCE($1,name),description=COALESCE($2,description) WHERE id=$3 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["description"].as_str()).bind(id).fetch_one(&mut *tx).await?;
+    audit(&mut tx, Some(who), "department.updated", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+pub async fn delete_department(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+    let who = administrator(&s, &h).await?;
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("UPDATE users SET department_id=NULL WHERE role='admin' AND department_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let removed = sqlx::query("DELETE FROM departments WHERE id=$1 RETURNING id")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await;
+    if matches!(&removed,Err(sqlx::Error::Database(err)) if err.is_foreign_key_violation()) {
+        return Err(Error::conflict("部门内仍有成员或数据，不能直接删除"));
+    }
+    removed?;
+    audit(&mut tx, Some(who), "department.deleted", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}

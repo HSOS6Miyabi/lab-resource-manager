@@ -1,0 +1,63 @@
+use crate::core::*;
+use axum::{
+    extract::{Request, State},
+    middleware::{self, Next},
+    response::Response,
+    Router,
+};
+#[cfg(feature = "services")]
+async fn session_extension(State(s): State<App>, mut req: Request, next: Next) -> Response {
+    if let Ok((id, role)) = actor(&s, req.headers()).await {
+        req.extensions_mut().insert(lab_services::api::Actor {
+            user_id: id,
+            is_admin: role == "admin",
+        });
+    }
+    next.run(req).await
+}
+pub fn routes(s: &App) -> Router {
+    #[cfg(feature = "services")]
+    {
+        lab_services::api::router(s.svc.clone())
+            .layer(middleware::from_fn_with_state(s.clone(), session_extension))
+    }
+    #[cfg(not(feature = "services"))]
+    {
+        let _ = s;
+        Router::new()
+    }
+}
+pub async fn initial_mail(s: &App, id: i64, uid: i64, pw: &str) -> &'static str {
+    #[cfg(feature = "services")]
+    {
+        match lab_services::api::initial_after_approval(&s.svc, id, uid, pw).await {
+            Ok(()) => "submitted",
+            Err(lab_services::ServiceError::Disabled) => "disabled",
+            Err(_) => "requires_attention",
+        }
+    }
+    #[cfg(not(feature = "services"))]
+    {
+        let _ = (s, id, uid, pw);
+        "disabled"
+    }
+}
+
+pub async fn notify(s: &App, id: i64, decision: bool) {
+    #[cfg(feature = "services")]
+    {
+        use lab_services::api::{notification_event, MailEvent};
+        let ev = if decision {
+            MailEvent::Decision { application_id: id }
+        } else {
+            MailEvent::Application { application_id: id }
+        };
+        if notification_event(&s.svc, ev).await.is_err() {
+            eprintln!("Notification job requires attention")
+        }
+    }
+    #[cfg(not(feature = "services"))]
+    {
+        let _ = (s, id, decision);
+    }
+}

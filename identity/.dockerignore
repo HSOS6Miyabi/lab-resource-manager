@@ -1,0 +1,8 @@
+target/
+tests/
+fixtures/
+__pycache__/
+*.ldif
+*.pem
+*.key
+*.log

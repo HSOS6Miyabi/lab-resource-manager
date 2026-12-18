@@ -1,0 +1,285 @@
+mod accounts;
+mod admin;
+mod core;
+mod directory;
+mod extensions;
+#[cfg(feature = "sso")]
+#[path = "../../sso/backend_adapter.rs"]
+mod federation;
+mod invitations;
+mod listing;
+mod management;
+use axum::{
+    extract::{DefaultBodyLimit, Request, State},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use core::*;
+use serde_json::json;
+use sqlx::postgres::PgPoolOptions;
+use std::{env, sync::Arc, time::Duration};
+async fn guard(State(s): State<App>, req: Request, next: Next) -> Response {
+    let unsafe_method = !matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+    );
+    if unsafe_method {
+        let h = req.headers();
+        if h.get("origin")
+            .is_some_and(|v| v.to_str().ok() != Some(s.origin.as_str()))
+            || h.get("sec-fetch-site").is_some_and(|v| v == "cross-site")
+        {
+            return Err::<(), _>(Error::forbidden()).into_response();
+        }
+        if !h
+            .get("content-type")
+            .and_then(|x| x.to_str().ok())
+            .is_some_and(|x| {
+                x.split(';').next() == Some("application/json")
+                    || (req.uri().path().ends_with("/avatar") && x == "image/avif")
+                    || (req.uri().path().ends_with("/attachments")
+                        && x == "application/octet-stream")
+            })
+        {
+            return Error::new(415, "content_type", "不支持的请求格式").into_response();
+        }
+    }
+    let mut res = next.run(req).await;
+    if [400, 405, 413, 415, 422].contains(&res.status().as_u16())
+        && !res
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("application/json"))
+    {
+        res = match res.status().as_u16() {
+            413 => Error::new(413, "too_large", "文件或请求内容过大"),
+            405 => Error::new(405, "method_not_allowed", "不支持此操作"),
+            415 => Error::new(415, "content_type", "请求格式不受支持"),
+            _ => Error::new(422, "invalid", "请求字段或格式有误，请检查后重试"),
+        }
+        .into_response();
+    }
+    res.headers_mut()
+        .insert("cache-control", "no-store".parse().unwrap());
+    res.headers_mut()
+        .insert("x-content-type-options", "nosniff".parse().unwrap());
+    res
+}
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let url = env::var("DATABASE_URL")?;
+    let pool = PgPoolOptions::new()
+        .min_connections(1)
+        .max_connections(16)
+        .acquire_timeout(Duration::from_secs(7))
+        .connect(&url)
+        .await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(12239472)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::raw_sql(include_str!("schema.sql"))
+        .execute(&mut *tx)
+        .await?;
+    #[cfg(feature = "sso")]
+    sqlx::raw_sql(include_str!("../../sso/schema.sql"))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let secret = env::var("LAB_BOOTSTRAP_TOKEN_FILE")
+        .ok()
+        .map(std::fs::read_to_string)
+        .transpose()?
+        .or_else(|| env::var("LAB_BOOTSTRAP_TOKEN").ok())
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM users)")
+        .fetch_one(&pool)
+        .await?
+        && secret.len() < 32
+    {
+        return Err("首次启动需设置不少于32字节的初始化令牌文件".into());
+    }
+    let origin = env::var("PUBLIC_ORIGIN")
+        .unwrap_or_else(|_| "http://localhost:8080".to_string())
+        .trim_end_matches('/')
+        .to_owned();
+    let secure = env::var("LAB_COOKIE_SECURE")
+        .map(|v| v != "false")
+        .unwrap_or(true);
+    #[cfg(feature = "services")]
+    let svc = {
+        let k = std::fs::read(env::var("LAB_MASTER_KEY_FILE")?)?;
+        let key = if k.len() == 32 {
+            k
+        } else {
+            hex::decode(std::str::from_utf8(&k)?.trim())?
+        };
+        let svc = lab_services::api::ServiceState::new(
+            pool.clone(),
+            &key,
+            origin.clone(),
+            env::var("LAB_STORAGE_ROOT")
+                .unwrap_or_else(|_| "/var/lib/lab/blobs".into())
+                .into(),
+        )?;
+        let svc = svc.with_directory_reset(Arc::new(directory::Recovery));
+        svc.migrate().await?;
+        let worker = svc.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                if lab_services::api::maintenance_tick(&worker).await.is_err() {
+                    eprintln!("Periodic service maintenance deferred");
+                }
+            }
+        });
+        svc
+    };
+    let s = App {
+        pool,
+        #[cfg(feature = "services")]
+        svc,
+        bootstrap: Arc::new(digest(&secret)),
+        origin,
+        secure,
+        lim: Default::default(),
+        hash_slots: Arc::new(tokio::sync::Semaphore::new(4)),
+        dummy_hash: Arc::new(hash_sync(&token()).unwrap()),
+    };
+    if std::env::var_os("LAB_IDENTITY_SOCKET").is_some() {
+        let da = s.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(10));
+            loop {
+                tick.tick().await;
+                for _ in 0..8 {
+                    if !matches!(directory::profile_tick(&da).await, Ok(true)) {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+    let api = Router::new()
+        .route("/setup", get(accounts::setup_status).post(accounts::setup))
+        .route("/auth/login", post(accounts::login))
+        .route("/auth/logout", post(accounts::logout))
+        .route("/public/invitations/resolve", post(invitations::resolve))
+        .route(
+            "/admin/invitations",
+            get(listing::invitations).post(invitations::create),
+        )
+        .route(
+            "/admin/invitations/{id}",
+            axum::routing::delete(invitations::revoke),
+        )
+        .route(
+            "/me/preferences",
+            axum::routing::patch(invitations::preference),
+        )
+        .route("/me/labs", get(invitations::member_labs))
+        .route("/applications", post(accounts::apply))
+        .route("/me", get(accounts::me).patch(accounts::profile))
+        .route("/me/password", post(accounts::password))
+        .route("/me/resources", get(listing::member_resources))
+        .route("/me/applications", get(listing::member_apps))
+        .route("/me/renewals", post(accounts::renew))
+        .route("/me/ssh-keys", get(accounts::keys).post(accounts::add_key))
+        .route(
+            "/me/ssh-keys/{id}",
+            axum::routing::delete(accounts::del_key),
+        )
+        .route("/admin/applications", get(listing::applications))
+        .route("/admin/applications/{id}/defaults", get(admin::defaults))
+        .route("/admin/applications/{id}/approve", post(admin::approve))
+        .route("/admin/applications/{id}/reject", post(admin::reject))
+        .route("/admin/users", get(listing::users).post(admin::create_user))
+        .route(
+            "/admin/users/{id}",
+            get(admin::user_detail)
+                .patch(admin::patch_user)
+                .delete(admin::delete_user),
+        )
+        .route(
+            "/admin/users/{id}/grants",
+            axum::routing::put(admin::user_grants),
+        )
+        .route(
+            "/admin/resources",
+            get(listing::resources).post(admin::create_resource),
+        )
+        .route(
+            "/admin/resources/{id}",
+            axum::routing::patch(admin::patch_resource).delete(admin::delete_resource),
+        )
+        .route("/admin/resources/{id}/host-token", post(admin::host_token))
+        .route("/host/grants", get(admin::host_grants))
+        .route(
+            "/admin/departments",
+            get(listing::departments).post(admin::create_department),
+        )
+        .route(
+            "/admin/departments/{id}",
+            axum::routing::patch(admin::patch_department).delete(admin::delete_department),
+        )
+        .route("/admin/labs", get(listing::labs).post(admin::create_lab))
+        .route(
+            "/admin/labs/{id}",
+            axum::routing::patch(admin::patch_lab).delete(admin::delete_lab),
+        )
+        .route(
+            "/admin/groups",
+            get(listing::groups).post(admin::create_group),
+        )
+        .route(
+            "/admin/groups/{id}",
+            axum::routing::patch(admin::patch_group).delete(admin::delete_group),
+        )
+        .route(
+            "/admin/groups/{id}/grants",
+            axum::routing::put(admin::group_grants),
+        )
+        .route(
+            "/admin/settings",
+            get(admin::settings).patch(admin::patch_settings),
+        )
+        .route("/admin/audit", get(listing::audit_events))
+        .route("/me/options", get(admin::member_options))
+        .route("/admin/directory/preflight", post(directory::preflight))
+        .route("/admin/directory/apply", post(directory::apply))
+        .fallback(|| async { Error::missing() });
+    #[cfg(feature = "sso")]
+    let api = api.merge(federation::routes());
+    let api = api.with_state(s.clone()).merge(extensions::routes(&s));
+    let app = Router::new()
+        .route(
+            "/healthz",
+            get(|State(s): State<App>| async move {
+                sqlx::query("SELECT 1")
+                    .execute(&s.pool)
+                    .await
+                    .map(|_| Json(json!({"status":"ok"})))
+                    .map_err(Error::from)
+            }),
+        )
+        .with_state(s.clone())
+        .nest("/api/v1", api)
+        .layer(DefaultBodyLimit::max(128 * 1024))
+        .layer(middleware::from_fn_with_state(s.clone(), guard));
+    let listener = tokio::net::TcpListener::bind(
+        env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
+    )
+    .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}

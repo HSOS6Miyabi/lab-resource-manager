@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh the lab entitlement lease
+[Timer]
+OnBootSec=2s
+OnUnitActiveSec=20s
+AccuracySec=2s
+[Install]
+WantedBy=timers.target

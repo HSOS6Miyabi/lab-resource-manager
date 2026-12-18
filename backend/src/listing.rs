@@ -1,0 +1,323 @@
+use crate::core::*;
+use axum::{
+    extract::{Query, State},
+    http::HeaderMap,
+    Json,
+};
+use serde_json::{json, Value};
+use sqlx::{Postgres, QueryBuilder};
+use std::collections::HashMap;
+type Params = HashMap<String, String>;
+#[derive(Clone, Copy)]
+enum Dataset {
+    Apps,
+    MyApps,
+    Users,
+    Groups,
+    Resources,
+    MyResources,
+    Labs,
+    Departments,
+    Invitations,
+    Audit,
+    #[cfg(feature = "sso")]
+    SsoLinks,
+}
+const AF: &[&str] = &[
+    "id",
+    "kind",
+    "status",
+    "owner_id",
+    "real_name",
+    "email",
+    "lab_id",
+    "student_level",
+    "student_number",
+    "enrollment_year",
+    "expires_on",
+    "submitted_at",
+    "decided_at",
+    "department_id",
+    "department_name",
+];
+const RF: &[&str] = &[
+    "id",
+    "name",
+    "kind",
+    "active",
+    "description",
+    "department_id",
+];
+const UF: &[&str] = &[
+    "id",
+    "username",
+    "real_name",
+    "email",
+    "role",
+    "state",
+    "lab_id",
+    "student_level",
+    "student_number",
+    "enrollment_year",
+    "expires_on",
+    "uid_number",
+    "department_id",
+    "department_name",
+];
+impl Dataset {
+    fn spec(self) -> (&'static str, &'static str, &'static [&'static str]) {
+        match self{
+ #[cfg(feature="sso")] Self::SsoLinks=>("oidc_subject_link","to_jsonb(t)",&["id","issuer","subject","user_id"]),
+ Self::Invitations=>("public_invitations","to_jsonb(t)",&["id","department_id","department_name","created_at","created_by","expires_at","revoked_at","uses","status"]),
+ Self::Departments=>("departments","to_jsonb(t)",&["id","name","description","created_at"]),
+ Self::Apps=>("applications","to_jsonb(t)",AF),Self::MyApps=>("applications","to_jsonb(t)-'decided_by'",AF),
+ Self::Users=>("public_users","to_jsonb(t)",UF),Self::Groups=>("resource_groups","to_jsonb(t)||jsonb_build_object('user_ids',ARRAY(SELECT user_id FROM group_members m WHERE m.group_id=t.id ORDER BY user_id),'resource_ids',ARRAY(SELECT resource_id FROM group_grants g WHERE g.group_id=t.id ORDER BY resource_id))",&["id","name","description","department_id","department_name"]),
+ Self::Resources|Self::MyResources=>("public_resources","to_jsonb(t)",RF),Self::Labs=>("labs","to_jsonb(t)",&["id","name","active","department_id","department_name"]),
+ Self::Audit=>("audit","to_jsonb(t)",&["id","occurred_at","actor_id","action","target","department_id"])}
+    }
+    // Only call this after the field was checked against spec's static whitelist.
+    fn col(self, k: &str) -> String {
+        if k == "department_name" && matches!(self, Self::Apps | Self::MyApps) {
+            return "(t.snapshot->>'department_name')".into();
+        }
+        if k == "department_name" && matches!(self, Self::Groups | Self::Labs) {
+            return "(SELECT name FROM departments dn WHERE dn.id=t.department_id)".into();
+        }
+        if matches!(self, Self::Resources | Self::MyResources) && k == "department_id" {
+            return "t.department_ids[1]".into();
+        }
+        if matches!(self, Self::Apps | Self::MyApps)
+            && [
+                "email",
+                "real_name",
+                "student_number",
+                "student_level",
+                "enrollment_year",
+                "lab_id",
+                "expires_on",
+            ]
+            .contains(&k)
+        {
+            let cast = match k {
+                "enrollment_year" | "lab_id" => "::bigint",
+                "expires_on" => "::date",
+                _ => "",
+            };
+            format!("(t.snapshot->>'{k}'){cast}")
+        } else {
+            format!("t.{k}")
+        }
+    }
+}
+async fn page(s: &App, d: Dataset, uid: Option<i64>, p: Params) -> R {
+    let (rel, base, fields) = d.spec();
+    let row=match d{Dataset::Resources if uid.is_some()=>format!("(to_jsonb(t)-\x27department_ids\x27)||jsonb_build_object(\x27department_ids\x27,ARRAY[{}::bigint],\x27can_edit\x27,false)",uid.unwrap()),Dataset::Resources=>"to_jsonb(t)||jsonb_build_object(\x27can_edit\x27,true)".into(),Dataset::MyResources=>"to_jsonb(t)-\x27department_ids\x27".into(),Dataset::Apps|Dataset::MyApps=>format!("({base})||jsonb_build_object('department_name',t.snapshot->>'department_name')"),Dataset::Groups|Dataset::Labs=>format!("({base})||jsonb_build_object('department_name',(SELECT name FROM departments dl WHERE dl.id=t.department_id))"),_=>base.to_owned()};
+    let parse = |k: &str, def: i64, max: i64| -> Result<i64, Error> {
+        p.get(k)
+            .map(|v| {
+                v.parse::<i64>()
+                    .ok()
+                    .filter(|n| (1..=max).contains(n))
+                    .ok_or_else(|| Error::bad("页码或分页大小无效"))
+            })
+            .unwrap_or(Ok(def))
+    };
+    let n = parse("page", 1, 100_000)?;
+    let lim = parse("page_size", 50, 500)?;
+    let direction = match p.get("order").map(String::as_str).unwrap_or("desc") {
+        "asc" => " ASC NULLS LAST",
+        "desc" => " DESC NULLS LAST",
+        _ => return Err(Error::bad("排序方向无效")),
+    };
+    let sort = p.get("sort").map(String::as_str).unwrap_or("id");
+    if !fields.contains(&sort) {
+        return Err(Error::bad("不支持这个排序字段"));
+    }
+    if p.len() > 20 {
+        return Err(Error::bad("筛选项过多"));
+    }
+    // Filter and count typed projection keys only; serialize the limited page, never the entire table.
+    let mut q = QueryBuilder::<Postgres>::new("WITH filtered AS MATERIALIZED (SELECT t.id,");
+    q.push(d.col(sort))
+        .push(" AS sk FROM ")
+        .push(rel)
+        .push(" t WHERE true");
+    if matches!(
+        d,
+        Dataset::Users
+            | Dataset::Groups
+            | Dataset::Apps
+            | Dataset::Labs
+            | Dataset::Audit
+            | Dataset::Invitations
+    ) {
+        if let Some(dep) = uid {
+            q.push(" AND t.department_id=").push_bind(dep);
+        }
+    }
+    if matches!(d, Dataset::Resources) {
+        if let Some(dept) = uid {
+            q.push(" AND ")
+                .push_bind(dept)
+                .push("=ANY(t.department_ids)");
+        }
+    }
+    match d {
+        Dataset::Users => {
+            q.push(" AND t.state<>'deleted'");
+        }
+        Dataset::MyApps => {
+            q.push(" AND t.owner_id=")
+                .push_bind(uid.ok_or_else(Error::unauth)?);
+        }
+        Dataset::MyResources => {
+            q.push(" AND t.active AND EXISTS(SELECT 1 FROM effective_grants e WHERE e.resource_id=t.id AND e.user_id=").push_bind(uid.ok_or_else(Error::unauth)?).push(")");
+        }
+        _ => {}
+    }
+    for (k, v) in &p {
+        if ["page", "page_size", "sort", "order", "q"].contains(&k.as_str()) {
+            continue;
+        }
+        let field = k
+            .strip_prefix("filter.")
+            .filter(|f| fields.contains(f))
+            .ok_or_else(|| Error::bad("不支持这个筛选字段"))?;
+        if v.len() > 200 {
+            return Err(Error::bad("筛选条件过长"));
+        }
+        if field == "department_id" && v == "unassigned" {
+            if matches!(d, Dataset::Resources | Dataset::MyResources) {
+                q.push(" AND cardinality(t.department_ids)=0");
+            } else if matches!(d, Dataset::Users) {
+                q.push(" AND t.department_id IS NULL AND t.role<>'admin'");
+            } else {
+                q.push(" AND t.department_id IS NULL");
+            }
+            continue;
+        }
+        if field == "department_id" && matches!(d, Dataset::Resources | Dataset::MyResources) {
+            let z = v.parse::<i64>().map_err(|_| Error::bad("部门编号无效"))?;
+            q.push(" AND ").push_bind(z).push("=ANY(t.department_ids)");
+            continue;
+        }
+        let col = d.col(field);
+        if [
+            "name",
+            "real_name",
+            "username",
+            "email",
+            "description",
+            "target",
+            "department_name",
+        ]
+        .contains(&field)
+        {
+            q.push(" AND strpos(lower(coalesce(")
+                .push(col)
+                .push(",'')),lower(")
+                .push_bind(v.clone())
+                .push("))>0");
+        } else if [
+            "id",
+            "department_id",
+            "user_id",
+            "created_by",
+            "uses",
+            "owner_id",
+            "actor_id",
+            "lab_id",
+            "enrollment_year",
+            "uid_number",
+        ]
+        .contains(&field)
+        {
+            let value = v
+                .parse::<i64>()
+                .map_err(|_| Error::bad("此筛选字段需要数字"))?;
+            q.push(" AND ").push(col).push("=").push_bind(value);
+        } else if field == "active" {
+            let value = v
+                .parse::<bool>()
+                .map_err(|_| Error::bad("active 需要 true 或 false"))?;
+            q.push(" AND ").push(col).push("=").push_bind(value);
+        } else if field == "expires_on" {
+            let date = chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d")
+                .map_err(|_| Error::bad("日期格式应为 YYYY-MM-DD"))?;
+            q.push(" AND ").push(col).push("=").push_bind(date);
+        } else {
+            q.push(" AND (")
+                .push(col)
+                .push(")::text=")
+                .push_bind(v.clone());
+        }
+    }
+    if let Some(t) = p.get("q").filter(|t| !t.is_empty()) {
+        if t.len() > 200 {
+            return Err(Error::bad("搜索词过长"));
+        }
+        q.push(" AND (");
+        for (i, field) in fields.iter().enumerate() {
+            if i > 0 {
+                q.push(" OR ");
+            }
+            q.push("strpos(lower(coalesce((")
+                .push(d.col(field))
+                .push(")::text,'')),lower(")
+                .push_bind(t.clone())
+                .push("))>0");
+        }
+        q.push(")");
+    }
+    q.push("), picked AS (SELECT id,sk FROM filtered ORDER BY sk")
+        .push(direction)
+        .push(",id DESC LIMIT ")
+        .push_bind(lim)
+        .push(" OFFSET ")
+        .push_bind((n - 1) * lim)
+        .push(") SELECT jsonb_build_object('items',COALESCE((SELECT jsonb_agg((")
+        .push(row)
+        .push(") ORDER BY p.sk")
+        .push(direction)
+        .push(",p.id DESC) FROM picked p JOIN ")
+        .push(rel)
+        .push(" t ON t.id=p.id),'[]'::jsonb),'total',(SELECT count(*) FROM filtered))");
+    let mut data: Value = q.build_query_scalar().fetch_one(&s.pool).await?;
+    data["page"] = json!(n);
+    data["page_size"] = json!(lim);
+    Ok(Json(data))
+}
+macro_rules! adm {
+    ($f:ident,$d:ident) => {
+        pub async fn $f(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>) -> R {
+            administrator(&s, &h).await?;
+            page(&s, Dataset::$d, None, p).await
+        }
+    };
+}
+macro_rules! scoped {
+    ($f:ident,$d:ident) => {
+        pub async fn $f(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>) -> R {
+            let scope = management_scope(&s, &h).await?;
+            page(&s, Dataset::$d, scope.department(), p).await
+        }
+    };
+}
+scoped!(applications, Apps);
+scoped!(invitations, Invitations);
+scoped!(users, Users);
+adm!(departments, Departments);
+scoped!(groups, Groups);
+scoped!(resources, Resources);
+scoped!(labs, Labs);
+scoped!(audit_events, Audit);
+#[cfg(feature = "sso")]
+adm!(list_sso_links, SsoLinks);
+pub async fn member_resources(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>) -> R {
+    let (id, _) = actor(&s, &h).await?;
+    page(&s, Dataset::MyResources, Some(id), p).await
+}
+pub async fn member_apps(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>) -> R {
+    let (id, _) = actor(&s, &h).await?;
+    page(&s, Dataset::MyApps, Some(id), p).await
+}

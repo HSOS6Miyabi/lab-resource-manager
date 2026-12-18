@@ -1,0 +1,6 @@
+# For a dedicated managed SSH listener only; preserve a separate recovery path.
+UsePAM yes
+PermitRootLogin no
+AuthorizedKeysCommand /usr/libexec/lab-host-policy keys %u
+AuthorizedKeysCommandUser lab-policy
+AuthorizedKeysFile none

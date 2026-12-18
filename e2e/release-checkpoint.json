@@ -1,0 +1,23 @@
+{
+  "local_synthetic_only": true,
+  "suites": [
+    {
+      "suite": "department-release",
+      "screenshots": 405,
+      "viewports": [
+        1440,
+        360,
+        390
+      ]
+    },
+    {
+      "suite": "transfer-release",
+      "screenshots": 90,
+      "viewports": [
+        1440,
+        360,
+        390
+      ]
+    }
+  ]
+}

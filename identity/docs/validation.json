@@ -1,0 +1,51 @@
+{
+  "ok": true,
+  "slapd": "real-loopback-LDAPS",
+  "schema": "Debian OpenLDAP POSIX + upstream Samba",
+  "added_entries": 3,
+  "identities": 2,
+  "preserved": [
+    "uid",
+    "uidNumber",
+    "gidNumber",
+    "primaryGroup",
+    "memberUid",
+    "sambaSID",
+    "opaque_sambaNTPassword"
+  ],
+  "credential_transport": "direct-handler-only; UDS not exercised",
+  "passed": [
+    "bearerAuth",
+    "boundedSourceID",
+    "sourceSealMismatch",
+    "preflightSchemaFailure",
+    "transactionAndReadback",
+    "oneShotPlan",
+    "unixOnlyPasswordEndpoint",
+    "originalPasswordBind",
+    "uniformInvalidCredentials",
+    "ownerPasswordModify",
+    "invalidatedOldPassword",
+    "delegatedPOSIXProvision",
+    "idempotentNoReset",
+    "unrelatedIdConflict",
+    "profileReadback",
+    "keyBaselineMismatchPreservesKeys",
+    "wrongUidRejected",
+    "dedicatedRecoveryBearer",
+    "mailRecoveryLDAPRebind"
+  ],
+  "not_exercised": [
+    "Synology DSM",
+    "SMB logon",
+    "Windows RDP",
+    "Linux sshd session"
+  ],
+  "rust_unit_pass": 3,
+  "python_unit_pass": 19,
+  "pam_session_attempt": {
+    "result": "not_exercised",
+    "actual_pam_rc": 4,
+    "privileged_host_not_accessed": true
+  }
+}

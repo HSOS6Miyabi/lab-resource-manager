@@ -1,0 +1,25 @@
+# Additional mock services solely for isolated synthetic acceptance. NEVER use real accounts/buckets.
+services:
+  mailpit:
+    image: axllent/mailpit:v1.24.1
+    restart: "no"
+    environment:
+      MP_MAX_MESSAGES: 100
+    ports: ["127.0.0.1:${LAB_QA_MAIL_PORT:-18025}:8025"]
+    networks: [app]
+  s3:
+    build: {context: ./fixtures/s3}
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=192m,mode=1777"]
+    networks: [app]
+  ldap:
+    image: osixia/openldap:1.5.0
+    environment:
+      LDAP_ORGANISATION: Lab Test Fixture
+      LDAP_DOMAIN: qa.invalid
+      LDAP_ADMIN_PASSWORD: only-for-disposable-ldap
+      LDAP_TLS: "true"
+    networks: [app]

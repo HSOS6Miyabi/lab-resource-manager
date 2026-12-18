@@ -1,0 +1,30 @@
+[package]
+name = "lab-resource-manager"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", features = ["json"] }
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls","postgres","json","chrono"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = {version="0.4",features=["serde"]}
+argon2 = { version="0.5", features=["std"] }
+rand = "0.8"
+sha2 = "0.10"
+hex = "0.4"
+pinyin = "0.10"
+subtle = "2"
+tower-http = { version="0.6",features=["limit","timeout"] }
+zeroize="1"
+ssh-key = {version="0.6", default-features=false, features=["std","ecdsa"]}
+reqwest={version="0.12",default-features=false, features=["rustls-tls","json","stream"]}
+lab-services={path="../services",optional=true}
+lab-sso={path="../sso",optional=true}
+[features]
+default=["services","sso"]
+sso=["services","dep:lab-sso"]
+services=["dep:lab-services"]
+

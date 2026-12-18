@@ -1,0 +1,12 @@
+# Add only when new-user provisioning and migration writes have been approved.
+services:
+  identity:
+    environment:
+      LAB_IDENTITY_BIND_DN: "${LAB_IDENTITY_BIND_DN:?migration service DN required}"
+      LAB_IDENTITY_PASSWORD_FILE: /run/secrets/identity_apply_password
+      LAB_IDENTITY_PROVISION_DN: "${LAB_IDENTITY_PROVISION_DN:?least-privilege provisioning service DN required}"
+      LAB_IDENTITY_PROVISION_PASSWORD_FILE: /run/secrets/identity_provision_password
+    secrets: [identity_apply_password, identity_provision_password]
+secrets:
+  identity_apply_password: {file: "${LAB_IDENTITY_APPLY_FILE:?path to read-only protected service credential required}"}
+  identity_provision_password: {file: "${LAB_IDENTITY_PROVISION_FILE:?path to read-only protected service credential required}"}

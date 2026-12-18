@@ -1,0 +1,98 @@
+use crate::{admin::department_input, core::*, management};
+use axum::{
+    extract::{ConnectInfo, Path, State},
+    http::HeaderMap,
+    Json,
+};
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+pub async fn create(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let sc = management_scope(&s, &h).await?;
+    let dep = management::new_dep(sc, &v)?.ok_or_else(|| Error::bad("请选择邀请所属部门"))?;
+    let days = v
+        .get("valid_days")
+        .map(|v| {
+            v.as_i64()
+                .filter(|d| (1..=90).contains(d))
+                .ok_or_else(|| Error::bad("有效天数应为 1–90 天"))
+        })
+        .transpose()?
+        .unwrap_or(7);
+    let mut tx = s.pool.begin().await?;
+    management::check_actor(&mut tx, sc).await?;
+    let name: String = sqlx::query_scalar("SELECT name FROM departments WHERE id=$1 FOR SHARE")
+        .bind(dep)
+        .fetch_one(&mut *tx)
+        .await?;
+    let t = token();
+    let(id,expires):(i64,DateTime<Utc>)=sqlx::query_as("INSERT INTO invitations(digest,department_id,created_by,expires_at) VALUES($1,$2,$3,now()+$4::double precision*interval '1 day') RETURNING id,expires_at").bind(digest(&t)).bind(dep).bind(sc.actor()).bind(days as f64).fetch_one(&mut *tx).await?;
+    sqlx::query("INSERT INTO audit(actor_id,action,target,department_id) VALUES($1,'invitation.created',$2,$3)").bind(sc.actor()).bind(id.to_string()).bind(dep).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"id":id,"token":t,"url":format!("{}/#apply={}",s.origin,t),"department_id":dep,"department_name":name,"expires_at":expires}),
+    ))
+}
+pub async fn checked(
+    tx: &mut Tx<'_>,
+    t: Option<&str>,
+) -> Result<(i64, i64, String, DateTime<Utc>), Error> {
+    let t = t
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .ok_or_else(|| Error::new(403, "invite_required", "请使用管理员提供的邀请链接"))?;
+    let row:Option<(i64,i64,String,DateTime<Utc>,bool,bool)>=sqlx::query_as("SELECT i.id,i.department_id,d.name,i.expires_at,i.expires_at<=now(),i.revoked_at IS NOT NULL FROM invitations i JOIN departments d ON d.id=i.department_id WHERE i.digest=$1 FOR UPDATE OF i").bind(digest(t)).fetch_optional(&mut **tx).await?;
+    match row {
+        None => Err(Error::new(404, "invite_invalid", "邀请链接无效")),
+        Some((_, _, _, _, _, true)) => Err(Error::new(410, "invite_revoked", "邀请链接已撤销")),
+        Some((_, _, _, _, true, _)) => Err(Error::new(410, "invite_expired", "邀请链接已过期")),
+        Some((id, d, n, e, _, _)) => Ok((id, d, n, e)),
+    }
+}
+pub async fn resolve(
+    State(s): State<App>,
+    ConnectInfo(ip): ConnectInfo<SocketAddr>,
+    Json(v): J,
+) -> R {
+    throttle(&s, format!("invite:{}", ip.ip()), 180, 60)?;
+    let mut tx = s.pool.begin().await?;
+    let (_, dep, name, exp) = checked(&mut tx, v["token"].as_str()).await?;
+    let labs:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name) FROM labs WHERE active AND department_id=$1 ORDER BY name,id").bind(dep).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"department_id":dep,"department_name":name,"labs":labs,"expires_at":exp}),
+    ))
+}
+pub async fn revoke(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+    let sc = management_scope(&s, &h).await?;
+    let mut tx = s.pool.begin().await?;
+    management::check_actor(&mut tx, sc).await?;
+    let d:i64=sqlx::query_scalar("UPDATE invitations SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1 AND ($2::bigint IS NULL OR department_id=$2) RETURNING department_id").bind(id).bind(sc.department()).fetch_one(&mut *tx).await?;
+    sqlx::query("INSERT INTO audit(actor_id,action,target,department_id) VALUES($1,'invitation.revoked',$2,$3)").bind(sc.actor()).bind(id.to_string()).bind(d).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+pub async fn preference(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let id = administrator(&s, &h).await?;
+    if !v
+        .as_object()
+        .is_some_and(|o| o.len() == 1 && o.contains_key("preferred_department_id"))
+    {
+        return Err(Error::bad("仅可设置显示偏好"));
+    }
+    let d = department_input(&json!({"department_id":v["preferred_department_id"]}))?;
+    sqlx::query("UPDATE users SET department_id=$1 WHERE id=$2 AND role='admin' RETURNING id")
+        .bind(d)
+        .bind(id)
+        .fetch_one(&s.pool)
+        .await?;
+    Ok(Json(user_json(&s, id).await?))
+}
+pub async fn member_labs(State(s): State<App>, h: HeaderMap) -> R {
+    let (id, _) = actor(&s, &h).await?;
+    let labs:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',l.id,'name',l.name) FROM labs l JOIN users u ON l.department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) WHERE u.id=$1 AND l.active ORDER BY l.name,l.id").bind(id).fetch_all(&s.pool).await?;
+    Ok(list(labs))
+}

@@ -1,0 +1,79 @@
+name: lab-resource-manager
+services:
+  # All ports except the same-origin web UI are private by default.
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: lab
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_root_password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./pg-init.sh:/docker-entrypoint-initdb.d/10-lab.sh:ro
+    secrets: [pg_root_password, db_password]
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d lab -q"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/api.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      BIND_ADDR: "0.0.0.0:8080"
+      LAB_BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
+      LAB_MASTER_KEY_FILE: /run/secrets/master_key
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-http://127.0.0.1:18080}"
+      LAB_COOKIE_SECURE: "${LAB_COOKIE_SECURE:-false}"
+      LAB_STORAGE_ROOT: /var/lib/lab/attachments
+    secrets: [db_password, bootstrap_token, master_key]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    volumes: [attachments:/var/lib/lab/attachments]
+    networks: [data, app]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 4s
+      retries: 15
+      start_period: 20s
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports: ["127.0.0.1:${LAB_HTTP_PORT:-18080}:8080"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    networks: [app]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+volumes:
+  pgdata: {}
+  attachments: {}
+secrets:
+  db_password: {file: "./.secrets/db-password"}
+  pg_root_password: {file: "./.secrets/pg-root-password"}
+  bootstrap_token: {file: "./.secrets/bootstrap-token"}
+  master_key: {file: "./.secrets/master-key"}
+networks:
+  data: {internal: true}
+  app: {}

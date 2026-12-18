@@ -1,0 +1,1275 @@
+import "./style.css";
+import "./grid.css";
+import {
+  api,
+  arr,
+  esc,
+  id,
+  button,
+  field,
+  form,
+  heading,
+  icon,
+  link,
+  empty,
+  val,
+  failure,
+  flash,
+  checkedAttrs,
+} from "./ui.js";
+import {
+  currentUser,
+  names,
+  shell,
+  authPage,
+  authShell,
+  memberPage,
+  histItem,
+} from "./pages.js";
+import {
+  adminPage,
+  reviewDialog,
+  rejectDialog,
+  editDialog,
+  grantsDialog,
+  deleteDialog,
+  modal,
+} from "./admin.js";
+import { wireAvatar, cleanAvatar } from "./avatar.js";
+import { allItems } from "./grid.js";
+import { notificationKeys, wireStorage } from "./service-settings.js";
+import { canVisitAdmin, managerLanding, isGlobalAdmin } from "./roles.js";
+const app = document.getElementById("app"),
+  dialog = document.getElementById("modal");
+let user = null,
+  seq = 0,
+  tab = "general",
+  initialized = null,
+  path = "",
+  q = new URLSearchParams();
+const norm = (o, ...keys) =>
+  Object.fromEntries(
+    keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]),
+  );
+const checkedList = (f, k) =>
+  new FormData(f).getAll(k).map(Number).filter(Number.isSafeInteger);
+const hide = (k, v) =>
+  '<input type="hidden" name="' + esc(k) + '" value="' + esc(v) + '">';
+function go(p) {
+  if (location.hash === "#/" + p) return render();
+  location.hash = "/" + p;
+}
+function close() {
+  if (dialog.open) dialog.close();
+  dialog.replaceChildren();
+}
+let presentedLink = null;
+function readRoute() {
+  const hash = location.hash.slice(1),
+    args = new URLSearchParams(hash);
+  const keys = {
+    apply: "apply",
+    verify_email: "verify-email",
+    reset_password: "reset",
+  };
+  for (const k of Object.keys(keys))
+    if (hash.startsWith(k + "=") && args.has(k)) {
+      presentedLink = { route: keys[k], token: args.get(k) };
+      history.replaceState(null, "", "#/" + keys[k]);
+      return [keys[k], new URLSearchParams()];
+    }
+  const [p, search] = hash.replace(/^\//, "").split("?");
+  if (p !== presentedLink?.route) presentedLink = null;
+  return [p, new URLSearchParams(search || "")];
+}
+const authPaths = [
+  "login",
+  "setup",
+  "apply",
+  "forgot",
+  "reset",
+  "verify-email",
+];
+async function render() {
+  let now = ++seq;
+  cleanAvatar();
+  close();
+  [path, q] = readRoute();
+  try {
+    if (initialized == null) initialized = (await api("/setup")).initialized;
+    if (now !== seq) return;
+    if (!initialized && path !== "setup") {
+      go("setup");
+      return;
+    }
+    if (initialized && path === "setup") {
+      go("login");
+      return;
+    }
+    if (
+      !user &&
+      !["setup", "apply", "forgot", "reset", "verify-email"].includes(path)
+    ) {
+      try {
+        user = currentUser(await api("/me"));
+      } catch (e) {
+        if (e.status !== 401 && e.status !== 403) throw e;
+      }
+    }
+    if (now !== seq) return;
+    if (!path) {
+      go(user ? managerLanding(user) : "login");
+      return;
+    }
+    if (path === "login" && user) {
+      go(managerLanding(user));
+      return;
+    }
+    if (!authPaths.includes(path) && !user) {
+      go("login");
+      return;
+    }
+    let out;
+    if (authPaths.includes(path)) {
+      out = await authPage(
+        path,
+        presentedLink?.route === path ? presentedLink.token : null,
+      );
+    } else if (path.startsWith("admin/")) {
+      if (!canVisitAdmin(user, path)) {
+        go(managerLanding(user));
+        return;
+      }
+      out = shell(user, path, await adminPage(path, user, tab));
+    } else {
+      if (!names[path]) {
+        go("resources");
+        return;
+      }
+      out = shell(user, path, await memberPage(path, user));
+    }
+    if (now !== seq) return;
+    app.innerHTML = out;
+    document.title = (names[path] || "工作台") + " · 研域";
+    wireStorage(app);
+    wireAvatar(
+      app.querySelector(".avatar-flow"),
+      async (blob) => {
+        await api("/me/avatar", {
+          method: "PUT",
+          body: blob,
+          headers: { "Content-Type": "image/avif" },
+        });
+      },
+      () => {
+        flash("头像已保存");
+        render();
+      },
+    );
+    const filt = app.querySelector("#list-filter");
+    if (filt)
+      filt.oninput = () => {
+        const s = filt.value.trim().toLowerCase();
+        app
+          .querySelectorAll("[data-filter]")
+          .forEach(
+            (i) => (i.hidden = !i.dataset.filter.toLowerCase().includes(s)),
+          );
+      };
+    window.scrollTo(0, 0);
+    document.querySelector("#main")?.focus({ preventScroll: true });
+    if (path === "profile") {
+      wireProfile(now);
+      wireCapabilities(now);
+    }
+    if (path === "resources") wireDownloads(now);
+    if (path === "login") {
+      wireCapabilities(now);
+      wireOidc(now);
+    }
+  } catch (e) {
+    if (now !== seq) return;
+    if (e.status === 401 && !authPaths.includes(path)) {
+      user = null;
+      go("login");
+      return;
+    }
+    const body =
+      heading("STATUS", "暂时无法打开此页面", "请检查连接，然后重试。") +
+      '<p class="form-error" role="alert">' +
+      esc(e.message) +
+      '</p><div class="form-actions">' +
+      button("reload", "重新加载", "primary") +
+      "</div>";
+    app.innerHTML = user ? shell(user, path, body) : authShell(body);
+  }
+}
+window.addEventListener("hashchange", render);
+async function wireOidc(now) {
+  try {
+    const x = await api("/auth/oidc/status");
+    if (x.enabled && now === seq)
+      app
+        .querySelector(".auth-foot")
+        ?.insertAdjacentHTML(
+          "beforebegin",
+          '<a class="secondary" style="margin-top:12px;width:100%" href="/api/v1/auth/oidc/start">使用统一身份登录</a>',
+        );
+  } catch {}
+}
+async function wireCapabilities(now) {
+  try {
+    const r = await api("/public/mail-capabilities");
+    if (now !== seq) return;
+    if (r.password_reset === false)
+      app.querySelector('a[href="#/forgot"]')?.setAttribute("hidden", "");
+    if (r.email_verification === false && path === "profile") {
+      const f = app.querySelector("form[data-f=change-email]");
+      if (f) {
+        const p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = "管理员未启用邮箱验证，当前不能自助更换邮箱。";
+        f.replaceWith(p);
+      }
+    }
+  } catch {}
+}
+async function wireProfile(now) {
+  const [opt, keys] = await Promise.allSettled([
+    api("/me/options"),
+    api("/me/ssh-keys"),
+  ]);
+  if (now !== seq) return;
+  const old = app.querySelector("form[data-f=profile]");
+  if (!old) return;
+  if (opt.status === "fulfilled" && Array.isArray(opt.value.shells)) {
+    const s = old.querySelector("[name=shell]").closest(".field");
+    s.outerHTML = field("shell", "登录 Shell", {
+      type: "select",
+      value: user.shell || "",
+      options: [
+        ["", "使用全局默认（" + opt.value.default_shell + "）"],
+        ...opt.value.shells.map((p) => [p, p]),
+      ],
+    });
+  }
+  const frame = old.querySelector("[name=ssh_public_keys]")?.closest(".field");
+  frame?.remove();
+  if (
+    user.directory_profile_sync &&
+    user.directory_profile_sync !== "not_applicable"
+  ) {
+    old.insertAdjacentHTML(
+      "afterend",
+      '<p class="notice" role="status">目录同步：' +
+        esc(
+          {
+            unchanged: "没有待同步的更改",
+            pending: "门户已保存，等待目录同步",
+            applied: "目录已写入并读回核对",
+            needs_review: "目录同步待管理员处理",
+          }[user.directory_profile_sync] || "未确认",
+        ) +
+        "</p>",
+    );
+  }
+  const ssh =
+    '<section class="card"><h2 class="card-head">SSH 公钥</h2>' +
+    (keys.status === "fulfilled"
+      ? arr(keys.value)
+          .map(
+            (k) =>
+              '<div class="listitem"><div class="listtext"><strong>' +
+              esc(k.label) +
+              "</strong><p>" +
+              esc((k.public_key || "").split(" ")[0]) +
+              "</p></div>" +
+              button(
+                "remove-key",
+                "删除",
+                "danger",
+                'data-id="' + esc(k.id) + '"',
+              ) +
+              "</div>",
+          )
+          .join("")
+      : '<p class="form-error">公钥列表暂时无法读取。</p>') +
+    form(
+      "add-key",
+      field("label", "公钥名称", {
+        required: true,
+        placeholder: "例如：个人笔记本",
+      }) +
+        field("public_key", "SSH 公钥内容", {
+          required: true,
+          type: "textarea",
+          help: "以 ssh-ed25519 等公钥前缀开头；不要粘贴私钥。",
+        }),
+      "添加公钥",
+    ) +
+    "</section>";
+  old.closest("section").insertAdjacentHTML("afterend", ssh);
+  const avatar = app.querySelector(".avatar-flow");
+  if (avatar) {
+    const im = document.createElement("img");
+    im.width = im.height = 56;
+    im.alt = "当前头像";
+    im.style.cssText = "border-radius:50%;object-fit:cover;margin-bottom:10px";
+    im.onload = () => {
+      if (avatar.isConnected) avatar.prepend(im);
+    };
+    im.src = "/api/v1/me/avatar?v=" + Date.now();
+  }
+}
+function mailStage(k) {
+  return (
+    {
+      awaiting_verification: "等待申请人验证邮箱",
+      pending: "已入队，等待发送",
+      claimed: "已交给邮件发送器，结果待确认",
+      accepted: "SMTP 已接受，不代表已到达收件箱",
+      unconfirmed: "结果未确认，未自动重复发送初始密码",
+      suppressed: "已按通知规则停止发送",
+      disabled: "未启用通知",
+      expired: "已过期，未发送",
+      not_queued: "尚未入队",
+      submitted: "已交给通知服务",
+      requires_attention: "发送请求未完成，请查看通知状态",
+      not_applicable: "不涉及初始密码邮件",
+    }[k] || "尚未确认"
+  );
+}
+function summaryCounts(v) {
+  if (!v || typeof v !== "object") return "";
+  const names = {
+    users: "用户",
+    groups: "用户组",
+    total: "总数",
+    user_count: "用户数",
+    group_count: "用户组数",
+    uid_collisions: "UID 冲突",
+    missing_credentials: "缺失凭据",
+  };
+  return (
+    "<dl>" +
+    Object.entries(v)
+      .filter(([, n]) => typeof n === "number" || typeof n === "boolean")
+      .map(([k, n]) => "<div>" + esc(names[k] || k) + "：" + esc(n) + "</div>")
+      .join("") +
+    "</dl>"
+  );
+}
+function safeUrl(s) {
+  try {
+    const u = new URL(s);
+    return ["https:", "http:"].includes(u.protocol) &&
+      !u.username &&
+      !u.password
+      ? u.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+function wireDownloads(now) {
+  if (now !== seq) return;
+  document.querySelectorAll("[data-resource-files]").forEach((target) => {
+    target.addEventListener(
+      "click",
+      async () => {
+        target.disabled = true;
+        try {
+          const d = await api(
+            "/resources/" + id(target.dataset.resourceFiles) + "/attachments",
+          );
+          if (!target.isConnected) return;
+          const rows = arr(d)
+            .map(
+              (o) =>
+                '<a class="listitem" href="/api/v1/attachments/' +
+                id(o.id || o.uuid) +
+                '" download>' +
+                esc(o.name || o.filename || "下载附件") +
+                "</a>",
+            )
+            .join("");
+          target.parentElement.insertAdjacentHTML(
+            "beforeend",
+            rows || "<small>暂无附件</small>",
+          );
+          target.remove();
+        } catch (e) {
+          target.disabled = false;
+          flash(e.message);
+        }
+      },
+      { once: false },
+    );
+  });
+}
+document.querySelector(".skip")?.addEventListener("click", (e) => {
+  e.preventDefault();
+  app.querySelector("#main")?.focus();
+});
+function setMenu(open, focus = true) {
+  const side = app.querySelector("#sidebar"),
+    main = app.querySelector(".workmain"),
+    toggle = app.querySelector("[data-a=menu]");
+  if (!side || !main) return;
+  side.classList.toggle("open", open);
+  main.inert = open;
+  toggle?.setAttribute("aria-expanded", String(open));
+  if (focus) {
+    if (open) side.querySelector("a[aria-current=page], a")?.focus();
+    else toggle?.focus();
+  }
+}
+matchMedia("(max-width:880px)").addEventListener("change", (e) => {
+  if (!e.matches) setMenu(false, false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && app.querySelector("#sidebar.open")) {
+    e.preventDefault();
+    setMenu(false);
+  }
+});
+document.addEventListener("click", async (e) => {
+  if (e.target.closest("#sidebar.open a")) setMenu(false, false);
+  const b = e.target.closest("[data-a]");
+  if (!b || b.disabled) return;
+  const a = b.dataset.a,
+    i = b.dataset.id || "",
+    k = b.dataset.type || "";
+  if (a === "avatar-save") return;
+  if (a === "menu" || a === "close-menu") {
+    setMenu(a === "menu");
+    return;
+  }
+  if (a === "dismiss") {
+    close();
+    return;
+  }
+  if (a === "settings-tab") {
+    tab = b.dataset.tab;
+    render();
+    return;
+  }
+  b.disabled = true;
+  try {
+    if (a === "reload") return render();
+    if (a === "save-dept-view" && isGlobalAdmin(user)) {
+      const value = b
+        .closest("lab-data-grid")
+        ?.querySelector("#grid-department")?.value;
+      if (value === undefined) return;
+      if (value === "unassigned") {
+        flash("未分配部门是临时筛选，默认视图请选择某个部门或所有部门。");
+        return;
+      }
+      user = currentUser(
+        await api("/me/preferences", {
+          method: "PATCH",
+          body: { preferred_department_id: value ? Number(value) : null },
+        }),
+      );
+      flash("默认管理视图已保存");
+      return;
+    }
+    if (a === "logout") {
+      await api("/auth/logout", { method: "POST", body: {} });
+      user = null;
+      go("login");
+      return;
+    }
+    if (a === "show-snapshot") {
+      const rec = b
+        .closest("lab-data-grid")
+        ?.rows?.find((v) => String(v.id) === i);
+      if (!rec) throw Error("当前记录已变化，请刷新。");
+      const d = modal("申请记录", histItem(rec));
+      if (path === "admin/applications" && rec.status !== "pending") {
+        const receipt = document.createElement("p");
+        receipt.className = "notice";
+        receipt.setAttribute("role", "status");
+        receipt.textContent = "正在查询通知状态…";
+        d.append(receipt);
+        try {
+          const out = await api(
+            "/admin/applications/" + id(i) + "/notification",
+          );
+          if (receipt.isConnected) {
+            receipt.textContent = "通知状态：" + mailStage(out.stage);
+            if (
+              rec.kind === "new" &&
+              ["pending", "awaiting_verification"].includes(out.stage)
+            ) {
+              const retry = document.createElement("button");
+              retry.type = "button";
+              retry.className = "secondary";
+              retry.textContent =
+                out.stage === "awaiting_verification"
+                  ? "重新发送邮箱验证"
+                  : "重试待发送通知";
+              retry.onclick = async () => {
+                retry.disabled = true;
+                try {
+                  await api(
+                    "/admin/applications/" + id(i) + "/notification/retry",
+                    { method: "POST", body: {} },
+                  );
+                  receipt.textContent =
+                    "重试请求已提交；打开详情可查询最新状态。";
+                } catch (e) {
+                  receipt.textContent = e.message;
+                }
+              };
+              receipt.append(" ", retry);
+            }
+          }
+        } catch {
+          if (receipt.isConnected)
+            receipt.textContent = "通知状态暂时无法获取；没有重复发送。";
+        }
+      }
+    } else if (a === "resource-details" || a === "resource-record") {
+      const rec = b
+        .closest("lab-data-grid")
+        ?.rows?.find((v) => String(v.id) === i);
+      if (!rec) throw Error("当前资源不可用。");
+      const href = safeUrl(rec.url);
+      modal(
+        rec.name,
+        '<div class="stack"><p class="muted">' +
+          esc(rec.description || "") +
+          '</p><section><h3>使用说明</h3><p class="pre">' +
+          esc(rec.instructions || "管理员尚未填写说明。") +
+          "</p></section>" +
+          (href
+            ? '<a class="primary" href="' +
+              esc(href) +
+              '" target="_blank" rel="noopener noreferrer">打开资源</a>'
+            : "") +
+          (a === "resource-details"
+            ? '<section><h3>资源附件</h3><button class="secondary" data-resource-files="' +
+              esc(rec.id) +
+              '">查看附件</button></section>'
+            : "") +
+          "</div>",
+      );
+      wireDownloads(seq);
+    } else if (a === "review") await reviewDialog(i);
+    else if (a === "reject") rejectDialog(i);
+    else if (a.startsWith("edit-")) {
+      if (a === "edit-resources" && !isGlobalAdmin(user)) return;
+      await editDialog(a.slice(5), i, user);
+    } else if (a.startsWith("grant-")) await grantsDialog(a.slice(6), i);
+    else if (a === "delete-confirm") deleteDialog(k, i);
+    else if (a === "username-suggestion") {
+      const fname = dialog.querySelector("form[data-f=approve]"),
+        input = fname?.elements.username;
+      if (!input) return;
+      const v = await api("/admin/applications/" + id(i) + "/defaults");
+      if (!fname.isConnected) return;
+      if (v.username) {
+        input.value = v.username;
+        input.removeAttribute("aria-invalid");
+        input.removeAttribute("aria-describedby");
+        fname.querySelector(".form-error").hidden = true;
+        input.focus();
+      }
+    } else if (a === "copy-password") {
+      const inp = dialog.querySelector("[name=password]");
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(inp.value);
+          flash("已复制初始密码");
+        } catch {
+          inp.select();
+          flash("已选中密码，可使用系统复制操作");
+        }
+      } else {
+        inp.select();
+        flash("已选中密码，可使用系统复制操作");
+      }
+    } else if (a === "unlink-oidc") {
+      modal(
+        "解除身份绑定",
+        form(
+          "unlink-oidc",
+          hide("id", i) + "<p>此身份将不能再用于统一登录。</p>",
+          "确认解除",
+        ),
+      );
+    } else if (a === "remove-key") {
+      modal(
+        "删除 SSH 公钥",
+        form(
+          "remove-key",
+          hide("id", i) + "<p>确认移除此公钥？此密钥将不再用于新登录。</p>",
+          "确认删除公钥",
+        ),
+      );
+    } else if (a === "storage-test") {
+      await api("/admin/settings/storage/test", { method: "POST", body: {} });
+      flash("存储连接测试通过");
+    } else if (a === "copy-dept-invite" && isGlobalAdmin(user)) {
+      await issueInvitation({ department_id: Number(i) }, true);
+    } else if (a === "invite-create") {
+      const departments = isGlobalAdmin(user)
+        ? await allItems("/admin/departments")
+        : [];
+      if (!b.isConnected) return;
+      modal(
+        "新建邀请链接",
+        form(
+          "invite-create",
+          (isGlobalAdmin(user)
+            ? field("invite_department", "受邀部门", {
+                type: "select",
+                required: true,
+                value: "",
+                options: [
+                  ["", "请选择部门"],
+                  ...departments.map((d) => [d.id, d.name]),
+                ],
+              })
+            : '<p class="notice">受邀部门：' +
+              esc(user.department_name || "本部门") +
+              "</p>") +
+            field("valid_days", "有效天数", {
+              type: "number",
+              value: 7,
+              required: true,
+              attrs: 'min="1" max="90" step="1"',
+              help: "有效期内可多次使用。撤销后立即停止接受新申请。",
+            }) +
+            "<p>创建后请复制并自行发送，系统不会代发。</p>",
+          "生成邀请链接",
+        ),
+      );
+    } else if (a === "invite-revoke") {
+      modal(
+        "撤销邀请链接",
+        form(
+          "invite-revoke",
+          hide("id", i) +
+            "<p>撤销后不能再用此链接提交申请，已提交的记录不变。</p>",
+          "确认撤销邀请",
+        ),
+      );
+    } else if (a === "app-sso") {
+      const broker = await api("/admin/sso/broker").catch(() => null);
+      if (!b.isConnected) return;
+      const d = modal(
+        "应用身份接入",
+        "<p>先为应用导出身份协议配置，再配置资源权限检查。应用端必须在认证后验证授权。</p>" +
+          form(
+            "app-sso-export",
+            hide("id", i) +
+              field("protocol", "接入协议", {
+                type: "select",
+                options: [
+                  ["oidc", "OpenID Connect（OIDC / OAuth 2.0）"],
+                  ["saml", "SAML 2.0"],
+                ],
+              }) +
+              field("callback_url", "精确回调地址", {
+                type: "url",
+                required: true,
+                placeholder: "https://app.example.edu/auth/callback",
+              }) +
+              "<div data-app-saml hidden>" +
+              field("entity_id", "SAML 实体标识", {
+                placeholder: "https://app.example.edu/saml",
+              }) +
+              field("sp_certificate", "服务提供方签名公认证书（PEM）", {
+                type: "textarea",
+                help: "只填写公认证书，不要提供私钥。",
+              }) +
+              "</div>",
+            "生成注册配置",
+          ) +
+          '<hr class="divider">' +
+          button(
+            "app-gate-confirm",
+            "生成或轮换权限检查令牌",
+            "secondary",
+            'data-id="' + esc(i) + '"',
+          ),
+      );
+      const selector = d.querySelector("[name=protocol]"),
+        saml = d.querySelector("[data-app-saml]");
+      const toggle = () => {
+        saml.hidden = selector.value !== "saml";
+        saml.querySelectorAll("input,textarea").forEach((n) => {
+          n.disabled = saml.hidden;
+          n.required = !saml.hidden;
+        });
+      };
+      selector.onchange = toggle;
+      toggle();
+      if (broker?.enabled) {
+        d.querySelector(".form-actions").insertAdjacentHTML(
+          "beforeend",
+          '<button type="submit" class="secondary" data-intent="register">直接注册到 Keycloak</button>',
+        );
+      }
+    } else if (a === "copy-visible-value") {
+      const input = dialog.querySelector("[data-copy-value]");
+      if (!input) throw Error("可复制内容已关闭。");
+      try {
+        await navigator.clipboard.writeText(input.value);
+        flash("已复制");
+      } catch {
+        input.select();
+        flash("已选中，请使用系统复制操作");
+      }
+    } else if (a === "app-gate-confirm") {
+      modal(
+        "确认生成应用令牌",
+        form(
+          "app-gate",
+          hide("id", i) +
+            "<p>生成后旧令牌立即失效；新令牌只显示一次，请配置到应用服务器，不要分发给成员。</p>",
+          "确认生成令牌",
+        ),
+      );
+    } else if (a === "host-token-confirm") {
+      modal(
+        "生成主机接入令牌",
+        form(
+          "host-token",
+          hide("id", i) + "<p>生成新令牌会替换原令牌。仅交给这台服务器。</p>",
+          "生成令牌",
+        ),
+      );
+    } else if (a === "manage-files") {
+      await fileDialog(i);
+    }
+  } catch (err) {
+    const host = b.closest("dialog") || b.parentElement;
+    if (host?.isConnected) {
+      const warn = document.createElement("div");
+      warn.setAttribute("role", "alert");
+      warn.className = "form-error";
+      warn.textContent = err.message;
+      host.append(warn);
+    } else flash(err.message);
+  } finally {
+    if (b.isConnected) b.disabled = false;
+  }
+});
+async function issueInvitation(data, autoCopy) {
+  const expected = seq;
+  const v = await api("/admin/invitations", { method: "POST", body: data });
+  let u;
+  try {
+    u = new URL(v.url, window.location.origin);
+  } catch {
+    throw Error("邀请已创建，但服务器未返回可用链接。请撤销后重新生成。");
+  }
+  if (
+    !["https:", "http:"].includes(u.protocol) ||
+    u.username ||
+    u.password ||
+    u.search ||
+    !/^#apply=[0-9a-f]{64}$/.test(u.hash)
+  )
+    throw Error("邀请已创建，但服务器未返回可用链接。请撤销后重新生成。");
+  if (expected !== seq) return;
+  app.querySelector("lab-data-grid[data-kind=invitations]")?.refresh();
+  if (autoCopy && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(u.href);
+      flash("申请链接已复制");
+      return;
+    } catch {}
+  }
+  modal(
+    "邀请已生成",
+    "<p>复制后请只发送给受邀人。本页面不会再次显示该链接。</p>" +
+      (v.expires_at
+        ? "<p>有效期至：" +
+          esc(new Date(v.expires_at).toLocaleString("zh-CN")) +
+          "</p>"
+        : "") +
+      field("invitation_link", "邀请链接", {
+        value: u.href,
+        attrs: 'readonly spellcheck="false" autocomplete="off" data-copy-value',
+      }) +
+      button("copy-visible-value", "复制邀请链接", "primary"),
+  );
+}
+async function fileDialog(n) {
+  const r = await api("/resources/" + id(n) + "/attachments");
+  const files = arr(r)
+    .map(
+      (o) =>
+        '<div class="listitem"><a href="/api/v1/attachments/' +
+        id(o.id || o.uuid) +
+        '" download>' +
+        esc(o.name || o.filename || "附件") +
+        "</a>" +
+        form(
+          "delete-file",
+          hide("id", o.id || o.uuid) + hide("resource", n),
+          "删除附件",
+        ) +
+        "</div>",
+    )
+    .join("");
+  modal(
+    "资源附件",
+    (files || '<p class="muted">暂无附件。</p>') +
+      form(
+        "upload-file",
+        hide("resource", n) +
+          field("file", "选择文件", { required: true, type: "file" }),
+        "上传附件",
+      ),
+  );
+}
+document.addEventListener("submit", async (e) => {
+  const f = e.target.closest("form[data-f]");
+  if (!f) return;
+  e.preventDefault();
+  if (f.dataset.busy) return;
+  let o = val(f),
+    a = f.dataset.f;
+  const btn = e.submitter || f.querySelector("[type=submit]");
+  const intent = btn.dataset.intent;
+  const alternatives = [...f.querySelectorAll('button[type="submit"]')].filter(
+    (n) => n !== btn && !n.disabled,
+  );
+  alternatives.forEach((n) => (n.disabled = true));
+  const err = f.querySelector(".form-error");
+  err.hidden = true;
+  f.dataset.busy = "1";
+  btn.disabled = true;
+  const text = btn.textContent;
+  btn.textContent = "处理中…";
+  const post = (p, d) => api(p, { method: "POST", body: d }),
+    patch = (p, d) => api(p, { method: "PATCH", body: d }),
+    put = (p, d) => api(p, { method: "PUT", body: d });
+  try {
+    if (a === "setup") {
+      await post("/setup", o);
+      initialized = true;
+      flash("初始化完成，请以管理员身份登录");
+      go("login");
+      return;
+    }
+    if (a === "login") {
+      user = currentUser(await post("/auth/login", o));
+      go(managerLanding(user));
+      return;
+    }
+    if (a === "apply" || a === "renew") {
+      if (a === "apply") {
+        if (presentedLink?.route !== "apply")
+          throw Error("请打开管理员发给你的邀请链接。");
+        o.invite_token = presentedLink.token;
+      }
+      o.lab_id = Number(o.lab_id);
+      if (o.enrollment_year) o.enrollment_year = Number(o.enrollment_year);
+      else delete o.enrollment_year;
+      if (!o.student_number) delete o.student_number;
+      await post(a === "apply" ? "/applications" : "/me/renewals", o);
+      if (a === "renew") {
+        flash("延期申请已提交");
+        go("history");
+      } else {
+        presentedLink = null;
+        history.replaceState(null, "", "#/apply-complete");
+        app.innerHTML = authShell(
+          heading(
+            "SUBMITTED",
+            "申请已提交",
+            "管理员审批后会按通知设置告知结果，无需重复提交。",
+          ) + link("login", "返回登录", "primary"),
+        );
+        app.querySelector("#main").focus();
+      }
+      return;
+    }
+    if (a === "forgot") {
+      await post("/auth/forgot-password", o);
+      app.innerHTML = authShell(
+        heading(
+          "ACCOUNT RECOVERY",
+          "请求已提交",
+          "若此邮箱可接收重置邮件，请查看收件箱或垃圾邮件。",
+        ) + link("login", "返回登录", "primary"),
+      );
+      return;
+    }
+    if (a === "reset") {
+      await post("/auth/reset-password", {
+        token: presentedLink?.route === "reset" ? presentedLink.token : null,
+        password: o.new_password,
+      });
+      flash("密码已重置，请登录");
+      history.replaceState(null, "", "#/login");
+      return render();
+    }
+    if (a === "verify") {
+      await post("/auth/verify-email", {
+        token:
+          presentedLink?.route === "verify-email" ? presentedLink.token : null,
+      });
+      flash("邮箱已验证");
+      history.replaceState(null, "", "#/login");
+      return render();
+    }
+    if (a === "profile") {
+      await patch("/me", { real_name: o.real_name, shell: o.shell || null });
+      user = currentUser(await api("/me"));
+      flash("资料已保存");
+      return render();
+    }
+    if (a === "password") {
+      await post("/me/password", o);
+      f.reset();
+      user = null;
+      flash("密码已更新，请用新密码登录");
+      go("login");
+      return;
+    }
+    if (a === "change-email") {
+      await post("/me/email", { email: o.new_email });
+      flash("已提交验证请求，请检查新邮箱");
+      return;
+    }
+    if (a === "add-key") {
+      if (/PRIVATE KEY/.test(o.public_key))
+        throw Error("不能上传私钥，请选择 SSH 公钥。");
+      await post("/me/ssh-keys", o);
+      user = currentUser(await api("/me"));
+      flash("公钥已添加到门户");
+      return render();
+    }
+    if (a === "remove-key") {
+      await api("/me/ssh-keys/" + id(o.id), { method: "DELETE", body: {} });
+      user = currentUser(await api("/me"));
+      flash("公钥已从门户删除");
+      return render();
+    }
+    if (a === "approve" || a === "reject") {
+      const data =
+        a === "reject"
+          ? { reason: o.reason }
+          : o.kind === "renewal"
+            ? {}
+            : {
+                username: o.username,
+                password: o.password,
+                group_ids: checkedList(f, "group_ids"),
+                resource_ids: checkedList(f, "resource_ids"),
+              };
+      const result = await post(
+        "/admin/applications/" + id(o.id) + "/" + a,
+        data,
+      );
+      flash(
+        a === "approve"
+          ? "审批已通过" +
+              (result.mail_status
+                ? "。邮件：" + mailStage(result.mail_status)
+                : "")
+          : "已拒绝申请",
+      );
+      return render();
+    }
+    if (a === "entity") {
+      const k = o._type,
+        n = o._id;
+      delete o._type;
+      delete o._id;
+      if ("active" in o) o.active = o.active === "true";
+      if (o.expires_on === "") o.expires_on = null;
+      if ((k === "groups" || k === "labs") && o.department_id)
+        o.department_id = Number(o.department_id);
+      if (k === "labs" && o.department_id === "") delete o.department_id;
+      if (k === "resources" && isGlobalAdmin(user))
+        o.department_ids = checkedList(f, "department_ids");
+      if (k === "users") {
+        for (const k of [
+          "student_number",
+          "enrollment_year",
+          "lab_id",
+          "student_level",
+        ])
+          if (o[k] === "") o[k] = null;
+        if (o.enrollment_year != null)
+          o.enrollment_year = Number(o.enrollment_year);
+        if (o.lab_id != null) o.lab_id = Number(o.lab_id);
+        if (isGlobalAdmin(user)) {
+          const sameDept =
+            String(o.department_id ?? "") === (f.dataset.originalDept ?? "");
+          if (o.role === "admin" || (n && sameDept)) delete o.department_id;
+          else
+            o.department_id = o.department_id ? Number(o.department_id) : null;
+          if (
+            n &&
+            sameDept &&
+            String(o.lab_id ?? "") === (f.dataset.originalLab ?? "")
+          )
+            delete o.lab_id;
+        }
+      }
+      await (n
+        ? patch("/admin/" + k + "/" + id(n), o)
+        : post("/admin/" + k, o));
+      flash("更改已保存");
+      return render();
+    }
+    if (a === "grants") {
+      const k = o._type,
+        n = o._id;
+      await put("/admin/" + k + "/" + id(n) + "/grants", {
+        resource_ids: checkedList(f, "resource_ids"),
+        ...(k === "users"
+          ? { group_ids: checkedList(f, "group_ids") }
+          : { user_ids: checkedList(f, "user_ids") }),
+      });
+      flash("授权已保存");
+      return render();
+    }
+    if (a === "delete") {
+      await api("/admin/" + o._type + "/" + id(o._id), {
+        method: "DELETE",
+        body: {},
+      });
+      flash("已删除");
+      return render();
+    }
+    if (a === "invite-create" || a === "invite-copy") {
+      const data = {
+        ...(a === "invite-create" ? { valid_days: Number(o.valid_days) } : {}),
+        ...(isGlobalAdmin(user)
+          ? { department_id: Number(o.invite_department) }
+          : {}),
+      };
+      await issueInvitation(data, a === "invite-copy");
+      return;
+    }
+    if (a === "invite-revoke") {
+      await api("/admin/invitations/" + id(o.id), {
+        method: "DELETE",
+        body: {},
+      });
+      flash("邀请已撤销");
+      return render();
+    }
+    if (a === "dir-preflight") {
+      const out = document.querySelector("#directory-out");
+      out.replaceChildren();
+      const r = await post("/admin/directory/preflight", {
+        source_id: o.source_id,
+      });
+      out.innerHTML =
+        '<div class="note"><h3>预检完成</h3>' +
+        summaryCounts(r.summary) +
+        (r.apply_enabled
+          ? form(
+              "dir-apply",
+              hide("plan_id", r.plan_id) +
+                "<p>本次预检计划五分钟内有效。确认后将写入账号数据。</p>",
+              "确认应用迁移",
+            )
+          : "<p>此来源目前只允许预检，未启用正式导入。</p>") +
+        "</div>";
+      return;
+    }
+    if (a === "dir-apply") {
+      const r = await post("/admin/directory/apply", { plan_id: o.plan_id });
+      document.querySelector("#directory-out").innerHTML =
+        '<div class="notice"><h3>导入完成</h3>' +
+        summaryCounts(r.summary) +
+        "</div>";
+      return;
+    }
+    if (a === "broker-config") {
+      const fields = norm(o, "service_client_id", "service_client_secret");
+      if (!fields.service_client_secret) delete fields.service_client_secret;
+      await put("/admin/sso/broker", {
+        ...fields,
+        enabled: f.elements.enabled.checked,
+      });
+      flash("注册服务配置已保存");
+      return render();
+    }
+    if (a === "oidc-config") {
+      o.enabled = !!f.elements.enabled.checked;
+      if (!o.client_secret) delete o.client_secret;
+      await put("/admin/sso/config", o);
+      flash("认证配置已保存");
+      return render();
+    }
+    if (a === "oidc-link") {
+      o.user_id = Number(o.user_id);
+      await post("/admin/sso/links", o);
+      flash("身份绑定已保存");
+      return render();
+    }
+    if (a === "unlink-oidc") {
+      await api("/admin/sso/links/" + id(o.id), { method: "DELETE", body: {} });
+      flash("绑定已解除");
+      return render();
+    }
+    if (a === "general") {
+      await patch("/admin/settings", {
+        default_shell: o.default_shell,
+        shells: o.shells
+          .split("\n")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      });
+      flash("通用设置已保存");
+      return render();
+    }
+    if (a === "notifications") {
+      await put(
+        "/admin/settings/notifications",
+        Object.fromEntries(
+          notificationKeys.map((k) => [k, !!f.elements[k].checked]),
+        ),
+      );
+      flash("通知规则已保存");
+      return;
+    }
+    if (a === "smtp") {
+      o.port = Number(o.port);
+      if (o.mode === "local_capture" || !(o.username || "").trim())
+        delete o.username;
+      if (o.mode === "local_capture" || !o.password) delete o.password;
+      await put("/admin/settings/smtp", o);
+      f.elements.password.value = "";
+      flash("SMTP 已保存");
+      return;
+    }
+    if (a === "smtp-test") {
+      await post("/admin/settings/smtp/test", o);
+      flash("测试邮件已提交");
+      return;
+    }
+    if (a === "storage") {
+      if (o.kind === "s3") {
+        o.path_style = !!f.elements.path_style.checked;
+        o.allow_http = !!f.elements.allow_http.checked;
+      }
+      await put("/admin/settings/storage", o);
+      flash("存储设置已保存");
+      return render();
+    }
+    if (a === "app-gate") {
+      const v = await post("/admin/sso/apps/" + id(o.id) + "/gate-token", {});
+      modal(
+        "应用令牌，仅此次显示",
+        field("app_token", "权限检查令牌", {
+          value: v.token,
+          attrs: 'readonly autocomplete="off"',
+        }) +
+          "<p>授权资源才能通过：应用服务端校验身份后，用此令牌提交权限检查。</p>",
+      );
+      return;
+    }
+    if (a === "app-sso-export") {
+      if (/PRIVATE KEY/.test(o.sp_certificate || ""))
+        throw Error("请使用公认证书，不接受私钥。");
+      const register = intent === "register";
+      const v = await post(
+        "/admin/sso/apps/" +
+          id(o.id) +
+          (register ? "/register" : "/client-export"),
+        norm(o, "protocol", "callback_url", "entity_id", "sp_certificate"),
+      );
+      if (register) {
+        if (v.status !== "created" && v.status !== "already_registered")
+          throw Error("未能确认注册结果，请核对 Keycloak。");
+        const access = field("registered_client_id", "客户端 ID", {
+          value: v.client_id,
+          attrs: "readonly",
+        });
+        const secret = v.client_secret
+          ? field("registered_client_secret", "客户端密钥（仅此次显示）", {
+              value: v.client_secret,
+              attrs: 'readonly autocomplete="off" data-copy-value',
+            }) + button("copy-visible-value", "复制客户端密钥", "secondary")
+          : "";
+        modal(
+          v.status === "created" ? "已注册到 Keycloak" : "应用已注册",
+          "<p>成功注册客户端不代表应用已接入或获得资源权限。" +
+            (v.status === "already_registered" ? "已有配置未被覆盖。" : "") +
+            "</p>" +
+            access +
+            secret,
+        );
+        return;
+      }
+      modal(
+        "应用注册配置，仅此次显示",
+        "<p>将此 JSON 导入受信任的身份提供方。配置可能包含客户端密钥，请勿公开。</p>" +
+          field("app_registration", "注册配置 JSON", {
+            type: "textarea",
+            value: JSON.stringify(v, null, 2),
+            attrs: 'readonly spellcheck="false" data-copy-value',
+          }) +
+          button("copy-visible-value", "复制注册配置", "secondary"),
+      );
+      return;
+    }
+    if (a === "host-token") {
+      const x = await post("/admin/resources/" + id(o.id) + "/host-token", {});
+      modal(
+        "主机令牌，仅此次显示",
+        "<p>复制后妥善保存。</p>" +
+          field("host_token", "主机令牌", {
+            value: x.token,
+            attrs: 'readonly autocomplete="off"',
+          }),
+      );
+      return;
+    }
+    if (a === "upload-file") {
+      const file = f.elements.file.files[0];
+      if (!file) throw Error("请选择文件。");
+      await api(
+        "/resources/" + id(o.resource) + "/attachments?name=" + id(file.name),
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: file,
+        },
+      );
+      flash("附件已上传");
+      return await fileDialog(o.resource);
+    }
+    if (a === "delete-file") {
+      await api("/attachments/" + id(o.id), { method: "DELETE", body: {} });
+      flash("附件已删除");
+      return await fileDialog(o.resource);
+    }
+  } catch (ex) {
+    failure(f, ex);
+    if (a === "approve" && ex.code === "username_taken") {
+      const input = f.elements.username;
+      if (input) {
+        input.setAttribute("aria-invalid", "true");
+        f.querySelector(".form-error").id = "approve-error";
+        input.setAttribute("aria-describedby", "approve-error");
+        f.querySelector(".form-error").textContent =
+          "该用户名已不可用。请刷新可用用户名或输入另一个，再提交。";
+        input.focus();
+      }
+    }
+  } finally {
+    alternatives.forEach((n) => (n.disabled = false));
+    delete f.dataset.busy;
+    if (btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = text;
+    }
+  }
+});
+render();

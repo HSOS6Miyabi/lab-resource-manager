@@ -1,0 +1,7 @@
+# Integration-test-only; Python wheels for xmlsec and lxml must use compatible libxml2.
+httpx==0.28.1
+playwright==1.62.0
+cryptography==50.0.0
+python3-saml==1.16.0
+xmlsec==1.3.18
+lxml==6.2.1

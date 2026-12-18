@@ -1,0 +1,1 @@
+{"name":"lab-qa-s3-fixture","version":"1.0.0","private":true,"description":"Development-only signed S3-compatible loopback network fixture","dependencies":{"s3rver":"3.7.1"}}

@@ -1,0 +1,348 @@
+//! Axum adapter included by the control plane; never exposes provider client secrets to browsers.
+#[path = "broker_adapter.rs"]
+mod managed;
+use crate::core::*;
+use axum::{
+    extract::{ConnectInfo, Path, Query, State},
+    http::{header, HeaderMap},
+    response::{IntoResponse, Redirect, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::net::SocketAddr;
+
+fn provider_err(e: lab_sso::Failure) -> Error {
+    match e {
+        lab_sso::Failure::Configuration => Error::bad("OIDC 配置无效：生产环境须使用 HTTPS"),
+        lab_sso::Failure::Provider => {
+            Error::new(502, "oidc_provider", "无法连接已配置的身份提供方")
+        }
+        lab_sso::Failure::Authentication => Error::unauth(),
+    }
+}
+fn unconfigured() -> Error {
+    Error::new(503, "sso_off", "单点登录未启用")
+}
+fn cookie(s: &App) -> &'static str {
+    if s.secure {
+        "__Host-lab_oidc"
+    } else {
+        "lab_oidc_dev"
+    }
+}
+fn mkcookie(s: &App, v: &str, age: u64) -> String {
+    format!(
+        "{}={v}; Max-Age={age}; Path=/; SameSite=Lax; HttpOnly{}",
+        cookie(s),
+        if s.secure { "; Secure" } else { "" }
+    )
+}
+async fn config(s: &App) -> Result<(lab_sso::Config, i64), Error> {
+    let (issuer,client_id,cipher,generation):(String,String,Vec<u8>,i64)=sqlx::query_as("SELECT issuer,client_id,client_secret_cipher,generation FROM oidc_provider WHERE id=1 AND enabled AND client_secret_cipher IS NOT NULL").fetch_optional(&s.pool).await?.ok_or_else(unconfigured)?;
+    let secret = s
+        .svc
+        .open_sso_secret(&cipher)
+        .map_err(|_| Error::internal())?;
+    Ok((
+        lab_sso::Config {
+            issuer,
+            client_id,
+            client_secret: secret.to_string(),
+            redirect_uri: format!("{}/api/v1/auth/oidc/callback", s.origin),
+            dev_loopback: !s.secure,
+        },
+        generation,
+    ))
+}
+async fn status(State(s): State<App>) -> R {
+    let v: bool = sqlx::query_scalar("SELECT enabled FROM oidc_provider WHERE id=1")
+        .fetch_one(&s.pool)
+        .await?;
+    Ok(Json(json!({"enabled":v})))
+}
+async fn start(
+    State(s): State<App>,
+    ConnectInfo(ip): ConnectInfo<SocketAddr>,
+) -> Result<Response, Error> {
+    throttle(&s, format!("oidc-start:{}", ip.ip()), 60, 60)?;
+    let (cfg, gen) = config(&s).await?;
+    let flow = lab_sso::start(&cfg).await.map_err(provider_err)?;
+    let b = token();
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("DELETE FROM oidc_login_flow WHERE expires_at<=now()")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO oidc_login_flow(state_hash,browser_hash,nonce,verifier,generation,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '5 minutes')").bind(digest(&flow.state)).bind(digest(&b)).bind(flow.nonce).bind(flow.verifier).bind(gen).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let mut r = Redirect::to(&flow.location).into_response();
+    r.headers_mut().append(
+        header::SET_COOKIE,
+        mkcookie(&s, &b, 300)
+            .parse()
+            .map_err(|_| Error::internal())?,
+    );
+    r.headers_mut()
+        .insert("referrer-policy", "no-referrer".parse().unwrap());
+    Ok(r)
+}
+#[derive(Deserialize)]
+struct Callback {
+    state: String,
+    code: Option<String>,
+    error: Option<String>,
+    iss: Option<String>,
+}
+async fn callback(
+    State(s): State<App>,
+    ConnectInfo(ip): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Query(q): Query<Callback>,
+) -> Result<Response, Error> {
+    throttle(&s, format!("oidc-callback:{}", ip.ip()), 120, 60)?;
+    let b = h
+        .get(header::COOKIE)
+        .and_then(|s| s.to_str().ok())
+        .and_then(|h| {
+            h.split(';')
+                .filter_map(|kv| kv.trim().split_once('='))
+                .find(|(k, v)| *k == cookie(&s) && v.len() == 64)
+                .map(|(_, v)| v)
+        })
+        .ok_or_else(Error::unauth)?;
+    if q.state.is_empty() || q.state.len() > 512 {
+        return Err(Error::unauth());
+    }
+    let (nonce,verifier,gen):(String,String,i64)=sqlx::query_as("DELETE FROM oidc_login_flow WHERE state_hash=$1 AND browser_hash=$2 AND expires_at>now() RETURNING nonce,verifier,generation").bind(digest(&q.state)).bind(digest(b)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
+    let (c, current) = config(&s).await?;
+    if current != gen || q.iss.as_ref().is_some_and(|iss| iss != &c.issuer) || q.error.is_some() {
+        return Err(Error::unauth());
+    }
+    let verified = lab_sso::finish(&c, q.code.ok_or_else(Error::unauth)?, nonce, verifier)
+        .await
+        .map_err(provider_err)?;
+    let mut tx = s.pool.begin().await?;
+    let id:i64=sqlx::query_scalar("SELECT u.id FROM oidc_subject_link l JOIN users u ON u.id=l.user_id JOIN oidc_provider p ON p.id=1 AND p.enabled AND p.issuer=l.issuer WHERE l.issuer=$1 AND l.subject=$2 AND p.generation=$3 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) FOR SHARE OF u,l,p").bind(&verified.issuer).bind(&verified.subject).bind(gen).fetch_optional(&mut *tx).await?.ok_or_else(Error::forbidden)?;
+    let t = token();
+    sqlx::query("INSERT INTO sessions(token_digest,user_id,expires_at) VALUES($1,$2,now()+interval '12 hours')").bind(digest(&t)).bind(id).execute(&mut *tx).await?;
+    audit(&mut tx, Some(id), "sso.login", id).await?;
+    tx.commit().await?;
+    let mut r = Redirect::to("/").into_response();
+    r.headers_mut()
+        .insert("referrer-policy", "no-referrer".parse().unwrap());
+    r.headers_mut()
+        .append(header::SET_COOKIE, mkcookie(&s, "", 0).parse().unwrap());
+    r.headers_mut().append(
+        header::SET_COOKIE,
+        format!(
+            "lab_session={t}; Max-Age=43200; Path=/; SameSite=Strict; HttpOnly{}",
+            if s.secure { "; Secure" } else { "" }
+        )
+        .parse()
+        .unwrap(),
+    );
+    Ok(r)
+}
+async fn get_cfg(State(s): State<App>, h: HeaderMap) -> R {
+    administrator(&s, &h).await?;
+    let (e,i,c,set):(bool,String,String,bool)=sqlx::query_as("SELECT enabled,issuer,client_id,client_secret_cipher IS NOT NULL FROM oidc_provider WHERE id=1").fetch_one(&s.pool).await?;
+    Ok(Json(
+        json!({"enabled":e,"issuer":i,"client_id":c,"client_secret_set":set,"redirect_uri":format!("{}/api/v1/auth/oidc/callback",s.origin)}),
+    ))
+}
+async fn set_cfg(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let a = administrator(&s, &h).await?;
+    let enabled = v["enabled"]
+        .as_bool()
+        .ok_or_else(|| Error::bad("需指定是否启用"))?;
+    let mut tx = s.pool.begin().await?;
+    let (old_id, old_client, old_cipher): (String, String, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT issuer,client_id,client_secret_cipher FROM oidc_provider WHERE id=1 FOR UPDATE",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let issuer = v["issuer"].as_str().unwrap_or(&old_id).trim();
+    let client = v["client_id"].as_str().unwrap_or(&old_client).trim();
+    if issuer.len() > 2048 || client.len() > 256 {
+        return Err(Error::bad("OIDC 设置超出长度限制"));
+    }
+    let different = issuer != old_id || client != old_client;
+    let raw = v["client_secret"].as_str().filter(|s| !s.is_empty());
+    if raw.is_some_and(|v| v.len() > 4096) {
+        return Err(Error::bad("密钥过长"));
+    }
+    let cipher = if let Some(p) = raw {
+        Some(s.svc.seal_sso_secret(p).map_err(|_| Error::internal())?)
+    } else if different {
+        None
+    } else {
+        old_cipher
+    };
+    if enabled && cipher.is_none() {
+        return Err(Error::bad("更换身份提供方或客户端后，请重新填写密钥"));
+    }
+    if enabled {
+        lab_sso::Config {
+            issuer: issuer.into(),
+            client_id: client.into(),
+            client_secret: "configured".into(),
+            redirect_uri: format!("{}/api/v1/auth/oidc/callback", s.origin),
+            dev_loopback: !s.secure,
+        }
+        .check()
+        .map_err(provider_err)?;
+    }
+    sqlx::query("UPDATE oidc_provider SET issuer=$1,client_id=$2,client_secret_cipher=$3,enabled=$4,generation=generation+1 WHERE id=1").bind(issuer).bind(client).bind(cipher).bind(enabled).execute(&mut *tx).await?;
+    audit(&mut tx, Some(a), "sso.config.updated", "provider").await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+async fn add_link(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let a = administrator(&s, &h).await?;
+    let user = v["user_id"]
+        .as_i64()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| Error::bad("需选择用户"))?;
+    let subject = v["subject"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 255 && !s.chars().any(char::is_control))
+        .ok_or_else(|| Error::bad("需填写身份提供方的稳定 subject，而不是邮箱"))?;
+    let mut tx = s.pool.begin().await?;
+    let issuer: String =
+        sqlx::query_scalar("SELECT issuer FROM oidc_provider WHERE id=1 AND issuer<>'' FOR SHARE")
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(unconfigured)?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO oidc_subject_link(issuer,subject,user_id) VALUES($1,$2,$3) RETURNING id",
+    )
+    .bind(issuer)
+    .bind(subject)
+    .bind(user)
+    .fetch_one(&mut *tx)
+    .await?;
+    audit(&mut tx, Some(a), "sso.link.created", id).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":id})))
+}
+async fn del_link(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+    let a = administrator(&s, &h).await?;
+    let mut tx = s.pool.begin().await?;
+    let user: i64 =
+        sqlx::query_scalar("DELETE FROM oidc_subject_link WHERE id=$1 RETURNING user_id")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(Error::missing)?;
+    sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    audit(&mut tx, Some(a), "sso.link.removed", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+/// An application is trusted to check its own signed assertion/token, then to query only *its own* grant.
+async fn app_token(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+    let a = administrator(&s, &h).await?;
+    let token = token();
+    let mut tx = s.pool.begin().await?;
+    let n=sqlx::query("INSERT INTO sso_app_gate(resource_id,token_hash) SELECT id,$2 FROM resources WHERE id=$1 AND active AND kind='application' ON CONFLICT(resource_id) DO UPDATE SET token_hash=excluded.token_hash").bind(id).bind(digest(&token)).execute(&mut *tx).await?.rows_affected();
+    if n == 0 {
+        return Err(Error::missing());
+    }
+    audit(&mut tx, Some(a), "sso.app.gate.rotated", id).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"token":token,"resource_id":id})))
+}
+async fn app_check(
+    State(s): State<App>,
+    ConnectInfo(ip): ConnectInfo<SocketAddr>,
+    h: HeaderMap,
+    Json(v): J,
+) -> R {
+    throttle(&s, format!("sso-check:{}", ip.ip()), 1200, 60)?;
+    let t = h
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|v| v.len() == 64)
+        .ok_or_else(Error::unauth)?;
+    let issuer = txt(&v, "issuer", 2048)?;
+    let sub = v["subject"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 255)
+        .ok_or_else(Error::forbidden)?;
+    let granted:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sso_app_gate k JOIN resources r ON r.id=k.resource_id AND r.kind='application' AND r.active JOIN effective_grants g ON g.resource_id=r.id JOIN users u ON u.id=g.user_id AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) JOIN oidc_subject_link l ON l.user_id=u.id JOIN oidc_provider p ON p.id=1 AND p.enabled AND p.issuer=l.issuer WHERE k.token_hash=$1 AND l.issuer=$2 AND l.subject=$3)").bind(digest(t)).bind(issuer).bind(sub).fetch_one(&s.pool).await?;
+    if !granted {
+        return Err(Error::forbidden());
+    }
+    Ok(Json(json!({"allowed":true})))
+}
+async fn export_client(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
+    let a = administrator(&s, &h).await?;
+    let mut tx = s.pool.begin().await?;
+    let name: String = sqlx::query_scalar(
+        "SELECT name FROM resources WHERE id=$1 AND active AND kind='application' FOR SHARE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(Error::missing)?;
+    let reg = lab_sso::broker::registration(
+        id,
+        &name,
+        txt(&v, "protocol", 16)?,
+        txt(&v, "callback_url", 2048)?,
+        v["entity_id"].as_str(),
+        v["sp_certificate"].as_str(),
+        &token(),
+        !s.secure,
+    )
+    .map_err(|_| {
+        Error::bad("SSO 注册信息无效；请填写精确 HTTPS 回调，SAML 还需实体标识和签名证书")
+    })?;
+    audit(&mut tx, Some(a), "sso.app.registration.exported", id).await?;
+    tx.commit().await?;
+    Ok(Json(reg))
+}
+/// Reverse proxies may gate ordinary same-origin browser requests by sending the portal cookie
+/// and a private resource-scoped server credential. Never forward that credential to upstream.
+async fn gateway_check(State(s): State<App>, h: HeaderMap) -> Result<Response, Error> {
+    let (id, _) = actor(&s, &h).await?;
+    let bearer = h
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|v| v.len() == 64)
+        .ok_or_else(Error::forbidden)?;
+    let name:Option<String>=sqlx::query_scalar("SELECT u.username FROM sso_app_gate k JOIN resources r ON r.id=k.resource_id AND r.kind='application' AND r.active JOIN effective_grants g ON g.resource_id=r.id JOIN users u ON u.id=g.user_id AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) WHERE k.token_hash=$1 AND u.id=$2")
+ .bind(digest(bearer)).bind(id).fetch_optional(&s.pool).await?;
+    let name = name.ok_or_else(Error::forbidden)?;
+    let mut out = axum::http::StatusCode::NO_CONTENT.into_response();
+    out.headers_mut()
+        .insert("x-lab-user", name.parse().map_err(|_| Error::internal())?);
+    Ok(out)
+}
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/auth/oidc/status", get(status))
+        .route("/auth/oidc/start", get(start))
+        .route("/auth/oidc/callback", get(callback))
+        .route("/admin/sso/config", get(get_cfg).put(set_cfg))
+        .route(
+            "/admin/sso/broker",
+            get(managed::settings).put(managed::save_settings),
+        )
+        .route("/admin/sso/apps/{id}/register", post(managed::register))
+        .route(
+            "/admin/sso/links",
+            get(crate::listing::list_sso_links).post(add_link),
+        )
+        .route("/admin/sso/links/{id}", axum::routing::delete(del_link))
+        .route("/admin/sso/apps/{id}/gate-token", post(app_token))
+        .route("/admin/sso/apps/{id}/client-export", post(export_client))
+        .route("/sso/grants/check", post(app_check))
+        .route("/sso/gateway/authorize", get(gateway_check))
+}

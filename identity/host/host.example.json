@@ -1,0 +1,1 @@
+{"resource_id":"replace-with-server-id","endpoint":"https://manager.example.invalid/api/v1/host/grants","token_file":"/etc/lab-resource-manager/token","ca_file":"/etc/lab-resource-manager/ca.pem"}

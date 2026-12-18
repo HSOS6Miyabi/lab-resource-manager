@@ -1,0 +1,9 @@
+# Optional: shell/public-key updates for directory-backed accounts. Add after identity.compose.yaml.
+services:
+  identity:
+    environment:
+      LAB_IDENTITY_PROFILE_DN: "${LAB_IDENTITY_PROFILE_DN:?dedicated scoped LDAP profile-writer DN required}"
+      LAB_IDENTITY_PROFILE_PASSWORD_FILE: /run/secrets/id_profile_password
+    secrets: [id_profile_password]
+secrets:
+  id_profile_password: {file: "${LAB_IDENTITY_PROFILE_FILE:?host file owned by uid 10001 mode 0400 or 0600}"}

@@ -1,0 +1,58 @@
+version: 1
+
+dn: dc=lab,dc=example
+objectClass: top
+objectClass: dcObject
+objectClass: organization
+o: Synthetic Lab
+dc: lab
+
+dn: cn=users,dc=lab,dc=example
+objectClass: organizationalRole
+cn: users
+
+dn: cn=groups,dc=lab,dc=example
+objectClass: organizationalRole
+cn: groups
+
+dn: cn=research,cn=groups,dc=lab,dc=example
+objectClass: top
+objectClass: posixGroup
+objectClass: sambaGroupMapping
+cn: research
+gidNumber: 14000
+sambaSID: S-1-5-21-111-222-333-1800
+sambaGroupType: 2
+memberUid: alice
+memberUid: bo
+
+dn: uid=alice,cn=users,dc=lab,dc=example
+objectClass: top
+objectClass: inetOrgPerson
+objectClass: posixAccount
+objectClass: sambaSamAccount
+cn: Alice Example
+sn: Example
+displayName: Alice Example
+uid: alice
+uidNumber: 14001
+gidNumber: 14000
+homeDirectory: /home/alice
+loginShell: /bin/bash
+mail: alice@example.invalid
+userPassword: {SSHA}i40fbM/rUKQ2kYDrbUtt3KXpcX1leGFtcGxl
+sambaNTPassword: 17EC710CA587856FC14DAB51EFA3B696
+sambaSID: S-1-5-21-111-222-333-1801
+sambaPrimaryGroupSID: S-1-5-21-111-222-333-1800
+
+dn: uid=bo,cn=users,dc=lab,dc=example
+objectClass: inetOrgPerson
+objectClass: posixAccount
+cn: Bo Example
+sn: Example
+uid: bo
+uidNumber: 14002
+gidNumber: 14000
+homeDirectory: /home/bo
+loginShell: /bin/sh
+mail: bo@example.invalid
