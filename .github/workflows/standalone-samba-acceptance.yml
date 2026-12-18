@@ -1,0 +1,23 @@
+name: Isolated standalone Samba acceptance
+on:
+  push:
+    branches: ['acceptance/standalone-samba-ab61ab5']
+permissions:
+  contents: read
+jobs:
+  samba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare stock Samba and native migration sidecar
+        shell: bash
+        run: |
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends samba samba-common-bin samba-vfs-modules smbclient slapd ldap-utils libssl-dev libsasl2-dev
+          cargo build --locked --manifest-path identity/Cargo.toml --bin lab-identity
+      - name: Exercise existing SID ACL through SMB in isolated network namespace
+        run: |
+          sudo unshare --net -- bash -ec 'ip link set lo up; exec python3 -u e2e/standalone_samba.py'
