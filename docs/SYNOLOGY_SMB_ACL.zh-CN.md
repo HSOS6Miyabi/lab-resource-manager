@@ -32,3 +32,7 @@
 3. 与独立的 Windows RDP 测试分开记录：用户实际用哪个 SID、Windows 本机账号是否只具备授予的组权限，以及撤权后是否拒绝新的登录。没有真实目标环境时报告尚未验收，不视为成功。
 
 参考：[Synology 共用文件夹权限](https://kb.synology.com/en-af/DSM/help/DSM/AdminCenter/file_share_privilege)、[Synology LDAP／SMB](https://kb.synology.com/en-global/DSM/help/DSM/AdminCenter/file_directory_service_ldap)、[Samba Windows ACL 与 SID 映射](https://www.samba.org/samba/docs/current/man-html/vfs_acl_xattr.8.html)。
+
+## 隔离实测证据
+
+[用户 ACL](https://github.com/HSOS6Miyabi/lab-resource-manager/actions/runs/50364370060/job/155374481435)和[补充组 ACL](https://github.com/HSOS6Miyabi/lab-resource-manager/actions/runs/50381661751/job/155435784633)通过真实 Samba 4.19.5 / LDAPS，迁移后原密码、原文件数字 ACL、精确 SID、成员读写及非成员/撤权拒绝均通过。ACL/xattr 和同一文件均未替换；新端 UID/GID 由 LDAP NSS 解析。用例使用 Samba 自身的文件 ACL，不覆盖 DSM 原生 ACL、继承或底层 POSIX 拒绝。备份、对账与回退见[迁移台账](../deploy/MIGRATION_AND_RESTORE.zh-CN.md)。

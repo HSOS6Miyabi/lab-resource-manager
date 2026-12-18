@@ -16,7 +16,7 @@
 | 桌面与移动 | 部门版本两轮分别 405 张逐步截图，覆盖桌面和两种手机宽度；最新转部门补测 90 张截图，证明旧会话失效、干净登录不再看到旧资源。 | 不将合成 API UI 测试与真实后端数量混算，也不累计重拍版本。 |
 | 自定义 S3、本地存储、头像 | 本地与自建 S3 兼容接口真实隔离读写；前端裁剪与抗锯齿缩放后编码 AVIF，不上传原图，服务器验证格式、尺寸和访问授权。 | 未连接用户提供的实际桶。 |
 | SSO | 隔离 Keycloak、浏览器、Rust 和 PostgreSQL 验证 OIDC、独立 OAuth 2.0、SAML 签名与应用授权、撤权；受限账号代建应用不覆盖现有配置。 | 未连接生产 IdP；仅实际测试的连接方式视为通过。 |
-| LDAP 迁移 | 隔离 OpenLDAP 和 Samba schema 实验对原用户名、UID/GID、组、SID、NT 凭据完整回读；旧密码 LDAPS 绑定、自助改密、找回和公钥/资料分项验证。 | 未连接真实群晖；未验证实际 SMB/RDP。此前迁移解析仍有 Python 运行依赖，原生 Rust 替换须保功能并复测。 |
+| LDAP 迁移 | 隔离 OpenLDAP 和 Samba schema 实验对原用户名、UID/GID、组、SID、NT 凭据完整回读；旧密码 LDAPS 绑定、自助改密、找回和公钥/资料分项验证。 | 真实 DSM/RDP 未验收；下文另有原生 Rust 和隔离 Samba 回归。 |
 | Linux 家目录 | 全局默认、服务器覆盖或继承、原目录保留。独立真实浏览器三屏和真实 PostgreSQL/TLS API 验证；测试了不将路径配置给应用、不接受无效路径。 | 不搬迁实际家目录。实际 SSH 登录创建仍未验证。 |
 | HTTPS PAM / NSS | 专用 TLS 主机认证接口验证密码、主机归属、禁用与撤权；错误证书、错误主机名及普通 HTTP 入口拒绝。原生 NSS 真实 `getent` 测试用户名、UID/GID、组、Shell、逐机目录及缓存权限/过期。 | 当前云环境标准 PAM 顶层包括发行版阳性对照都报系统错误，不能写成真实 SSH 登录。 |
 | LDAP 高可用与 Windows | LDAP 高可用计划用 OpenLDAP 单写、只读复制和 Rust 健康门禁，独立 Docker 镜像；Windows 计划用 Rust 调受支持的系统接口处理已授权账号和 RDP 组，无 AD 假设，不写入迁移 NT 哈希。 | 初始检查点后开发项；以真实测试回执为准。 |
@@ -32,7 +32,7 @@
 | 工作项 | 本次有证据的变化 | 不能据此宣称 |
 |---|---|---|
 | Linux 逐机家目录与 HTTPS 登录 | 全局及服务器级覆盖，优先逐机路径，其次全局，再沿用原目录。现存数据不迁移；PAM/NSS 按目标机范围确认用户、UID/GID、组、Shell 和路径。后端/PG/TLS、私有 NSS 组合检查 22 项，1440/390/360 px 共 84 张合成浏览器步骤截图。 | 尚未到授权宿主完成发行版 PAM 安装后的 sshd 交互登录、首登建目录；顶层 PAM 同环境阳性对照也报 system error 4。 |
-| 原生 Rust LDAP 迁移 | Rust 预检保持原 JSON 封签、拒绝不支持的映射；同一服务经真实隔离 LDAPS 验证 RFC 5805 新增事务、实时 DN/UID 冲突与回读。原生 Rust 12 项测试通过。生产 sidecar 的 LDIF 路径不依赖 Python/LDAP CLI；历史脚本仅作测试参考。见 [目录台账](../identity/docs/worklog.zh-CN.md)。 | 尚无真实群晖、SMB、Windows RDP 或门户跨进程 UDS 的全链路验收。 |
+| 原生 Rust LDAP 迁移 | Rust 预检保持原 JSON 封签、拒绝不支持的映射；同一服务经真实隔离 LDAPS 验证 RFC 5805 新增事务、实时 DN/UID 冲突与回读。原生 Rust 12 项测试通过。生产 sidecar 的 LDIF 路径不依赖 Python/LDAP CLI；历史脚本仅作测试参考。见 [目录台账](../identity/docs/worklog.zh-CN.md)。 | 尚无真实群晖、Windows RDP 或完整门户界面到目录的全链路验收。下文另有隔离 Samba 与 sidecar UDS 证据。 |
 | [LDAP 高可用](../ldap-ha/README.zh-CN.md) | OpenLDAP 主库单写、只读复制配 Rust 门禁。3 项原生单测、真实双 LDAPS 18 项回环检查通过，包括滞后隔离、过期、新旧会话拦截。Compose 配置语法通过。 | 无 Docker 守护进程启动验收，未在实际受管 SSSD/PAM/sshd 上登录；不自动提升备库写权限。 |
 | [Windows 原生客户端](../windows-rdp/README.zh-CN.md) | Rust 合成策略 14 项通过（包含 SID 名称解析回归），实际 x64 Windows 目标成功链接 PE，导入表核对 NetUser/NetLocalGroup 系统接口。受管账号绑定既有 SID，不接管同名账号；凭据代次变化后停止续租。 | Windows NLA 登录、真实 SAM 运维与权限、到期和撤权生效仍待 Windows 真机或隔离虚机验证；不是 AD 或无密码原生 RDP SSO。 |
 | SSO、打包和源码 | SSO 基线合成协议三类及 Rust 6 项测试仍作为组件证据。确认为 Rust/PG 主程序及 Linux/Windows 原生组件的源码检查点；Python 测试脚本及历史 PowerShell 不属于原生运行时。旧 Linux 公告需求继续暂停，不新增实现。 | 不代表所有镜像已经构建并启动或测试过生产。 |
@@ -104,3 +104,8 @@
 - PAM/NSS 主备和日志中继的网络上限以最新确认为准：单地址 2 秒，每次操作合计 5 秒；502/503/504 立即换备，身份否决、错误证书和坏的可信响应不切换。隔离原生测得 502 立即切换、节点挂起约 2 秒切换、全部挂起约 5 秒结束。
 - `[MoePAM]` 默认在已配置的交互 SSH 登录显示阶段、备用序号与用时，不追加网络请求，仅显示受控字段。不向非交互命令、SCP 或 SFTP 输出。NSS 查询失败只记 Linux 主机本地日志，中央仅记录它实收的校验和会话。
 - 采用异步 TLS/数据库池、本机 NSS 快照、有界密码验证、查询索引和分批清理。日志中继刷盘放到独立阻塞线程，不妨碍异步收包。一次冷 PAM 登录仍可能分别握手，不能由 H2 推断首登时延；很大的名单整份构建和日志深分页保留为进一步优化项，不冒称生产压测。
+
+## 2026-12-19：隔离 Samba 文件 ACL 与迁移台账
+
+- [用户 SID ACL](https://github.com/HSOS6Miyabi/lab-resource-manager/actions/runs/50364370060/job/155374481435)和[补充组 SID ACL](https://github.com/HSOS6Miyabi/lab-resource-manager/actions/runs/50381661751/job/155435784633)使用真实 Samba 4.19.5 与合成数据。旧 tdbsam 文件切换到新 ldapsam，真实 Rust sidecar 封签预检、LDAPS 事务导入和读回。组场景移除本地 fixture 用户/组后，glibc/nslcd 证实旧补充 GID；真实 SMB 使用旧密码，数字 ACL、xattr、inode 不变。成员读写成功，成功认证的非成员双拒；撤 LDAP 成员并确认 NSS 刷新/清 Samba 缓存后，新会话及重启后仍双拒。测试成员不是文件 owner 或 share 管理员。
+- 通过真实 Unix socket 调用组同步接口，确认门户 POSIX 投影有自己的补充 GID，不获取 Samba SID，也不能覆盖旧目录组的 GID。未发现需要改产品代码的缺陷；只补隔离回归和文档。不代替 DSM/Windows 现场、继承 ACL、混合底层 POSIX ACL 或生产测试。见[恢复/二次部署台账](../deploy/MIGRATION_AND_RESTORE.zh-CN.md)。

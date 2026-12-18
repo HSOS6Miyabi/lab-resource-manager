@@ -1,5 +1,7 @@
 # Docker Compose 部署
 
+既有部署换机、恢复或二次部署，请先读[迁移、恢复与二次部署台账](MIGRATION_AND_RESTORE.zh-CN.md)，不要把新装初始化步骤当恢复流程。
+
 PostgreSQL 是唯一应用数据库。Web 与 API 同源；宿主机默认只开放回环地址 18080。标准部署从 Docker Hub 拉取 `kenvix/lab-resource-manager:latest`，不需要克隆项目、安装 Rust/Node 或在部署主机构建。只需从本项目取得 **`deploy/compose.yaml`、`deploy/init.sh`、`deploy/pg-init.sh`** 三个部署文件（保留原名，放在同一目录；两个脚本保留可执行权限）。额外功能只需取得对应的 Compose 叠加文件与其要求的目录材料。
 
 ```sh
