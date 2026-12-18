@@ -41,6 +41,7 @@ PermitRootLogin no
 AuthorizedKeysFile none
 AuthorizedKeysCommand /usr/libexec/lab-host-policy keys %u
 AuthorizedKeysCommandUser lab-policy
+Subsystem sftp internal-sftp
 DisableForwarding yes
 PrintMotd no
 UseDNS no

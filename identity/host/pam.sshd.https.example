@@ -6,6 +6,9 @@ account requisite pam_exec.so quiet /usr/libexec/lab-host-policy pam-account
 account requisite pam_lab_https.so
 session requisite pam_exec.so quiet /usr/libexec/lab-host-policy pam-session
 session requisite pam_mkhomedir.so skel=/etc/skel umask=0077
+# Enables the default-on interactive-shell status AFTER home setup succeeded.
+# This entry does not enable relay telemetry. Install moepam-tty.sh separately.
+session optional pam_lab_https.so tty-status-only
 # Preserve the distro's session limits, audit, systemd/logind and security modules.
 # After all required session checks (including home directory creation):
 # enable lab-login-forwarder.service, then opt in by uncommenting this line.

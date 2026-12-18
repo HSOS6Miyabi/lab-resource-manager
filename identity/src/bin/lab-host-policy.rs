@@ -3,7 +3,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::{DateTime, Utc};
 use rand::{rngs::OsRng, RngCore};
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -166,14 +165,7 @@ async fn fetch(c: &Config) -> Result<Grants, Any> {
     {
         return Err("invalid token".into());
     }
-    let mut builder = Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(std::sync::Arc::new(endpoint_failover::Resolver))
-        .connect_timeout(endpoint_failover::CONNECT)
-        .retry(reqwest::retry::never())
-        .min_tls_version(reqwest::tls::Version::TLS_1_2)
-        .no_proxy();
+    let mut builder = endpoint_failover::client();
     if let Some(p) = &c.ca_file {
         builder =
             builder.add_root_certificate(reqwest::Certificate::from_pem(&read(p, 65536, false)?)?)
@@ -193,6 +185,8 @@ async fn fetch(c: &Config) -> Result<Grants, Any> {
     {
         return Err("invalid response".into());
     }
+    // reqwest yields decoded chunks: bound allocation independently of the
+    // compressed Content-Length (or whether there was a length at all).
     let mut b = Vec::new();
     while let Some(c) = r.chunk().await? {
         if b.len() + c.len() > MAX {
@@ -513,7 +507,17 @@ mod tests {
         assert!(fetch(&config).await.is_err());
         assert_eq!(configure("502 503 60"), [3, 2]); // stale lease was never usable
         assert!(fetch(&config).await.is_err());
-        assert_eq!(configure("200 200 60"), [4, 3]);
+        assert_eq!(configure("502 200 60 gzip"), [4, 3]);
+        assert!(fetch(&config).await.is_ok());
+        assert_eq!(configure("502 200 60 bomb"), [5, 4]);
+        let err = fetch(&config)
+            .await
+            .err()
+            .expect("oversized gzip must be rejected");
+        assert_eq!(err.to_string(), "grants too large");
+        assert_eq!(configure("502 200 60 bad"), [6, 5]);
+        assert!(fetch(&config).await.is_err());
+        assert_eq!(configure("200 200 60"), [7, 6]);
         drop(commands);
         assert!(fixture.wait().unwrap().success());
     }

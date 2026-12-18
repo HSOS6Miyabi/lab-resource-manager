@@ -85,6 +85,16 @@ stranger('POST','/auth/login',dict(username=outsider['username'],password=pw))
 token=admin('POST',f'/admin/resources/{host}/host-token',{})['token']
 public=exe('python3','/opt/qa/host-setup.py',stdin=json.dumps({'token':token,'password':pw,'resource_id':host})).stdout.strip()
 assert public.startswith('ssh-ed25519 ')
+# Verify the analyzed, actually built backend negotiates both protocols on the
+# authenticated endpoint. curl reads the synthetic secret through stdin.
+assert len(token)==64 and all(c in "0123456789abcdef" for c in token)
+for flag,wanted in (('--http2','2'),('--http1.1','1.1')):
+    protocol=exe('curl','--silent','--show-error','--fail',flag,'--cacert','/etc/lab-test-ca.pem',
+                  '--config','-','--output','/dev/null','--write-out','%{http_version}',
+                  'https://api:8543/api/v1/host/grants',
+                  stdin=f'header = "Authorization: Bearer {token}"\nheader = "Accept-Encoding: gzip, br"\n').stdout.strip()
+    assert protocol==wanted,(flag,protocol)
+pass_case('dedicated host TLS negotiates HTTP/2 and HTTP/1.1 with real authenticated requests')
 member('POST','/me/ssh-keys',dict(label='disposable CI only',public_key=public))
 def refresh():exe('/usr/libexec/lab-host-policy','refresh',user='10992:10992')
 refresh()
@@ -101,15 +111,16 @@ wait(lambda:exe('test','-S','/run/lab-login-logs/events.sock',ok=False).returnco
 exe('/usr/sbin/sshd','-t','-f','/run/lab-test/sshd_config')
 background('openssh','/usr/sbin/sshd -D -e -f /run/lab-test/sshd_config')
 wait(lambda:exe('test','-s','/run/lab-test/sshd.pid',ok=False).returncode==0,'isolated sshd not ready')
-def ssh(method,command,ok=True,who=name):
+def ssh(method,command=None,ok=True,who=name,pty=False,stdin=None):
     iskey=method=='publickey'
     args=[] if iskey else ['sshpass','-f','/run/lab-test/password']
-    args+=['ssh','-F','/dev/null','-T','-o','ConnectTimeout=4','-o','IdentitiesOnly=yes','-o','IdentityAgent=none',
+    args+=['ssh','-F','/dev/null',('-tt' if pty else '-T'),'-o','ConnectTimeout=4','-o','IdentitiesOnly=yes','-o','IdentityAgent=none',
            '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile=/run/lab-test/known_hosts',
            '-o','NumberOfPasswordPrompts=1','-o','GlobalKnownHostsFile=/dev/null','-o','LogLevel=ERROR',
            '-o','PreferredAuthentications='+method,'-o','BatchMode='+('yes' if iskey else 'no'),
-           '-i','/run/lab-test/client','-p','22222',who+'@127.0.0.1',command]
-    return exe(*args,ok=ok,seconds=14)
+           '-i','/run/lab-test/client','-p','22222',who+'@127.0.0.1']
+    if command is not None: args.append(command)
+    return exe(*args,ok=ok,seconds=14,stdin=stdin)
 details=ssh('publickey','id -u; id -g; id -G; pwd; stat -c "%u:%g:%a" "$HOME"; printf "kept" > "$HOME/qa-marker"').stdout.splitlines()
 assert details[0:2]==list(map(str,[uid,gid])) and {gid,43124}<=set(map(int,details[2].split()))
 assert details[3:]==[home,f'{uid}:{gid}:700']
@@ -182,6 +193,46 @@ elapsed=time.monotonic()-t0
 assert elapsed<10, f'optional telemetry outage delayed login {elapsed:.2f}s'
 pass_case(f'authorized SSH continues without telemetry listener ({elapsed:.2f}s); central authorization remains required')
 
+# The fixture's original success receipt assertions above remain unchanged.
+# Actual native sshd/PAM -> PAM environment -> distro login profile, not a mock shell.
+cfg_path='/etc/lab-resource-manager/host.json'
+cfg=json.loads(exe('cat',cfg_path).stdout)
+def tty_config(value):
+    exe('sh','-ec','cat > /etc/lab-resource-manager/.qa-host; chmod 0644 /etc/lab-resource-manager/.qa-host; mv -f /etc/lab-resource-manager/.qa-host /etc/lab-resource-manager/host.json',stdin=json.dumps(value))
+def markers(result):
+    return [line.strip() for line in result.stdout.splitlines() if line.startswith('[MoePAM]')]
+try:
+    refresh()
+    expected_home='[MoePAM] session: home setup passed; shell ready'
+    login=ssh('password',pty=True,stdin='exit\n')
+    import re
+    lines=markers(login)
+    assert len(lines)==3 and re.fullmatch(r'\[MoePAM\] authentication: OK \(primary, [0-9]{1,6} ms\)',lines[0]), lines
+    assert re.fullmatch(r'\[MoePAM\] authorization: OK \(primary, [0-9]{1,6} ms\)',lines[1]) and lines[2]==expected_home
+    pub=markers(ssh('publickey',pty=True,stdin='exit\n'))
+    assert len(pub)==2 and pub[0].startswith('[MoePAM] authorization: OK (primary, ') and pub[1]==expected_home, pub
+    for with_pty in (False,True):
+        cmd=ssh('publickey','printf quiet',pty=with_pty)
+        assert cmd.stdout=='quiet' and '[MoePAM]' not in cmd.stderr
+    # Actual SFTP/subsystem and legacy SCP command protocol remain parseable.
+    common=['-oBatchMode=yes','-oIdentitiesOnly=yes','-oIdentityAgent=none','-oStrictHostKeyChecking=yes',
+            '-oUserKnownHostsFile=/run/lab-test/known_hosts','-oGlobalKnownHostsFile=/dev/null',
+            '-oPort=22222','-i','/run/lab-test/client']
+    sftp=exe('sftp','-q','-b','-',*common,name+'@127.0.0.1',stdin='get qa-marker /run/lab-test/sftp-marker\n')
+    scp=exe('scp','-O','-q',*common,name+'@127.0.0.1:qa-marker','/run/lab-test/scp-marker')
+    assert all('[MoePAM]' not in x.stdout+x.stderr for x in (sftp,scp))
+    assert all(exe('cat','/run/lab-test/'+x+'-marker').stdout=='kept' for x in ('scp','sftp'))
+    # Local refused primary, valid secondary; no synthetic endpoint body or URL is printed.
+    tty_config(dict(cfg,endpoint=cfg['endpoint'].replace(':8543',':1'),fallback_endpoints=[cfg['endpoint']]))
+    fallback=markers(ssh('publickey',pty=True,stdin='exit\n'))
+    assert len(fallback)==3 and fallback[0]=='[MoePAM] authorization: primary network; trying backup 1'
+    assert re.fullmatch(r'\[MoePAM\] authorization: OK \(backup1, [0-9]{1,6} ms\)',fallback[1]) and fallback[2]==expected_home
+    tty_config(dict(cfg,tty_diagnostics=False))
+    assert not markers(ssh('password',pty=True,stdin='exit\n'))
+finally:
+    tty_config(cfg)
+refresh()
+pass_case('interactive SSH password/key, actual failover, opt-out; no diagnostic bytes in noninteractive, forced-PTY command, SFTP or SCP')
 # Do not refresh NSS lease yet: auth/account must deny even while the same UID is locally resolvable.
 grant(False)
 assert exe('getent','passwd',name,ok=False).returncode==0,'cached identity expired before revoke case'

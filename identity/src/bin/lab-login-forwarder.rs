@@ -169,14 +169,7 @@ fn target(c: &Config) -> Res<(Client, Vec<Url>)> {
         &c.fallback_endpoints,
         "/api/v1/host/pam/login-events",
     )?;
-    let mut b = Client::builder()
-        .https_only(true)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .min_tls_version(reqwest::tls::Version::TLS_1_2)
-        .dns_resolver(std::sync::Arc::new(endpoint_failover::Resolver))
-        .connect_timeout(endpoint_failover::CONNECT)
-        .timeout(Duration::from_secs(2));
+    let mut b = endpoint_failover::client();
     if let Some(ca) = &c.ca_file {
         b = b.add_root_certificate(reqwest::Certificate::from_pem(&root_file(
             ca, 65536, false,
@@ -345,7 +338,12 @@ async fn main() -> Res<()> {
         }
     });
     while let Some(q) = receive.recv().await {
-        if save(state, &q).is_err() {
+        // Backpressure stays bounded by the channel; perform durability I/O on
+        // a single blocking worker, never the async socket/forwarding reactor.
+        if !matches!(
+            tokio::task::spawn_blocking(move || save(state, &q)).await,
+            Ok(Ok(()))
+        ) {
             eprintln!("Could not persist a resource-login record");
         }
     }

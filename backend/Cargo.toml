@@ -17,14 +17,14 @@ sha2 = "0.10"
 hex = "0.4"
 pinyin = "0.10"
 subtle = "2"
-tower-http = { version="0.6",features=["limit","timeout"] }
+tower-http = { version="0.6",features=["limit","timeout","compression-gzip","compression-br"] }
 zeroize="1"
 ssh-key = {version="0.6", default-features=false, features=["std","ecdsa"]}
 reqwest={version="0.12",default-features=false, features=["rustls-tls","json","stream"]}
 lab-services={path="../services",optional=true}
 lab-sso={path="../sso",optional=true}
 tokio-rustls={version="0.26",default-features=false,features=["ring","tls12"]}
-hyper={version="1",features=["http1","server"]}
+hyper={version="1",features=["http1","http2","server"]}
 hyper-util={version="0.1",features=["tokio","service"]}
 [features]
 default=["services","sso"]

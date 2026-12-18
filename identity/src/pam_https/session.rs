@@ -79,9 +79,17 @@ fn report(pamh: *mut c_void) -> Option<()> {
 pub extern "C" fn pam_sm_open_session(
     pamh: *mut c_void,
     _flags: c_int,
-    _argc: c_int,
-    _argv: *const *const c_char,
+    argc: c_int,
+    argv: *const *const c_char,
 ) -> c_int {
+    if argc == 1
+        && !argv.is_null()
+        && !unsafe { *argv }.is_null()
+        && unsafe { CStr::from_ptr(*argv) }.to_bytes() == b"tty-status-only"
+    {
+        let _ = std::panic::catch_unwind(|| super::diagnostics::session_ready(pamh));
+        return PAM_SUCCESS;
+    }
     let _ = std::panic::catch_unwind(|| report(pamh));
     PAM_SUCCESS // telemetry must never alter access decisions
 }

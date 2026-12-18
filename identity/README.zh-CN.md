@@ -86,3 +86,5 @@ Windows 正式对接候选代码见 [Rust 原生 Windows 客户端](../windows-r
 仅在托管主机的专用 PAM 栈启用。安装本架构的 `lab-login-forwarder` 和 `host/lab-login-forwarder.service`，先在隔离 VM 测试；启用服务后，在全部必需的 session 检查及 `pam_mkhomedir` **之后**追加 `session optional pam_lab_https.so`。要把观察事件当作会话成功证据，前面的关键 session 项须使用失败立即终止的控制项（例如 `requisite`）；`required` 失败后仍可执行后续模块，不能让它触发成功日志。其他发行版栈需先检查语义，并将观察模块放到最后。标准 LDAP/SSSD 与 HTTPS PAM 方式均可加此会话观察项；不要把 LDAP 绑定成功当作成功登录。
 
 PAM 会话观察器只向本机 root 专用 socket 非阻塞送出用户名、服务名、发生时间和可解析的来访 IP；不读口令，不解析 NSS，不等网络返回。中继在登录路径之外查 UID/GID，最多保留 1,024 条本地待送记录及 24 小时，按注册主机凭据使用专用 TLS 入口；上传不经过网页反代。发送失败保留有界队列并重试，主机端只记录通用错误，不打印事件内容或令牌。队列满、监听未启动或崩溃极短窗口允许丢遥测：这不会阻断用户登录，日志空缺也不代表无登录。只有事件进入这个 PAM 会话阶段才会显示「PAM 会话建立」；未部署采集器的 Windows RDP、DSM/SMB 或第三方应用不能由目录验证日志代证。
+
+专用 HTTPS SSH 服务的交互式控制台默认显示 `[MoePAM]` 诊断；安装入口、只读成功阶段、关闭开关及失败排查见 [交互登录状态](docs/moepam-tty.zh-CN.md)。

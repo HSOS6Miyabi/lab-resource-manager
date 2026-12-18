@@ -6,10 +6,31 @@ use std::io::ErrorKind;
 use std::time::Duration;
 use tokio::time::Instant;
 
-pub(crate) const CONNECT: Duration = Duration::from_millis(350);
-const ATTEMPT: Duration = Duration::from_millis(850);
-const TOTAL: Duration = Duration::from_millis(2000);
+const ATTEMPT: Duration = Duration::from_secs(2);
+const TOTAL: Duration = Duration::from_secs(5);
+// DNS, TCP and TLS all share the current attempt's deadline. Do not abort
+// a healthy cold connection on a much shorter, independent setup timer.
+pub(crate) const CONNECT: Duration = ATTEMPT;
 const GRANTS: &str = "/api/v1/host/grants";
+
+pub(crate) fn client() -> reqwest::ClientBuilder {
+    use reqwest::header::{HeaderMap, HeaderValue, ACCEPT_ENCODING};
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip, br"));
+    // HTTP/2 is negotiated by TLS ALPN. Keep HTTP/1.1 for older servers;
+    // never negotiate h2c or replay authentication implicitly.
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .gzip(true)
+        .brotli(true)
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .dns_resolver(std::sync::Arc::new(Resolver))
+        .connect_timeout(CONNECT)
+        .retry(reqwest::retry::never())
+}
 
 pub(crate) fn urls(
     primary: &str,
@@ -123,12 +144,32 @@ fn transient(e: &reqwest::Error) -> bool {
     false
 }
 
+/// Result codes only. No URL, response body or credential ever enters the trace.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum Attempt {
+    #[default]
+    None,
+    Gateway(u16),
+    Timeout,
+    Network,
+    Final,
+    Protocol,
+}
+
+#[allow(dead_code)] // bundled in binaries which don't present PAM diagnostics
 pub(crate) async fn send(
     urls: &[Url],
     build: impl Fn(&Url) -> RequestBuilder,
 ) -> Result<Response, &'static str> {
+    send_observed(urls, build, |_, _| {}).await
+}
+pub(crate) async fn send_observed(
+    urls: &[Url],
+    build: impl Fn(&Url) -> RequestBuilder,
+    mut observe: impl FnMut(usize, Attempt),
+) -> Result<Response, &'static str> {
     let deadline = Instant::now() + TOTAL;
-    for url in urls {
+    for (i, url) in urls.iter().enumerate() {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
@@ -136,10 +177,25 @@ pub(crate) async fn send(
         // RequestBuilder timeout includes body consumption after headers. Never
         // retry a received authoritative reply, even if its body stalls.
         match build(url).timeout(ATTEMPT.min(remaining)).send().await {
-            Ok(r) if matches!(r.status().as_u16(), 502 | 503 | 504) => continue,
-            Ok(r) => return Ok(r),
-            Err(e) if transient(&e) => continue,
-            Err(_) => return Err("HTTPS authentication or protocol failure"),
+            Ok(r) if matches!(r.status().as_u16(), 502 | 503 | 504) => {
+                observe(i, Attempt::Gateway(r.status().as_u16()))
+            }
+            Ok(r) => {
+                observe(i, Attempt::Final);
+                return Ok(r);
+            }
+            Err(e) if transient(&e) => observe(
+                i,
+                if e.is_timeout() {
+                    Attempt::Timeout
+                } else {
+                    Attempt::Network
+                },
+            ),
+            Err(_) => {
+                observe(i, Attempt::Protocol);
+                return Err("HTTPS authentication or protocol failure");
+            }
         }
     }
     Err("no available HTTPS endpoint")

@@ -39,6 +39,7 @@ COPY --from=frontend /src/dist/ /usr/share/nginx/html/
 COPY --chmod=0755 deploy/api-entrypoint.sh /usr/local/bin/lab-entrypoint
 COPY --chmod=0755 deploy/render-ingress.sh /usr/local/bin/lab-render-ingress
 COPY --chmod=0755 deploy/web-entrypoint.sh /usr/local/bin/lab-web-entrypoint
+COPY identity/host/moepam-tty.sh /usr/local/share/lab/moepam-tty.sh
 COPY identity/host/lab-login-forwarder.service /usr/local/share/lab/lab-login-forwarder.service
 EXPOSE 8080
 USER 10001:10001

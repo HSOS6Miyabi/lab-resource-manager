@@ -59,8 +59,14 @@ struct PamConfig {
     pam_service: Option<String>,
     #[serde(default)]
     pam_https_enabled: bool,
+    #[serde(default = "default_on")]
+    tty_diagnostics: bool,
+}
+fn default_on() -> bool {
+    true
 }
 struct Ready {
+    tty_diagnostics: bool,
     endpoints: Vec<Url>,
     token: Zeroizing<String>,
     client: Client,
@@ -185,33 +191,31 @@ impl Ready {
         {
             return Err(PAM_AUTHINFO_UNAVAIL);
         }
-        let mut builder = Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .dns_resolver(std::sync::Arc::new(endpoint_failover::Resolver))
-            .connect_timeout(endpoint_failover::CONNECT)
-            .retry(reqwest::retry::never())
-            .min_tls_version(reqwest::tls::Version::TLS_1_2);
+        let mut builder = endpoint_failover::client();
         if let Some(ca) = c.ca_file {
             let cert = reqwest::Certificate::from_pem(&file(&ca, 65536, owner, false)?)
                 .map_err(|_| PAM_AUTHINFO_UNAVAIL)?;
             builder = builder.add_root_certificate(cert);
         }
         Ok(Self {
+            tty_diagnostics: c.tty_diagnostics,
             endpoints,
             token,
             client: builder.build().map_err(|_| PAM_AUTHINFO_UNAVAIL)?,
             pam_service: c.pam_service.unwrap_or_else(|| "sshd".into()),
         })
     }
-    async fn check(&self, pr: &Proof<'_>) -> Result<(), c_int> {
-        let mut res = endpoint_failover::send(&self.endpoints, |u| {
-            self.client
-                .post(u.clone())
-                .bearer_auth(self.token.trim())
-                .json(pr)
-        })
+    async fn check(&self, pr: &Proof<'_>, trace: &mut diagnostics::Trace) -> Result<(), c_int> {
+        let mut res = endpoint_failover::send_observed(
+            &self.endpoints,
+            |u| {
+                self.client
+                    .post(u.clone())
+                    .bearer_auth(self.token.trim())
+                    .json(pr)
+            },
+            |i, attempt| trace.record(i, attempt),
+        )
         .await
         .map_err(|_| PAM_AUTHINFO_UNAVAIL)?;
         if res.status().as_u16() == 401 || res.status().as_u16() == 403 {
@@ -278,6 +282,7 @@ fn dispatch(
     argc: c_int,
     argv: *const *const c_char,
     authenticate: bool,
+    trace: &mut diagnostics::Trace,
 ) -> Result<(), c_int> {
     if pamh.is_null() {
         return Err(PAM_AUTHINFO_UNAVAIL);
@@ -310,7 +315,9 @@ fn dispatch(
     if !valid_name(&name) {
         return Err(PAM_AUTH_ERR);
     }
+    trace.stage = "nss";
     let (uid, gid) = rt.block_on(ids(&name))?;
+    trace.stage = "credential";
     let password = if authenticate {
         let get: PamToken = unsafe { std::mem::transmute(pam.get(c"pam_get_authtok")?) };
         let mut raw = std::ptr::null();
@@ -329,12 +336,20 @@ fn dispatch(
     } else {
         None
     };
-    rt.block_on(client.check(&Proof {
-        username: &name,
-        uid_number: uid,
-        gid_number: gid,
-        password: password.as_ref().map(|p| p.as_str()),
-    }))
+    trace.stage = "https";
+    rt.block_on(client.check(
+        &Proof {
+            username: &name,
+            uid_number: uid,
+            gid_number: gid,
+            password: password.as_ref().map(|p| p.as_str()),
+        },
+        trace,
+    ))?;
+    if client.tty_diagnostics {
+        trace.export(&pam, pamh, authenticate);
+    }
+    Ok(())
 }
 fn pam_result(
     pamh: *mut c_void,
@@ -342,11 +357,17 @@ fn pam_result(
     argv: *const *const c_char,
     authenticate: bool,
 ) -> c_int {
-    let answer = match std::panic::catch_unwind(|| dispatch(pamh, argc, argv, authenticate)) {
+    let mut trace = diagnostics::Trace::new();
+    let answer = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dispatch(pamh, argc, argv, authenticate, &mut trace)
+    })) {
         Ok(Ok(())) => PAM_SUCCESS,
         Ok(Err(rc)) => rc,
         _ => PAM_AUTHINFO_UNAVAIL,
     };
+    if answer != PAM_SUCCESS {
+        let _ = std::panic::catch_unwind(|| trace.log_failure(authenticate, answer));
+    }
     #[cfg(feature = "pam-fixture")]
     FIXTURE_RC.with(|v| v.set(answer));
     answer
@@ -391,3 +412,5 @@ pub extern "C" fn lab_pam_fixture_result() -> c_int {
 mod nss;
 
 mod session;
+
+mod diagnostics;

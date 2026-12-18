@@ -16,6 +16,7 @@ COPY --from=builder /src/target/release/lab-login-forwarder /usr/local/bin/lab-l
 COPY --from=builder /src/target/release/lab-host-policy /usr/local/share/lab/lab-host-policy
 COPY --from=builder /src/target/release/libpam_lab_https.so /usr/local/share/lab/pam_lab_https.so
 COPY --from=builder /src/target/release/libpam_lab_https.so /usr/local/share/lab/libnss_lab.so.2
+COPY host/moepam-tty.sh /usr/local/share/lab/moepam-tty.sh
 COPY host/lab-login-forwarder.service /usr/local/share/lab/lab-login-forwarder.service
 USER 10001:10001
 ENV LAB_IDENTITY_SOCKET=/run/lab-identity-ipc/auth.sock LAB_IDENTITY_BIND=127.0.0.1:39172

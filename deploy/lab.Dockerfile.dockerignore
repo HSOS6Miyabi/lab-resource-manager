@@ -18,6 +18,7 @@
 !identity/src/
 !identity/src/**
 !identity/host/
+!identity/host/moepam-tty.sh
 !identity/host/lab-login-forwarder.service
 !ldap-ha/
 !ldap-ha/Cargo.*

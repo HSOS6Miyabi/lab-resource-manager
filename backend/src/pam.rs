@@ -2,9 +2,10 @@
 //! Never trusts forwarded headers, password hashes supplied by hosts or browser sessions.
 use crate::core::*;
 use axum::{
-    extract::{ConnectInfo, DefaultBodyLimit, State},
-    http::HeaderMap,
-    middleware,
+    extract::{ConnectInfo, DefaultBodyLimit, Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Extension, Json, Router,
 };
@@ -18,7 +19,51 @@ use tokio_rustls::{
     },
     TlsAcceptor,
 };
+use tower_http::compression::{
+    predicate::{Predicate, SizeAbove},
+    CompressionLayer, CompressionLevel,
+};
 use zeroize::Zeroizing;
+
+const TLS_CONNECTIONS: usize = 128;
+const ACTIVE_REQUESTS: usize = 128;
+const HTTP2_STREAMS_PER_CONNECTION: u32 = 8;
+const HEADER_BYTES: u32 = 16 * 1024;
+const HEADER_FIELDS: usize = 32;
+const REQUEST_BODY_BYTES: usize = 8 * 1024;
+const TLS_HANDSHAKE_BUDGET: Duration = Duration::from_secs(5);
+const CONNECTION_BUDGET: Duration = Duration::from_secs(45);
+
+async fn host_request_limits(req: Request, next: Next) -> Response {
+    let bytes: usize = req
+        .headers()
+        .iter()
+        .map(|(k, v)| k.as_str().len() + v.as_bytes().len())
+        .sum();
+    if req.headers().len() > HEADER_FIELDS
+        || bytes.saturating_add(req.uri().path_and_query().map_or(0, |u| u.as_str().len()))
+            > HEADER_BYTES as usize
+    {
+        return Error::new(431, "host_headers_too_large", "请求头过大").into_response();
+    }
+    // Multiplexing must not increase aggregate in-flight handler work above
+    // the old HTTP/1 connection budget. Existing per-host and credential
+    // limits still run inside the handlers.
+    static REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(ACTIVE_REQUESTS);
+    let Ok(_permit) = REQUESTS.try_acquire() else {
+        return Error::new(503, "host_busy", "主机接口繁忙，请稍后重试").into_response();
+    };
+    next.run(req).await
+}
+
+async fn roster_headers(mut response: Response) -> Response {
+    let h = response.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.entry(header::VARY)
+        .or_insert(HeaderValue::from_static("Accept-Encoding"));
+    response
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Credentials {
@@ -80,7 +125,11 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
         if auth { 20 } else { 100 },
         60,
     )?;
-    let phase=if auth {crate::resource_login::CheckKind::PamAuth}else{crate::resource_login::CheckKind::PamAccount};
+    let phase = if auth {
+        crate::resource_login::CheckKind::PamAuth
+    } else {
+        crate::resource_login::CheckKind::PamAccount
+    };
     let p = Zeroizing::new(q.password.take().unwrap_or_default());
     if auth && (p.is_empty() || p.len() > 1024 || p.contains('\0')) || !auth && !p.is_empty() {
         return Err(denied());
@@ -90,7 +139,7 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
         if auth {
             let _ = verify(s, p.to_string(), (*s.dummy_hash).clone()).await?;
         }
-        crate::resource_login::record_check(s,phase,None,rid,false);
+        crate::resource_login::record_check(s, phase, None, rid, false);
         return Err(denied());
     };
     if auth {
@@ -109,13 +158,13 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
                 && exists
         };
         if !ok {
-            crate::resource_login::record_check(s,phase,Some(id),rid,false);
+            crate::resource_login::record_check(s, phase, Some(id), rid, false);
             return Err(denied());
         }
     }
     // A grant, host credential or password may have changed during the asynchronous verify.
     let still:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users u JOIN effective_grants g ON g.user_id=u.id JOIN resources r ON r.id=g.resource_id JOIN host_keys k ON k.resource_id=r.id WHERE u.id=$1 AND u.auth_epoch=$2 AND r.id=$3 AND r.active AND r.kind='server' AND k.token_digest=$4 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date) AND u.username=$5 AND u.uid_number=$6 AND u.gid_number=$7)").bind(id).bind(epoch).bind(rid).bind(&hd).bind(&q.username).bind(q.uid_number).bind(q.gid_number).fetch_one(&s.pool).await.map_err(|_|offline())?;
-    crate::resource_login::record_check(s,phase,Some(id),rid,still);
+    crate::resource_login::record_check(s, phase, Some(id), rid, still);
     if !still {
         return Err(denied());
     }
@@ -143,10 +192,11 @@ pub async fn start(s: App) -> Result<(), Box<dyn std::error::Error>> {
     // No claim of a post-quantum key exchange is made for the ring distribution.
     #[allow(deprecated)]
     let provider = rustls::crypto::ring::default_provider();
-    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+    let mut cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let tls = TlsAcceptor::from(Arc::new(cfg));
     let listener =
         tokio::net::TcpListener::bind(bind.unwrap().to_str().ok_or("invalid TLS listen address")?)
@@ -154,13 +204,35 @@ pub async fn start(s: App) -> Result<(), Box<dyn std::error::Error>> {
     let api = Router::new()
         .route("/api/v1/host/pam/auth", post(auth))
         .route("/api/v1/host/pam/account", post(account))
-        .route("/api/v1/host/pam/login-events", post(crate::resource_login::host_event))
-        .route("/api/v1/host/grants", get(crate::admin::host_grants))
+        .route(
+            "/api/v1/host/pam/login-events",
+            post(crate::resource_login::host_event),
+        )
+        .route(
+            "/api/v1/host/grants",
+            get(crate::admin::host_grants)
+                // Only this trusted bulk GET may use HTTP content coding.
+                // Password/auth/account/session routes are never compressed.
+                .layer(
+                    CompressionLayer::new()
+                        .quality(CompressionLevel::Fastest)
+                        .compress_when(SizeAbove::new(1024).and(
+                            |status: StatusCode,
+                             _: axum::http::Version,
+                             _: &HeaderMap,
+                             _: &axum::http::Extensions| {
+                                status.is_success()
+                            },
+                        )),
+                )
+                .layer(middleware::map_response(roster_headers)),
+        )
         .fallback(|| async { Error::missing() })
-        .layer(DefaultBodyLimit::max(8192))
+        .layer(DefaultBodyLimit::max(REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(crate::host_guard))
+        .layer(middleware::from_fn(host_request_limits))
         .with_state(s);
-    let slots = Arc::new(tokio::sync::Semaphore::new(128));
+    let slots = Arc::new(tokio::sync::Semaphore::new(TLS_CONNECTIONS));
     tokio::spawn(async move {
         loop {
             let Ok(permit) = slots.clone().acquire_owned().await else {
@@ -178,19 +250,41 @@ pub async fn start(s: App) -> Result<(), Box<dyn std::error::Error>> {
             tokio::spawn(async move {
                 let _permit = permit;
                 let Ok(Ok(stream)) =
-                    tokio::time::timeout(Duration::from_secs(5), tls.accept(stream)).await
+                    tokio::time::timeout(TLS_HANDSHAKE_BUDGET, tls.accept(stream)).await
                 else {
                     return;
                 };
+                // Choose the protocol solely from authenticated TLS ALPN.
+                // Legacy clients without ALPN still use HTTP/1.1. There is no
+                // protocol sniffing or cleartext HTTP/2 upgrade path.
+                let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
                 let service = hyper_util::service::TowerToHyperService::new(svc);
                 let io = hyper_util::rt::TokioIo::new(stream);
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(45),
-                    hyper::server::conn::http1::Builder::new()
-                        .max_headers(32)
-                        .serve_connection(io, service),
-                )
-                .await;
+                if h2 {
+                    let mut builder = hyper::server::conn::http2::Builder::new(
+                        hyper_util::rt::TokioExecutor::new(),
+                    );
+                    builder
+                        .max_concurrent_streams(HTTP2_STREAMS_PER_CONNECTION)
+                        .max_pending_accept_reset_streams(16)
+                        .max_header_list_size(HEADER_BYTES)
+                        .initial_stream_window_size(16 * 1024)
+                        .initial_connection_window_size(128 * 1024)
+                        .max_send_buf_size(32 * 1024);
+                    let _ = tokio::time::timeout(
+                        CONNECTION_BUDGET,
+                        builder.serve_connection(io, service),
+                    )
+                    .await;
+                } else {
+                    let mut builder = hyper::server::conn::http1::Builder::new();
+                    builder.max_headers(HEADER_FIELDS).max_buf_size(32 * 1024);
+                    let _ = tokio::time::timeout(
+                        CONNECTION_BUDGET,
+                        builder.serve_connection(io, service),
+                    )
+                    .await;
+                }
             });
         }
     });

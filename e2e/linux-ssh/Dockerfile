@@ -5,6 +5,7 @@ USER root
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server openssh-client sshpass python3 \
  && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
  && groupadd -g 10992 lab-policy && useradd -u 10992 -g lab-policy -M -s /usr/sbin/nologin lab-policy \
+ && install -m 0644 /usr/local/share/lab/moepam-tty.sh /etc/profile.d/moepam-tty.sh \
  && install -d /usr/libexec \
  && install -m 0755 /usr/local/share/lab/lab-host-policy /usr/libexec/lab-host-policy \
  && libdir="$(dirname "$(find /usr/lib -name libc.so.6 -print -quit)")" && test -f "$libdir/libc.so.6" \
