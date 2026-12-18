@@ -136,15 +136,16 @@ acl_xattr:security_acl_name = user.NTACL
   before=acl();assert 'ACL:'+ALICE+':' in before and BO not in before
   protected=share/'legacy.bin';inode=protected.stat().st_ino;old_x=hashlib.sha256(os.getxattr(protected,'user.NTACL')).hexdigest()
   stop();print('PASS old tdbsam server: file ACL already contained exact legacy user SID:',ALICE)
-  db=root/'mdb';db.mkdir(); stage=root/'stage';stage.mkdir()
-  key=root/'key';crt=root/'cert';execute(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',key,'-out',crt],hide=True)
-  schema=next(iter(sorted(P('/usr/share').glob('**/samba.schema*'))),None);assert schema,'Samba LDAP schema unavailable'
-  if schema.name.endswith('.gz'):
-   f=root/'samba.schema';f.write_bytes(gzip.decompress(schema.read_bytes()));schema=f
-  lconf=root/'ldap.conf';private(lconf,('\n'.join('include /etc/ldap/schema/'+x+'.schema' for x in ['core','cosine','inetorgperson','nis'])+f'''
+  etc=P(stack.enter_context(tempfile.TemporaryDirectory(prefix='lf-',dir='/etc/ldap')))
+  db=P(stack.enter_context(tempfile.TemporaryDirectory(prefix='lf-',dir='/var/lib/ldap')))
+  rundir=P('/run/slapd');rundir.mkdir(exist_ok=True);stage=root/'stage';stage.mkdir()
+  key=etc/'key.pem';crt=etc/'cert.pem';execute(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',key,'-out',crt],hide=True)
+  schema=next(iter(sorted(P('/usr/share/doc/samba').glob('**/samba.schema*'))),None);assert schema,'Samba LDAP schema unavailable'
+  f=etc/'samba.schema';f.write_bytes(gzip.decompress(schema.read_bytes()) if schema.name.endswith('.gz') else schema.read_bytes());schema=f
+  lconf=etc/'fixture.conf';private(lconf,('\n'.join('include /etc/ldap/schema/'+x+'.schema' for x in ['core','cosine','inetorgperson','nis'])+f'''
 include {schema}
-pidfile {root}/slapd.pid
-argsfile {root}/slapd.args
+pidfile {rundir}/lf-slapd.pid
+argsfile {rundir}/lf-slapd.args
 modulepath /usr/lib/ldap
 moduleload back_mdb
 TLSCertificateFile {crt}
@@ -158,7 +159,12 @@ directory {db}
 access to * by * none
 ''').encode())
   os.environ.update(LDAPTLS_CACERT=str(crt),LDAPTLS_REQCERT='demand')
-  ld,_=start(stack,['slapd','-f',lconf,'-h',uri+'/','-d','0'],root/'slapd.log');ready(1636,ld)
+  execute(['slaptest','-u','-f',lconf])
+  ld,_=start(stack,['slapd','-f',lconf,'-h',uri+'/','-d','256'],root/'slapd.log')
+  try: ready(1636,ld)
+  except Exception:
+   print('isolated LDAP startup log:',(root/'slapd.log').read_text(errors='replace')[-3000:])
+   raise
   cred=root/'bind';private(cred,ldap_pw.encode())
   template=(repo/'identity/fixtures/lab.example.ldif').read_text(); bootstrap=template.split('\ndn: cn=research,')[0].rstrip()+'\n'
   execute(['ldapadd','-x','-H',uri,'-D',DN,'-y',cred],bootstrap.encode(),hide=True)
