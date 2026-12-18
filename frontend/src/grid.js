@@ -6,7 +6,7 @@ const st = { pending: "待审批", approved: "已通过", rejected: "未通过" 
   us = { active: "已启用", disabled: "已停用", deleted: "已删除" },
   kind = { server: "服务器", application: "应用程序" },
   at = { new: "首次申请", renewal: "延期申请" },
-  rl = { member: "成员", department_admin: "部门管理员", admin: "全局管理员" },
+  rl = { member: "成员", lab_admin: "课题组管理员", department_admin: "部门管理员", admin: "全局管理员" },
   enabled = { true: "已启用", false: "已停用" };
 const al = {
   id: col("id", "编号", { numeric: true }),
@@ -97,7 +97,17 @@ const defs = {
   },
   groups: {
     path: "/admin/groups",
-    cols: [al.name, al.dept, al.desc, al.id],
+    cols: [
+      al.name,
+      col("department_name", "所属部门", {
+        fmt: (v, o) => esc(o.department_names?.join("、") || v || "未分配"),
+      }),
+      col("posix_gid", "POSIX GID", {
+        numeric: true,
+        fmt: (v) => esc(v ?? "未配置"),
+      }),
+      al.desc,
+    ],
     name: "用户组",
   },
   apps: {
@@ -152,12 +162,12 @@ function dateFmt(v) {
   const d = new Date(v);
   return isNaN(+d) ? esc(v) : esc(d.toLocaleString("zh-CN", { hour12: false }));
 }
-export const displayGrid = (k, scope, readonly = false) =>
+export const displayGrid = (k, scope, readonly = false, labAdmin = false) =>
   '<lab-data-grid data-kind="' +
   esc(k) +
   '"' +
   (scope ? ' data-department-scope="' + esc(JSON.stringify(scope)) + '"' : "") +
-  (readonly ? ' data-readonly="true"' : "") +
+  (readonly ? ' data-readonly="true"' : "") + (labAdmin ? ' data-lab-admin="true"' : "") +
   "></lab-data-grid>";
 export const grids = defs;
 export async function allItems(path) {
@@ -186,7 +196,7 @@ export async function allItems(path) {
     if (page++ >= 500) throw Error("可选项过多，请先缩小管理范围。");
   }
 }
-function rowActions(k, o, readonly) {
+function rowActions(k, o, readonly, labAdmin) {
   const at = 'data-id="' + esc(o.id) + '"';
   if (k === "applications" || k === "history")
     return (
@@ -215,13 +225,17 @@ function rowActions(k, o, readonly) {
     );
   if (k === "resources" && (readonly || o.can_edit === false))
     return button("resource-record", "详情", "secondary", at);
+  const roleAction = k === "users" && !labAdmin && (
+    o.role === "lab_admin" || (o.role === "member" && o.lab_id && o.department_id && o.state === "active")
+  ) ? button("lab-administrator", o.role === "lab_admin" ? "撤销课题组管理员" : "设为课题组管理员", "ghost",
+    at + ' data-enabled="' + (o.role !== "lab_admin") + '"') : "";
   if (k === "users" && readonly && o.role !== "member")
-    return '<span class="muted">仅可查看</span>';
+    return roleAction || '<span class="muted">仅可查看</span>';
   if (k === "audit") return "";
   if (k === "mine")
     return button("resource-details", "使用说明", "secondary", at);
   return (
-    button("edit-" + k, "编辑", "secondary", at) +
+    button("edit-" + k, "编辑", "secondary", at) + roleAction +
     (k === "resources" ? button("manage-files", "附件", "secondary", at) : "") +
     (k === "users" || k === "groups"
       ? button("grant-" + k, "授权", "secondary", at)
@@ -389,7 +403,7 @@ export class DataGrid extends HTMLElement {
       '</tr></thead><tbody></tbody></table></div><div class="grid-pager"><button type="button" class="secondary" data-step="-1">上一页</button><span class="page-n"></span><button type="button" class="secondary" data-step="1">下一页</button></div>';
     // Narrow application cards use CSS grid. Pin the native table semantics for
     // browsers that drop them when a table descendant changes its display mode.
-    if (this.dataset.kind === "apps") {
+    if (["apps", "groups"].includes(this.dataset.kind)) {
       this.querySelector("table").setAttribute("role", "table");
       this.querySelectorAll("thead,tbody").forEach((e) =>
         e.setAttribute("role", "rowgroup"),
@@ -494,9 +508,13 @@ export class DataGrid extends HTMLElement {
                     (c) =>
                       "<td>" +
                       (o[c.key] == null
-                        ? (c.key === "expires_on" && o[c.key] === null ? "不限期" : "—")
+                        ? c.key === "expires_on" && o[c.key] === null
+                          ? "不限期"
+                          : this.dataset.kind === "groups" && c.fmt
+                            ? c.fmt(o[c.key], o)
+                            : "—"
                         : c.fmt
-                          ? c.fmt(o[c.key])
+                          ? c.fmt(o[c.key], o)
                           : c.key === "submitted_at" || c.key === "occurred_at"
                             ? dateFmt(o[c.key])
                             : esc(o[c.key])) +
@@ -510,6 +528,7 @@ export class DataGrid extends HTMLElement {
                       this.dataset.kind,
                       o,
                       this.dataset.readonly === "true",
+                      this.dataset.labAdmin === "true",
                     ) +
                     "</div></td>") +
                 "</tr>",
@@ -520,7 +539,7 @@ export class DataGrid extends HTMLElement {
           '">' +
           empty("未找到记录", "可以清除筛选或更换关键词。") +
           "</td></tr>";
-      if (this.dataset.kind === "apps") {
+      if (["apps", "groups"].includes(this.dataset.kind)) {
         this.querySelectorAll("tbody tr").forEach((e) =>
           e.setAttribute("role", "row"),
         );

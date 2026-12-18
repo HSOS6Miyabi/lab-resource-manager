@@ -41,13 +41,14 @@ import {
   deleteDialog,
   modal,
 } from "./admin.js";
+import { groupMutation } from "./group-admin.js";
 import { openAppSetup } from "./apps-console.js";
 import { wireAvatar, cleanAvatar } from "./avatar.js";
 import { allItems } from "./grid.js";
 import { wireHomeTemplate } from "./linux-home.js";
 import { apiUrl, invitationUrl } from "./app-location.js";
 import { notificationKeys, wireStorage } from "./service-settings.js";
-import { canVisitAdmin, managerLanding, isGlobalAdmin } from "./roles.js";
+import { canVisitAdmin, managerLanding, isGlobalAdmin, isLabAdmin } from "./roles.js";
 const app = document.getElementById("app"),
   dialog = document.getElementById("modal");
 let user = null,
@@ -491,13 +492,22 @@ document.addEventListener("click", async (e) => {
       go("login");
       return;
     }
-    if (a === "show-snapshot") {
+    if (a === "lab-administrator") {
+      const enabled = b.dataset.enabled === "true";
+      modal(enabled ? "设为课题组管理员" : "撤销课题组管理员", form(
+        "lab-administrator",
+        hide("id", i) + hide("enabled", enabled) +
+        '<p class="notice">' + (enabled ? "成员将能管理本课题组的用户及审批，并拥有部门管理员的相关授权操作。" : "成员将恢复普通成员权限。") +
+        '账号会退出当前会话，下次登录后生效。</p>',
+        enabled ? "确认授予" : "确认撤销",
+      ));
+    } else if (a === "show-snapshot") {
       const rec = b
         .closest("lab-data-grid")
         ?.rows?.find((v) => String(v.id) === i);
       if (!rec) throw Error("当前记录已变化，请刷新。");
       const d = modal("申请记录", histItem(rec));
-      if (path === "admin/applications" && rec.status !== "pending") {
+      if (!isLabAdmin(user) && path === "admin/applications" && rec.status !== "pending") {
         const receipt = document.createElement("p");
         receipt.className = "notice";
         receipt.setAttribute("role", "status");
@@ -572,7 +582,7 @@ document.addEventListener("click", async (e) => {
     else if (a.startsWith("edit-")) {
       if (a === "edit-resources" && !isGlobalAdmin(user)) return;
       await editDialog(a.slice(5), i, user);
-    } else if (a.startsWith("grant-")) await grantsDialog(a.slice(6), i);
+    } else if (a.startsWith("grant-")) await grantsDialog(a.slice(6), i, user);
     else if (a === "delete-confirm") deleteDialog(k, i);
     else if (a === "username-suggestion") {
       const fname = dialog.querySelector("form[data-f=approve]"),
@@ -659,7 +669,7 @@ document.addEventListener("click", async (e) => {
               attrs: 'min="1" max="90" step="1"',
               help: "有效期内可多次使用。撤销后立即停止接受新申请。",
             }) +
-            invitationBuilder(isGlobalAdmin(user) ? "" : user.department_id) +
+            invitationBuilder(isGlobalAdmin(user) ? "" : user.department_id, false, isLabAdmin(user) ? user.lab_id : "") +
             "<p>创建后请复制并自行发送，系统不会代发。</p>",
           "生成邀请链接",
         ),
@@ -942,6 +952,11 @@ document.addEventListener("submit", async (e) => {
       );
       return render();
     }
+    if (a === "lab-administrator") {
+      await put("/admin/users/" + id(o.id) + "/lab-administrator", {enabled:o.enabled==="true"});
+      flash("课题组管理员角色已更新");
+      return render();
+    }
     if (a === "entity") {
       const k = o._type,
         n = o._id;
@@ -952,7 +967,13 @@ document.addEventListener("submit", async (e) => {
         delete o.expires_on;
         Object.assign(o, readTerm(f, !!n));
       }
-      if ((k === "groups" || k === "labs") && o.department_id)
+      if (k === "groups") {
+        delete o.department_ids;
+        delete o.posix_gid;
+        delete o._confirm_group_scope;
+        Object.assign(o, groupMutation(f, !!n));
+      }
+      if (k === "labs" && o.department_id)
         o.department_id = Number(o.department_id);
       if (k === "labs" && o.department_id === "") delete o.department_id;
       if (k === "resources" && isGlobalAdmin(user)) {
@@ -981,6 +1002,7 @@ document.addEventListener("submit", async (e) => {
           if (o.role === "admin" || (n && sameDept)) delete o.department_id;
           else
             o.department_id = o.department_id ? Number(o.department_id) : null;
+          if (o.role === "lab_admin") delete o.role;
           if (
             n &&
             sameDept &&

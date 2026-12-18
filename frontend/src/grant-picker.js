@@ -13,11 +13,20 @@ export function grantPicker(name, ids = [], department) {
     '" data-ids="' +
     esc(ids.map(Number).filter(Number.isSafeInteger).join(",")) +
     '"' +
-    (department === null
-      ? ' data-department-id="unassigned"'
-      : Number.isSafeInteger(department) && department > 0
-        ? ' data-department-id="' + esc(department) + '"'
-        : "") +
+    (Array.isArray(department)
+      ? ' data-department-list="' +
+        esc(
+          department
+            .map(Number)
+            .filter((n) => Number.isSafeInteger(n) && n > 0)
+            .join(","),
+        ) +
+        '"'
+      : department === null
+        ? ' data-department-id="unassigned"'
+        : Number.isSafeInteger(department) && department > 0
+          ? ' data-department-id="' + esc(department) + '"'
+          : "") +
     ">" +
     "</lab-grant-picker>"
   );
@@ -39,10 +48,19 @@ export class GrantPicker extends HTMLElement {
     const label = this.kind[1];
     this.approvalGroups =
       this.nameKey === "group_ids" && !!this.closest('form[data-f="approve"]');
-    if (this.approvalGroups) {
+    this.groupGrant = this.hasAttribute("data-department-list");
+    this.reviewSelection = this.approvalGroups || this.groupGrant;
+    if (this.reviewSelection) {
       this.classList.add("approval-groups");
-      this.selectedNames = new Map();
+      this.selectedNames = new Map(
+        Array.from(this.selected, (n) => [n, label + " #" + n]),
+      );
     }
+    this.selectionLabel = this.approvalGroups
+      ? "已选用户组"
+      : this.nameKey === "resource_ids"
+        ? "已选资源"
+        : "已选成员";
     this.innerHTML =
       '<div class="grant-picker"><label class="field">查找' +
       label +
@@ -51,8 +69,8 @@ export class GrantPicker extends HTMLElement {
       '" aria-label="查找' +
       label +
       '"></label>' +
-      (this.approvalGroups
-        ? '<p class="approval-groups-hint">可多选。搜索和翻页不会清除已选用户组。</p><div data-picked class="approval-groups-picked" hidden></div>'
+      (this.reviewSelection
+        ? '<p class="approval-groups-hint">可多选。搜索和翻页不会清除已选项。</p><div data-picked class="approval-groups-picked" hidden></div>'
         : "") +
       '<div class="picks" data-options aria-live="polite">正在读取…</div><div data-hidden hidden></div><div class="row grant-picker-foot"><small role="status" data-count></small><div class="row"><button type="button" class="ghost" data-prev>上一页</button><button type="button" class="ghost" data-next>下一页</button></div></div><p role="alert" class="form-error" hidden></p></div>';
     this.querySelector("[type=search]").oninput = (e) => {
@@ -82,7 +100,7 @@ export class GrantPicker extends HTMLElement {
       if (b.type !== "checkbox") return;
       if (b.checked) {
         this.selected.add(b.value);
-        if (this.approvalGroups)
+        if (this.reviewSelection)
           this.selectedNames.set(b.value, b.labels[0].textContent);
       } else {
         this.selected.delete(b.value);
@@ -90,7 +108,7 @@ export class GrantPicker extends HTMLElement {
       }
       this.sync();
     };
-    if (this.approvalGroups) {
+    if (this.reviewSelection) {
       const picked = this.querySelector("[data-picked]");
       picked.onclick = (e) => {
         const choice = e.target.closest("[data-remove-group]");
@@ -121,11 +139,13 @@ export class GrantPicker extends HTMLElement {
     this.seq++;
   }
   sync() {
-    if (this.approvalGroups) {
+    if (this.reviewSelection) {
       const picked = this.querySelector("[data-picked]");
       picked.hidden = !this.selectedNames.size;
       picked.innerHTML = this.selectedNames.size
-        ? "<p>已选用户组</p><ul>" +
+        ? "<p>" +
+          esc(this.selectionLabel) +
+          "</p><ul>" +
           Array.from(
             this.selectedNames,
             ([key, name]) =>
@@ -160,6 +180,12 @@ export class GrantPicker extends HTMLElement {
   async reload() {
     clearTimeout(this.delay);
     const n = ++this.seq;
+    if (this.groupGrant && !this.dataset.departmentList) {
+      this.querySelector("[data-options]").textContent =
+        "历史未分配部门用户组不能新增授权。先设置所属部门。";
+      this.querySelector("[data-prev]").parentElement.hidden = true;
+      return;
+    }
     const err = this.querySelector(".form-error");
     err.hidden = true;
     this.setAttribute("aria-busy", "true");
@@ -170,6 +196,10 @@ export class GrantPicker extends HTMLElement {
       order: "asc",
     });
     if (this.term) qs.set("q", this.term);
+    if (this.groupGrant) {
+      qs.set("filter.department_ids", this.dataset.departmentList);
+      if (this.nameKey === "resource_ids") qs.set("filter.active", "true");
+    }
     if (this.dataset.departmentId)
       qs.set("filter.department_id", this.dataset.departmentId);
     try {
@@ -185,6 +215,15 @@ export class GrantPicker extends HTMLElement {
         Math.ceil(Number(r.total ?? all.length) / Number(r.page_size || 25)),
       );
       this.visible = new Set(rows.map((o) => String(o.id)));
+      const labelFor = (o) =>
+        (o.name || o.username) +
+        (this.nameKey === "group_ids" && o.department_ids?.length > 1
+          ? "（跨部门）"
+          : "");
+      if (this.reviewSelection)
+        for (const row of rows)
+          if (this.selected.has(String(row.id)))
+            this.selectedNames.set(String(row.id), labelFor(row));
       this.querySelector("[data-options]").innerHTML =
         rows
           .map(
@@ -196,10 +235,13 @@ export class GrantPicker extends HTMLElement {
               '" ' +
               (this.selected.has(String(o.id)) ? "checked" : "") +
               ">" +
-              esc(o.name || o.username) +
+              esc(labelFor(o)) +
               "</label>",
           )
-          .join("") || "<small>没有符合的选项</small>";
+          .join("") ||
+        (this.groupGrant && this.nameKey === "resource_ids"
+          ? "<small>没有符合的资源。请核对资源是否已启用，并分配给该组所有部门。</small>"
+          : "<small>没有符合的选项</small>");
       this.querySelector("[data-options]").scrollTop = 0;
       this.querySelector("[data-prev]").disabled = this.page <= 1;
       this.querySelector("[data-next]").disabled = this.page >= this.pages;

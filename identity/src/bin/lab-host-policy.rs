@@ -304,7 +304,7 @@ fn publish_nss(conf: &Config, g: &Grants) -> Result<(), Any> {
         let groups: Vec<_> = u
             .unix_groups
             .iter()
-            .filter(|v| ident(&v.name) && system_id(v.gid_number))
+            .filter(|v| ident(&v.name) && supp_gid(v.gid_number))
             .cloned()
             .collect();
         if groups.iter().filter(|g| g.gid_number == gid).count() != 1 {

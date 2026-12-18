@@ -36,6 +36,8 @@ LAB_HTTP_PORT=19080 PUBLIC_ORIGIN=http://127.0.0.1:19080 \
 
 为目录账号写回 Shell/SSH 公钥使用独立的 `identity-profile.compose.yaml`，按文件内变量提供仅可修改这两项的 profile writer。为目录账号开放已验证邮箱的找回密码，另加 `identity-recovery.compose.yaml`：reset writer 只允许对授权用户 OU 重置密码；恢复用的随机 service token 至少 32 字符，**不得复用**通用 IPC token。导入、开通、profile、reset 必须使用不同的目录服务 DN。敏感凭据文件（包括恢复 token）由容器映射的 UID 10001 可读、0400 或 0600，用只读挂载。不要因权限错误改成全局可读。未授权时不加这些叠加文件。
 
+为门户用户组同步补充 POSIX GID，另加 `-f identity-group.compose.yaml`。预建专用 LDAP OU，提供 `LAB_IDENTITY_GROUP_CONTAINER_DN`、独立 writer DN 和可由 UID 10001 读取的凭据文件路径 `LAB_IDENTITY_GROUP_FILE`。writer 只写专用 OU 内的受管组和版本记录，只读核对必要的 UID/GID 和冲突，不能改已有外部组、用户主组、密码、Shell 或公钥。CA 校验的 LDAPS 与私有 IPC 保持启用。选用没有被目标主机本地用户或组占用的 GID，先用隔离目录与测试账号验证 `gidNumber`、`memberUid` 和实际的 `id` 输出。目录补充组身份是 LDAP 域的共同属性，不替代每台服务器的准入检查。
+
 
 ## 可选 Linux PAM／NSS 与 Windows RDP 专用 HTTPS
 门户默认不启用 PAM 密码验证 API，不把它接到普通 Web 网关。仅在明确授权的 Linux 或 Windows 主机访问组件需要使用时添加 `-f pam-https.compose.yaml`：`LAB_PAM_TLS_CERT` 是匹配客户端所用 DNS 名称（证书 SAN）的 PEM 链，`LAB_PAM_TLS_KEY` 是 API UID 10001 可读的 0400/0600 私钥。均从宿主机**只读**挂入。默认只绑定宿主回环 18443；若目标 Linux 主机需要联网，通过部署方明确限定的私有接口和网络 ACL 可达，配置正确的 CA 和 DNS。不得关闭 TLS 证书或主机名验证。每台服务器使用自己独立的、能轮换的主机接入令牌，不能共用。

@@ -62,3 +62,17 @@ Windows 交付 `host/Sync-LabRdp.ps1`，依赖受保护 ProgramData 配置与 SY
 - HTTPS 已做真实 Linux-PAM conversation 调用，验证客户端 TLS、正反账号/密码及服务不可达行为。**本云的** `pam_authenticate()/pam_acct_mgmt()` 与发行版 `pam_permit` 对照均返回 system error 4，属于验证边界；不能算交互式 SSH 登录。NSS 已以真实 glibc `getent -s lab` 验证双向用户解析、主/辅助组和缓存失败关闭。实验使用 `--features pam-fixture` 独立编译模块；该功能不会进入发布镜像，生产也不支持环境变量指定缓存。
 
 Windows 正式对接候选代码见 [Rust 原生 Windows 客户端](../windows-rdp/README.zh-CN.md)；上述 PowerShell 只用于历史对照，不是候选正常运行流程。
+
+### 门户用户组的 LDAP POSIX 映射
+
+- 这种映射独立于导入的 LDAP/Samba 组和每位用户的主组。门户管理的 POSIX 授权组用稳定的 `cn=lab-g-<组编号>`；修改 GID 不改它的 CN，不改任何用户的主 GID，也不会推导或修改 Samba SID。没有设置 POSIX GID 的组在 LDAP 中不暴露为 POSIX 组。
+- 显式配置 `LAB_IDENTITY_GROUP_CONTAINER_DN`（已建好的专用 `ou=portal-groups,cn=groups,...`，应在 LDAP 客户端组查询范围内）、`LAB_IDENTITY_GROUP_DN` 和仅该服务可读的 `LAB_IDENTITY_GROUP_PASSWORD_FILE`。授权组专用凭据应可读实际用户的 uid/uidNumber 和目录的 POSIX GID（用于检查冲突），只可写专用组分支，不可写用户、主组、原来导入的组、密码或 Samba 字段。不要复用迁移管理员、建户、邮箱找回或资料同步凭据。
+- 中央后台通过已有 Unix socket 和门户认证密钥提交单组版本。仅在验证服务器证书的 LDAPS 连接、目录支持 RFC 5805 事务、组和版本记录一起提交、并成功读回验证后，报告已同步。版本记录使用 `organizationalRole`，不带 GID/成员。删除实际 POSIX 组时保留版本记录，过期任务不能复活已撤销的访问。冲突和不可确认结果保留待处理，不覆盖他人条目或盲目重试非幂等写入。专用分支只允许该写入者操作。
+- UID/GID 范围 1000–4294967294（不包括 65534）。上限为每组 1000 名且单请求 JSON 不超过 64 KiB；用户名和 UID 均需与 LDAP 实际记录匹配。更改 GID **不会**改存量文件的所属 GID；已有会话和客户端缓存按各自主机策略更新。
+- 正常集成需要实机 Unix socket。隔离环境可用 `python3 identity/tests/group_sync_ldap.py --package-root <解包的 slapd 与 ldap-utils 根目录> --test-bin <cargo test --no-run 生成的 lab_identity 测试二进制>` 直接验收受保护处理函数：真实、证书验证的 OpenLDAP 2.6 和独立 ldapsearch，查 LDAPS 正反例、改号、撤权、版本回放、UID/CN 冲突和不改主组。再用 `identity/tests/nss_https.py` 验收 glibc 用数字 GID 查询和补充组更新。不等同于群晖实机或 SMB 验收。
+
+### Samba SID 迁移边界
+
+对旧版 Samba LDAP 账号和组，Linux 的 `gidNumber` 与 SMB 的 `sambaSID`是两套标识。迁移保持已有组的 `sambaGroupMapping`、`sambaSID`、`sambaGroupType`，也保留用户的 `sambaSID` 和已有的 `sambaPrimaryGroupSID` 引用。没有该引用时不根据 GID 补造。新建的门户 POSIX 授权组不自动成为 Samba 组，不生成群晖、域、SAM 或 AD SID；Windows 本地用户/组的 SID 由该主机分配。
+
+`tests/live_directory.py` 从合成 LDIF 执行真实事务后，用证书验证的 LDAPS 分别读回用户与组，检查 Samba 主组 SID 与实际组 SID 对应、POSIX 主组编号及成员不变、缺少引用不补造。该项证明 LDAP 条目保真，不证明 DSM 上的 SMB 身份映射或共享 ACL，亦不证明 Windows 远程桌面登录。

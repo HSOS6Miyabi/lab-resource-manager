@@ -11,12 +11,7 @@ use chrono::NaiveDate;
 use serde_json::{json, Value};
 pub async fn defaults(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
     let scope = management_scope(&s, &h).await?;
-    let (n, k): (String, String) = sqlx::query_as(
-        "SELECT snapshot->>'real_name',kind FROM applications WHERE id=$1 AND status='pending' AND ($2::bigint IS NULL OR department_id=$2)",
-    )
-    .bind(id).bind(scope.department())
-    .fetch_one(&s.pool)
-    .await?;
+    let (n,k) = crate::lab_admin::decision_seed(&s,scope,id,true).await?;
     Ok(Json(if k == "new" {
         let mut base = suggest_name(&n);
         if base.is_empty() {
@@ -28,65 +23,42 @@ pub async fn defaults(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -
         json!({"kind":"renewal"})
     }))
 }
-async fn replace_user_grants(tx: &mut Tx<'_>, user: i64, v: &Value) -> Result<(), Error> {
-    let dep: Option<i64> = sqlx::query_scalar(
-        "SELECT lab_membership(role,department_id) FROM users WHERE id=$1 FOR UPDATE",
-    )
-    .bind(user)
-    .fetch_one(&mut **tx)
-    .await?;
-    if dep.is_none() && v.get("group_ids").is_some() {
-        let prior: Vec<i64> =
-            sqlx::query_scalar("SELECT group_id FROM group_members WHERE user_id=$1")
-                .bind(user)
-                .fetch_all(&mut **tx)
-                .await?;
-        if ids(v, "group_ids")?.iter().any(|g| !prior.contains(g)) {
-            return Err(Error::bad("无部门旧组只保留历史成员，不能新增成员"));
-        }
-    }
-    if dep.is_none()
-        && !ids(v, "resource_ids")?.is_empty()
-        && !sqlx::query_scalar::<_, bool>("SELECT role='member' FROM users WHERE id=$1")
-            .bind(user)
-            .fetch_one(&mut **tx)
-            .await?
-    {
+async fn replace_user_grants(
+    tx: &mut Tx<'_>, scope: ManagementScope, force_clear: bool, user: i64, v: &Value,
+) -> Result<(), Error> {
+    let (dep,role): (Option<i64>,String) = sqlx::query_as(
+        "SELECT lab_membership(role,department_id),role FROM users WHERE id=$1 FOR UPDATE",
+    ).bind(user).fetch_one(&mut **tx).await?;
+    if dep.is_none() && role != "member" && !ids(v, "resource_ids")?.is_empty() {
         return Err(Error::forbidden());
     }
-    crate::management::refs(
-        tx,
-        dep,
-        v,
-        &[
-            ("group_ids", "resource_groups"),
-            ("resource_ids", "resources"),
-        ],
-    )
-    .await?;
+    crate::management::refs(tx,dep,v,&[("resource_ids","resources")]).await?;
     if v.get("group_ids").is_some() {
         let groups = ids(v, "group_ids")?;
-        sqlx::query("DELETE FROM group_members WHERE user_id=$1")
-            .bind(user)
-            .execute(&mut **tx)
-            .await?;
+        if !groups.is_empty() {
+            let checked:Vec<i64> = sqlx::query_scalar("SELECT g.id FROM resource_groups g
+                WHERE g.id=ANY($1::bigint[])
+                AND (($2::bigint IS NOT NULL AND EXISTS(SELECT 1 FROM group_departments dg WHERE dg.group_id=g.id AND dg.department_id=$2))
+                    OR ($2::bigint IS NULL AND NOT EXISTS(SELECT 1 FROM group_departments dg WHERE dg.group_id=g.id)
+                        AND EXISTS(SELECT 1 FROM group_members gm WHERE gm.group_id=g.id AND gm.user_id=$3)))
+                AND ($4::bigint IS NULL OR g.department_id=$4)
+                FOR SHARE")
+                .bind(&groups).bind(dep).bind(user).bind(scope.department()).fetch_all(&mut **tx).await?;
+            if checked.len()!=groups.len() || role=="admin" {return Err(Error::forbidden());}
+        }
+        // A department admin rewriting a user's own group assignments cannot
+        // remove memberships in shared groups managed solely by global admins.
+        sqlx::query("DELETE FROM group_members m USING resource_groups g WHERE m.group_id=g.id AND m.user_id=$1
+            AND ($2::bool OR $3::bigint IS NULL OR g.department_id=$3)")
+            .bind(user).bind(force_clear).bind(scope.department()).execute(&mut **tx).await?;
         sqlx::query("INSERT INTO group_members(user_id,group_id) SELECT $1,unnest($2::bigint[])")
-            .bind(user)
-            .bind(groups)
-            .execute(&mut **tx)
-            .await?;
+            .bind(user).bind(groups).execute(&mut **tx).await?;
     }
     if v.get("resource_ids").is_some() {
         let res = ids(v, "resource_ids")?;
-        sqlx::query("DELETE FROM user_grants WHERE user_id=$1")
-            .bind(user)
-            .execute(&mut **tx)
-            .await?;
+        sqlx::query("DELETE FROM user_grants WHERE user_id=$1").bind(user).execute(&mut **tx).await?;
         sqlx::query("INSERT INTO user_grants(user_id,resource_id) SELECT $1,unnest($2::bigint[])")
-            .bind(user)
-            .bind(res)
-            .execute(&mut **tx)
-            .await?;
+            .bind(user).bind(res).execute(&mut **tx).await?;
     }
     Ok(())
 }
@@ -128,13 +100,7 @@ async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String) -> Result<i
 pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
     let scope = management_scope(&s, &h).await?;
     let who = scope.actor();
-    let kind: String = sqlx::query_scalar(
-        "SELECT kind FROM applications WHERE id=$1 AND ($2::bigint IS NULL OR department_id=$2)",
-    )
-    .bind(id)
-    .bind(scope.department())
-    .fetch_one(&s.pool)
-    .await?;
+    let (_,kind) = crate::lab_admin::decision_seed(&s,scope,id,false).await?;
     if v.get("department_id").is_some() || v.get("role").is_some() {
         return Err(Error::forbidden());
     }
@@ -146,6 +112,7 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
         None
     };
     let mut tx = s.pool.begin().await?;
+    crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
     let owned = crate::management::target(&mut tx, scope, "applications", id).await?;
     let initial_hash = pw.clone();
@@ -174,9 +141,12 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
         new_id
     } else {
         let uid = owner.ok_or_else(Error::internal)?;
-        let actual = crate::management::target(&mut tx, scope, "users", uid).await?;
-        if actual != owned {
-            return Err(Error::conflict("账号部门已变，需重新提交续期申请"));
+        // Lab scope rechecked and locked the ordinary owner in lock_application.
+        if scope.lab().is_none() {
+            let actual = crate::management::target(&mut tx, scope, "users", uid).await?;
+            if actual != owned {
+                return Err(Error::conflict("账号部门已变，需重新提交续期申请"));
+            }
         }
         let old: (Option<NaiveDate>, String) =
             sqlx::query_as("SELECT expires_on,state FROM users WHERE id=$1 FOR UPDATE")
@@ -192,7 +162,7 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
         sqlx::query("UPDATE users SET real_name=$1,lab_id=$2,student_level=$3,expires_on=$4,student_number=$6,enrollment_year=$7 WHERE id=$5").bind(form["real_name"].as_str()).bind(form["lab_id"].as_i64()).bind(form["student_level"].as_str()).bind(until).bind(uid).bind(sn).bind(ey).execute(&mut *tx).await?;
         uid
     };
-    replace_user_grants(&mut tx, uid, &v).await?;
+    replace_user_grants(&mut tx, scope, false, uid, &v).await?;
     sqlx::query("UPDATE applications SET owner_id=$1,status='approved',decided_at=now(),decided_by=$2,decision_term=$4 WHERE id=$3").bind(uid).bind(who).bind(id).bind(json!({"expires_on":until})).execute(&mut *tx).await?;
     audit(&mut tx, Some(who), "application.approved", id).await?;
     tx.commit().await?;
@@ -233,13 +203,19 @@ pub async fn reject(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Jso
     crate::extensions::notify(&s, id, true).await;
     Ok(ok())
 }
-pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(mut v): J) -> R {
+    if !v.is_object() {return Err(Error::bad("账号信息格式无效"));}
     let scope = management_scope(&s, &h).await?;
+    if let Some(only_lab)=scope.lab() {
+        if v.get("lab_id").is_some_and(|value|!value.is_null() && value.as_i64()!=Some(only_lab)) {return Err(Error::forbidden());}
+        v["lab_id"]=json!(only_lab);
+    }
     let who = scope.actor();
-    let p = secret(&v, "password")?;
-    check_pass(p)?;
-    let pw = hash(&s, p.to_owned()).await?;
+    let p = zeroize::Zeroizing::new(secret(&v, "password")?.to_owned());
+    check_pass(&p)?;
+    let pw = hash(&s, p.as_str().to_owned()).await?;
     let mut tx = s.pool.begin().await?;
+    crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
     let role = v["role"].as_str().unwrap_or("member");
     let state = v["state"].as_str().unwrap_or("active");
@@ -278,15 +254,15 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
         .bind(department)
         .execute(&mut *tx)
         .await?;
-    replace_user_grants(&mut tx, id, &v).await?;
+    replace_user_grants(&mut tx, scope, false, id, &v).await?;
     audit(&mut tx, Some(who), "user.created", id).await?;
     tx.commit().await?;
-    crate::directory::provision_if_configured(&s, id, p, Some(&pw)).await;
+    crate::directory::provision_if_configured(&s, id, &p, Some(&pw)).await;
     Ok(Json(user_json(&s, id).await?))
 }
 pub async fn user_detail(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
     let scope = management_scope(&s, &h).await?;
-    let j:Value=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('group_ids',ARRAY(SELECT group_id FROM group_members WHERE user_id=p.id),'resource_ids',ARRAY(SELECT resource_id FROM user_grants WHERE user_id=p.id)) FROM public_users p WHERE p.id=$1 AND ($2::bigint IS NULL OR p.department_id=$2)").bind(id).bind(scope.department()).fetch_one(&s.pool).await?;
+    let j:Value=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('group_ids',ARRAY(SELECT m.group_id FROM group_members m JOIN resource_groups g ON g.id=m.group_id WHERE m.user_id=p.id AND ($2::bigint IS NULL OR g.department_id=$2)),'resource_ids',ARRAY(SELECT resource_id FROM user_grants WHERE user_id=p.id)) FROM public_users p WHERE p.id=$1 AND ($2::bigint IS NULL OR p.department_id=$2) AND ($3::bigint IS NULL OR (p.lab_id=$3 AND p.role='member' AND p.state<>'deleted' AND EXISTS(SELECT 1 FROM users admin JOIN labs l ON l.id=admin.lab_id AND l.department_id=admin.department_id AND l.active WHERE admin.id=$4 AND admin.role='lab_admin' AND admin.lab_id=$3 AND admin.department_id=$2 AND admin.state='active' AND (admin.expires_on IS NULL OR admin.expires_on>=(now() AT TIME ZONE 'UTC')::date))))").bind(id).bind(scope.department()).bind(scope.lab()).bind(scope.actor()).fetch_one(&s.pool).await?;
     Ok(Json(j))
 }
 pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
@@ -295,6 +271,9 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
     if scope.department().is_some() && (v.get("department_id").is_some() || v.get("role").is_some())
     {
         return Err(Error::forbidden());
+    }
+    if let Some(lab)=scope.lab() {
+        if v.get("lab_id").is_some_and(|v|v.as_i64()!=Some(lab)) {return Err(Error::forbidden());}
     }
     let role = v.get("role").map(|_| txt(&v, "role", 32)).transpose()?;
     if role.is_some_and(|r| !["admin", "department_admin", "member"].contains(&r)) {
@@ -319,6 +298,7 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
         Some(expiration(&v)?)
     };
     let mut tx = s.pool.begin().await?;
+    crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
     let owned = crate::management::target(&mut tx, scope, "users", id).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(993324)")
@@ -353,7 +333,7 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
         return Err(Error::forbidden());
     }
     if dept_changes && (owned != department || crossing_global) {
-        replace_user_grants(&mut tx, id, &json!({"resource_ids":[],"group_ids":[]})).await?;
+        replace_user_grants(&mut tx, scope, true, id, &json!({"resource_ids":[],"group_ids":[]})).await?;
         sqlx::query("UPDATE users SET lab_id=NULL WHERE id=$1")
             .bind(id)
             .execute(&mut *tx)
@@ -401,7 +381,7 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
             .execute(&mut *tx)
             .await?;
     }
-    replace_user_grants(&mut tx, id, &v).await?;
+    replace_user_grants(&mut tx, scope, false, id, &v).await?;
     ensure_admin(&mut tx).await?;
     audit(&mut tx, Some(who), "user.updated", id).await?;
     tx.commit().await?;
@@ -414,6 +394,7 @@ pub async fn delete_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>
         return Err(Error::conflict("不能删除当前管理员账号"));
     }
     let mut tx = s.pool.begin().await?;
+    crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
     crate::management::target(&mut tx, scope, "users", id).await?;
     if scope.department().is_some() {
@@ -442,7 +423,7 @@ pub async fn delete_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    replace_user_grants(&mut tx, id, &json!({"resource_ids":[],"group_ids":[]})).await?;
+    replace_user_grants(&mut tx, scope, true, id, &json!({"resource_ids":[],"group_ids":[]})).await?;
     ensure_admin(&mut tx).await?;
     audit(&mut tx, Some(who), "user.deleted", id).await?;
     tx.commit().await?;
@@ -452,6 +433,7 @@ pub async fn user_grants(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>
     let scope = management_scope(&s, &h).await?;
     let who = scope.actor();
     let mut tx = s.pool.begin().await?;
+    crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
     crate::management::target(&mut tx, scope, "users", id).await?;
     if scope.department().is_some() {
@@ -467,7 +449,7 @@ pub async fn user_grants(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-    replace_user_grants(&mut tx, id, &v).await?;
+    replace_user_grants(&mut tx, scope, false, id, &v).await?;
     audit(&mut tx, Some(who), "user.grants_updated", id).await?;
     tx.commit().await?;
     Ok(ok())
@@ -508,125 +490,6 @@ pub async fn patch_lab(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, 
 pub async fn delete_lab(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
     patch_lab(State(s), h, Path(id), Json(json!({"active":false}))).await
 }
-pub async fn create_group(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
-    let scope = management_scope(&s, &h).await?;
-    let who = scope.actor();
-    let mut tx = s.pool.begin().await?;
-    crate::management::check_actor(&mut tx, scope).await?;
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO resource_groups(name,description) VALUES($1,$2) RETURNING id",
-    )
-    .bind(txt(&v, "name", 160)?)
-    .bind(v["description"].as_str().unwrap_or(""))
-    .fetch_one(&mut *tx)
-    .await?;
-    let dep = crate::management::new_dep(scope, &v)?
-        .ok_or_else(|| Error::bad("新权限组必须选择所属部门"))?;
-    sqlx::query("UPDATE resource_groups SET department_id=$1 WHERE id=$2")
-        .bind(dep)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    replace_group(&mut tx, id, &v).await?;
-    audit(&mut tx, Some(who), "group.created", id).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"id":id})))
-}
-pub async fn patch_group(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
-    let scope = management_scope(&s, &h).await?;
-    let who = scope.actor();
-    if v.get("department_id").is_some() {
-        return Err(Error::bad("资源、组或课题组的所属部门不能从编辑表单更改"));
-    }
-    let mut tx = s.pool.begin().await?;
-    crate::management::check_actor(&mut tx, scope).await?;
-    crate::management::target(&mut tx, scope, "resource_groups", id).await?;
-    sqlx::query("UPDATE resource_groups SET name=COALESCE($1,name),description=COALESCE($2,description) WHERE id=$3 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["description"].as_str()).bind(id).fetch_one(&mut *tx).await?;
-    replace_group(&mut tx, id, &v).await?;
-    audit(&mut tx, Some(who), "group.updated", id).await?;
-    tx.commit().await?;
-    Ok(ok())
-}
-pub async fn delete_group(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
-    let scope = management_scope(&s, &h).await?;
-    let who = scope.actor();
-    let mut tx = s.pool.begin().await?;
-    crate::management::check_actor(&mut tx, scope).await?;
-    crate::management::target(&mut tx, scope, "resource_groups", id).await?;
-    sqlx::query("DELETE FROM resource_groups WHERE id=$1 RETURNING id")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-    audit(&mut tx, Some(who), "group.deleted", id).await?;
-    tx.commit().await?;
-    Ok(ok())
-}
-async fn replace_group(tx: &mut Tx<'_>, id: i64, v: &Value) -> Result<(), Error> {
-    let dep: Option<i64> =
-        sqlx::query_scalar("SELECT department_id FROM resource_groups WHERE id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_one(&mut **tx)
-            .await?;
-    if dep.is_none() {
-        if v.get("resource_ids").is_some() {
-            let prior: Vec<i64> =
-                sqlx::query_scalar("SELECT resource_id FROM group_grants WHERE group_id=$1")
-                    .bind(id)
-                    .fetch_all(&mut **tx)
-                    .await?;
-            if ids(v, "resource_ids")?.iter().any(|n| !prior.contains(n)) {
-                return Err(Error::bad("无部门资源只能直接授予无部门普通成员"));
-            }
-        }
-        if v.get("user_ids").is_some() {
-            let prior: Vec<i64> =
-                sqlx::query_scalar("SELECT user_id FROM group_members WHERE group_id=$1")
-                    .bind(id)
-                    .fetch_all(&mut **tx)
-                    .await?;
-            if ids(v, "user_ids")?.iter().any(|n| !prior.contains(n)) {
-                return Err(Error::bad("无部门旧组不能新增成员"));
-            }
-        }
-    }
-    crate::management::refs(
-        tx,
-        dep,
-        v,
-        &[("user_ids", "users"), ("resource_ids", "resources")],
-    )
-    .await?;
-    if v.get("user_ids").is_some() {
-        let users = ids(v, "user_ids")?;
-        sqlx::query("DELETE FROM group_members WHERE group_id=$1")
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
-        sqlx::query("INSERT INTO group_members(group_id,user_id) SELECT $1,unnest($2::bigint[])")
-            .bind(id)
-            .bind(users)
-            .execute(&mut **tx)
-            .await?;
-    }
-    if v.get("resource_ids").is_some() {
-        let r = ids(v, "resource_ids")?;
-        sqlx::query("DELETE FROM group_grants WHERE group_id=$1")
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
-        sqlx::query(
-            "INSERT INTO group_grants(group_id,resource_id) SELECT $1,unnest($2::bigint[])",
-        )
-        .bind(id)
-        .bind(r)
-        .execute(&mut **tx)
-        .await?;
-    }
-    Ok(())
-}
-pub async fn group_grants(s: State<App>, h: HeaderMap, p: Path<i64>, v: J) -> R {
-    patch_group(s, h, p, v).await
-}
 fn safe_url(v: &Value) -> Result<Option<&str>, Error> {
     match v.get("url") {
         None | Some(Value::Null) => Ok(None),
@@ -665,6 +528,7 @@ pub async fn create_resource(State(s): State<App>, h: HeaderMap, Json(v): J) -> 
     }
     let who = scope.actor();
     let mut tx = s.pool.begin().await?;
+    crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
     let k = txt(&v, "kind", 20)?;
     if !["application", "server"].contains(&k) {
@@ -689,6 +553,7 @@ pub async fn patch_resource(
     }
     let who = scope.actor();
     let mut tx = s.pool.begin().await?;
+    crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
     crate::management::target(&mut tx, scope, "resources", id).await?;
     if let Some(kind) = v["kind"].as_str() {
@@ -714,6 +579,7 @@ pub async fn delete_resource(State(s): State<App>, h: HeaderMap, Path(id): Path<
     }
     let who = scope.actor();
     let mut tx = s.pool.begin().await?;
+    crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
     crate::management::target(&mut tx, scope, "resources", id).await?;
     sqlx::query("DELETE FROM resources WHERE id=$1 RETURNING id")
@@ -816,7 +682,7 @@ pub async fn host_grants(State(s): State<App>, h: HeaderMap) -> R {
         .filter(|x| x.len() == 64)
         .ok_or_else(Error::unauth)?;
     let (id,server_home,global_home):(i64,Option<String>,Option<String>)=sqlx::query_as("SELECT r.id,r.linux_home_template,(SELECT linux_home_template FROM settings WHERE id=1) FROM resources r JOIN host_keys k ON k.resource_id=r.id WHERE r.active AND r.kind='server' AND k.token_digest=$1").bind(digest(t)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
-    let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',p.id,'credential_epoch',identity.auth_epoch,'username',p.username,'uid_number',p.uid_number,'gid_number',p.gid_number,'shell',p.effective_shell,'directory_home',p.home_directory,'unix_groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('name',d.name,'gid_number',d.gid_number) ORDER BY d.gid_number) FROM directory_groups d WHERE d.gid_number=p.gid_number OR d.member_uids ? p.username),'[]'::jsonb),'ssh_public_keys',ARRAY(SELECT k.public_key FROM ssh_keys k WHERE k.user_id=p.id ORDER BY k.id)) FROM public_users p JOIN users identity ON identity.id=p.id JOIN effective_grants g ON g.user_id=p.id WHERE g.resource_id=$1 AND p.uid_number IS NOT NULL AND p.gid_number IS NOT NULL AND p.state='active' AND (p.expires_on IS NULL OR p.expires_on >= (now() AT TIME ZONE 'UTC')::date) ORDER BY p.id").bind(id).fetch_all(&s.pool).await?;
+    let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',p.id,'credential_epoch',identity.auth_epoch,'username',p.username,'uid_number',p.uid_number,'gid_number',p.gid_number,'shell',p.effective_shell,'directory_home',p.home_directory,'unix_groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('name',d.name,'gid_number',d.gid_number) ORDER BY d.gid_number) FROM directory_groups d WHERE (d.provenance<>'resource_group' AND (d.gid_number=p.gid_number OR d.member_uids ? p.username)) OR EXISTS(SELECT 1 FROM group_resource_access ga JOIN resource_groups ag ON ag.id=ga.group_id WHERE ga.user_id=p.id AND ga.resource_id=$1 AND ag.posix_gid=d.gid_number)),'[]'::jsonb),'ssh_public_keys',ARRAY(SELECT k.public_key FROM ssh_keys k WHERE k.user_id=p.id ORDER BY k.id)) FROM public_users p JOIN users identity ON identity.id=p.id JOIN effective_grants g ON g.user_id=p.id WHERE g.resource_id=$1 AND p.uid_number IS NOT NULL AND p.gid_number IS NOT NULL AND p.state='active' AND (p.expires_on IS NULL OR p.expires_on >= (now() AT TIME ZONE 'UTC')::date) ORDER BY p.id").bind(id).fetch_all(&s.pool).await?;
     let users: Vec<Value> = rows
         .into_iter()
         .filter_map(|mut r| {

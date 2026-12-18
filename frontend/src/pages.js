@@ -23,6 +23,7 @@ import {
   adminRoutes,
   canVisitAdmin,
   isDepartmentAdmin,
+  isLabAdmin,
   roleLabel,
 } from "./roles.js";
 export const currentUser = (x) => x?.user ?? x;
@@ -83,7 +84,7 @@ export function shell(u, path, body) {
     nav(navs) +
     (visibleRoutes.length
       ? '<div class="navlabel">' +
-        (isDepartmentAdmin(u) ? "部门管理空间" : "管理空间") +
+        (isLabAdmin(u) ? "课题组管理空间" : isDepartmentAdmin(u) ? "部门管理空间" : "管理空间") +
         "</div>" +
         nav(visibleRoutes)
       : "") +
@@ -210,14 +211,16 @@ export async function authPage(path, token, suggestions = {}) {
       return closed("暂时无法验证邀请。请稍后重新打开管理员发给你的链接。");
     }
     const labs = entry.labs || [];
+    const fixedLab = labs.find((lab) => lab.id === entry.lab_id);
     return authShell(
       heading("MEMBERSHIP", "申请账号", "请填写资料，提交后由管理员审批。") +
         (entry.department_name
           ? '<p class="notice">受邀部门：' + esc(entry.department_name) + "</p>"
           : "") +
+        (fixedLab ? '<p class="notice">受邀课题组：' + esc(fixedLab.name) + "</p>" : "") +
         (!labs.length
           ? '<p class="notice">暂无可选课题组，请联系发出邀请的管理员。</p>'
-          : form("apply", requestFields(labs, allowedPrefill(suggestions, labs)), "提交申请")) +
+          : form("apply", requestFields(labs, allowedPrefill(suggestions, labs), !!fixedLab), "提交申请")) +
         '<div class="auth-foot">' +
         link("login", "返回登录", "ghost") +
         "</div>",

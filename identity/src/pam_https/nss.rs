@@ -154,7 +154,7 @@ fn load() -> Option<Arc<Cache>> {
         }
         u.groups.retain(|g| {
             ident(&g.name)
-                && system_id(g.gid_number)
+                && supp_gid(g.gid_number)
                 && !local_gnames.contains(&g.name)
                 && !local_gids.contains(&g.gid_number)
         });

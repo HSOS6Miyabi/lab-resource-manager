@@ -183,3 +183,40 @@ DROP TRIGGER IF EXISTS stamp_user_grant ON user_grants;CREATE TRIGGER stamp_user
 DROP TRIGGER IF EXISTS stamp_group_grant ON group_grants;CREATE TRIGGER stamp_group_grant BEFORE INSERT ON group_grants FOR EACH ROW EXECUTE FUNCTION stamp_grant_origin();
 CREATE OR REPLACE VIEW effective_grants AS SELECT ug.user_id,ug.resource_id FROM user_grants ug JOIN users u ON u.id=ug.user_id WHERE ug.origin_department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) AND resource_in_department(ug.resource_id,ug.origin_department_id)
 UNION SELECT gm.user_id,gg.resource_id FROM group_members gm JOIN users u ON gm.user_id=u.id JOIN resource_groups g ON g.id=gm.group_id JOIN group_grants gg ON gg.group_id=g.id WHERE g.department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) AND gg.origin_department_id IS NOT DISTINCT FROM g.department_id AND resource_in_department(gg.resource_id,gg.origin_department_id);
+
+-- Migrate sole-department permission groups to an actual many-to-many relation.
+-- Empty scopes are historical only; API never creates them.
+CREATE TABLE IF NOT EXISTS group_departments(
+ group_id BIGINT NOT NULL REFERENCES resource_groups(id) ON DELETE CASCADE,
+ department_id BIGINT NOT NULL REFERENCES departments(id),
+ PRIMARY KEY(group_id,department_id)
+);
+CREATE INDEX IF NOT EXISTS group_departments_scope ON group_departments(department_id,group_id);
+CREATE INDEX IF NOT EXISTS group_members_by_group ON group_members(group_id,user_id);
+INSERT INTO group_departments(group_id,department_id)
+ SELECT id,department_id FROM resource_groups WHERE department_id IS NOT NULL ON CONFLICT DO NOTHING;
+ALTER TABLE resource_groups ADD COLUMN IF NOT EXISTS posix_gid BIGINT UNIQUE REFERENCES directory_groups(gid_number)
+ CHECK(posix_gid BETWEEN 1000 AND 4294967294 AND posix_gid<>65534);
+
+CREATE OR REPLACE FUNCTION resource_available_to_group(r bigint,g bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
+ SELECT CASE WHEN EXISTS(SELECT 1 FROM group_departments gd WHERE gd.group_id=g)
+ THEN NOT EXISTS(SELECT 1 FROM group_departments gd WHERE gd.group_id=g AND NOT resource_in_department(r,gd.department_id))
+ ELSE resource_in_department(r,NULL) END $$;
+
+CREATE OR REPLACE VIEW public_resource_groups AS
+ SELECT g.id,g.name,g.description,g.department_id,g.posix_gid,
+ ARRAY(SELECT gd.department_id FROM group_departments gd WHERE gd.group_id=g.id ORDER BY gd.department_id) AS department_ids,
+ ARRAY(SELECT d.name FROM group_departments gd JOIN departments d ON d.id=gd.department_id WHERE gd.group_id=g.id ORDER BY gd.department_id) AS department_names,
+ (SELECT string_agg(d.name, ', ' ORDER BY gd.department_id) FROM group_departments gd JOIN departments d ON d.id=gd.department_id WHERE gd.group_id=g.id) AS department_name
+ FROM resource_groups g;
+CREATE OR REPLACE VIEW group_resource_access AS
+ SELECT gm.user_id,gg.resource_id,gm.group_id FROM group_members gm
+ JOIN users u ON u.id=gm.user_id JOIN group_grants gg ON gg.group_id=gm.group_id
+ WHERE u.role<>'admin' AND u.state<>'deleted'
+ AND (EXISTS(SELECT 1 FROM group_departments gd WHERE gd.group_id=gm.group_id AND gd.department_id=u.department_id)
+      OR (u.department_id IS NULL AND NOT EXISTS(SELECT 1 FROM group_departments gd WHERE gd.group_id=gm.group_id)))
+ AND resource_available_to_group(gg.resource_id,gm.group_id);
+CREATE OR REPLACE VIEW effective_grants AS
+ SELECT ug.user_id,ug.resource_id FROM user_grants ug JOIN users u ON u.id=ug.user_id
+ WHERE ug.origin_department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) AND resource_in_department(ug.resource_id,ug.origin_department_id)
+ UNION SELECT ga.user_id,ga.resource_id FROM group_resource_access ga;

@@ -1,0 +1,14 @@
+# Optional: portal-managed LDAP POSIX supplementary groups.
+# Use with compose.yaml and identity.compose.yaml; the latter mounts private IPC.
+services:
+  api:
+    environment:
+      LAB_IDENTITY_GROUP_SYNC_ENABLED: "true"
+  identity:
+    environment:
+      LAB_IDENTITY_GROUP_DN: "${LAB_IDENTITY_GROUP_DN:?dedicated LDAP POSIX group writer DN required}"
+      LAB_IDENTITY_GROUP_PASSWORD_FILE: /run/secrets/id_group_password
+      LAB_IDENTITY_GROUP_CONTAINER_DN: "${LAB_IDENTITY_GROUP_CONTAINER_DN:?dedicated LDAP group container DN required}"
+    secrets: [id_group_password]
+secrets:
+  id_group_password: {file: "${LAB_IDENTITY_GROUP_FILE:?host file owned by uid 10001 mode 0400 or 0600}"}

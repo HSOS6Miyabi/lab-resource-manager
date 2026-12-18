@@ -31,3 +31,7 @@ pub fn ident(name: &str) -> bool {
 pub fn system_id(id: u32) -> bool {
     (1000..=2_000_000_000).contains(&id)
 }
+// Native gid_t supports the full POSIX range except reserved IDs.
+pub fn supp_gid(id: u32) -> bool {
+    (1000..=u32::MAX - 1).contains(&id) && id != 65534
+}

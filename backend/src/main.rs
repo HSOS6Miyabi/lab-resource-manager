@@ -3,15 +3,18 @@ mod admin;
 mod core;
 mod directory;
 mod extensions;
+mod groups;
 #[cfg(feature = "sso")]
 #[path = "../../sso/backend_adapter.rs"]
 mod federation;
 mod homes;
 mod invitations;
+mod lab_admin;
 mod listing;
 mod management;
 mod pam;
 mod sites;
+mod group_directory;
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
     middleware::{self, Next},
@@ -98,6 +101,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .execute(&mut *tx)
         .await?;
     sqlx::raw_sql(include_str!("schema.sql"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::raw_sql(include_str!("group_directory.sql"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::raw_sql(include_str!("lab_admin.sql"))
         .execute(&mut *tx)
         .await?;
     #[cfg(feature = "sso")]
@@ -190,6 +199,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+    group_directory::start(s.clone());
     let api = Router::new()
         .route("/setup", get(accounts::setup_status).post(accounts::setup))
         .route("/auth/login", post(accounts::login))
@@ -220,6 +230,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             axum::routing::delete(accounts::del_key),
         )
         .route("/admin/applications", get(listing::applications))
+        .route(
+            "/admin/users/{id}/lab-administrator",
+            axum::routing::put(lab_admin::assign),
+        )
         .route("/admin/applications/{id}/defaults", get(admin::defaults))
         .route("/admin/applications/{id}/approve", post(admin::approve))
         .route("/admin/applications/{id}/reject", post(admin::reject))
@@ -259,15 +273,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/admin/groups",
-            get(listing::groups).post(admin::create_group),
+            get(listing::groups).post(groups::create),
         )
         .route(
             "/admin/groups/{id}",
-            axum::routing::patch(admin::patch_group).delete(admin::delete_group),
+            axum::routing::patch(groups::patch).delete(groups::delete),
         )
+        .route("/admin/groups/{id}/ldap-status", get(groups::ldap_status))
         .route(
             "/admin/groups/{id}/grants",
-            axum::routing::put(admin::group_grants),
+            axum::routing::put(groups::patch),
         )
         .route(
             "/admin/settings",

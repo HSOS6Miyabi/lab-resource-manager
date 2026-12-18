@@ -21,11 +21,25 @@ def main():
   assert get('group','lab_fixture_primary')==f'lab_fixture_primary:x:{gid}:{u}'
   assert get('group',more)==f'lab_fixture_secondary:x:{more}:{u}'
   got=get('initgroups',u); assert set(got.split()[1:])=={str(gid),str(more)},got
+  # A managed supplementary group keeps its name after a GID edit; it does
+  # not become the user's primary GID. Ignore nobody/root and old cached GIDs.
+  high=3400000001
+  changed=dict(member,groups=[member['groups'][0],{'name':'lab_fixture_secondary','gid_number':high},{'name':'other','gid_number':65534}])
+  write([changed])
+  assert get('passwd',u)==expected
+  assert get('group','lab_fixture_secondary')==f'lab_fixture_secondary:x:{high}:{u}'
+  assert get('group',high)==f'lab_fixture_secondary:x:{high}:{u}'
+  assert not get('group',more,2) and not get('group',65534,2)
+  got=get('initgroups',u); assert set(got.split()[1:])=={str(gid),str(high)},got
+  write([dict(member,groups=[member['groups'][0]])])
+  assert not get('group',high,2)
+  assert set(get('initgroups',u).split()[1:])=={str(gid)}
+  write([member,dict(member,name=local.pw_name,uid=local.pw_uid,home=local.pw_dir)])
   assert not get('passwd',local.pw_name,2) and not get('group','root',2)
   write([member],ttl=-2);assert not get('passwd',u,2)
   write([]);assert not get('passwd',u,2)
   write([member]);out.chmod(0o666);assert not get('passwd',u,2)
   write([member]);out.unlink();(d/'other').write_text(json.dumps({'expires_at':int(time.time())+120,'members':[member]}));out.symlink_to(d/'other')
   assert not get('passwd',u,2)
-  print(json.dumps({'ok':True,'entrypoint':'glibc getent -s lab','verified':['passwd exact uid/gid/home/shell','lookup by uid/name','group lookup by name/gid','true supplementary groups','local identity collision refused','privileged groups excluded','atomic revoke/lease expiry','writable/symlink cache refused'],'no_system_changes':True}))
+  print(json.dumps({'ok':True,'entrypoint':'glibc getent -s lab','verified':['passwd exact uid/gid/home/shell','lookup by uid/name','group lookup by name/gid','true supplementary groups','unsigned GID renumbering and removal without changing primary gid','local identity collision refused','privileged groups excluded','atomic revoke/lease expiry','writable/symlink cache refused'],'no_system_changes':True}))
 if __name__=='__main__':main()

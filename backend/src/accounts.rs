@@ -353,15 +353,20 @@ async fn snapshot(tx: &mut Tx<'_>, v: &Value, department: Option<i64>) -> Result
 pub async fn apply(
     State(s): State<App>,
     ConnectInfo(ip): ConnectInfo<SocketAddr>,
-    Json(v): J,
+    Json(mut v): J,
 ) -> R {
+    if !v.is_object() {return Err(Error::bad("申请信息格式无效"));}
     throttle(&s, format!("application:{}", ip.ip()), 40, 3600)?;
     if v.get("department_id").is_some() || v.get("department_name").is_some() {
         return Err(Error::bad("部门由邀请确定，不可填写"));
     }
     let mut tx = s.pool.begin().await?;
-    let (invite, dep, name, _) =
+    let (invite, dep, name, _, lab) =
         crate::invitations::checked(&mut tx, v["invite_token"].as_str()).await?;
+    if let Some(lab)=lab {
+        if v.get("lab_id").is_some_and(|value|!value.is_null() && value.as_i64()!=Some(lab)){return Err(Error::forbidden());}
+        v["lab_id"]=json!(lab);
+    }
     let mut form = snapshot(&mut tx, &v, Some(dep)).await?;
     form["department_id"] = json!(dep);
     form["department_name"] = json!(name);

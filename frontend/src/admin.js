@@ -18,9 +18,14 @@ import {
 } from "./ui.js";
 import { histItem } from "./pages.js";
 import { appsPage } from "./apps-console.js";
+import {
+  groupDepartments,
+  groupMetadata,
+  wireGroupMetadata,
+} from "./group-admin.js";
 import { grantPicker } from "./grant-picker.js";
 import { homeTemplateControl, wireHomeTemplate } from "./linux-home.js";
-import { isGlobalAdmin } from "./roles.js";
+import { isGlobalAdmin, isLabAdmin } from "./roles.js";
 import { displayGrid, allItems } from "./grid.js";
 import { settingsForm, identityForm } from "./service-settings.js";
 const nms = {
@@ -63,8 +68,9 @@ export async function adminPage(p, u, tab = "general") {
       audit: "审计日志",
     };
     const descriptions = {
-      users: "管理账号、角色和个人授权。",
-      groups: "用户组可批量授予资源权限。",
+      users: isLabAdmin(u) ? "管理本课题组成员与各自的授权。" : "管理账号、角色和个人授权。",
+      groups:
+        "对组批量授权。跨部门组由全局管理员管理，只能授予所有所属部门共有的资源。",
       resources: isGlobalAdmin(u)
         ? "管理服务器、应用及其所属部门。"
         : "此处仅查看已分配给本部门的资源。给成员或用户组授权，请使用对应管理页。",
@@ -108,13 +114,13 @@ export async function adminPage(p, u, tab = "general") {
                 })
               : '<div class="field"><label>受邀部门</label><p class="note">' +
                   esc(u.department_name || "本部门") +
-                  "</p></div>") + invitationBuilder(isGlobalAdmin(u) ? "" : u.department_id),
+                  "</p></div>") + invitationBuilder(isGlobalAdmin(u) ? "" : u.department_id, false, isLabAdmin(u) ? u.lab_id : ""),
             "复制申请链接",
           ) +
           '<a class="ghost" href="#/admin/invitations">管理已发链接</a></section>'
         : "") +
       '<div class="card">' +
-      displayGrid(k, scope, !isGlobalAdmin(u)) +
+      displayGrid(k, scope, !isGlobalAdmin(u), isLabAdmin(u)) +
       "</div>"
     );
   }
@@ -275,6 +281,8 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         value: v.email,
       }) +
       '<details class="profile-meta"><summary class="summary">课题组与学籍资料</summary><div class="cols">' +
+      (isLabAdmin(actor) ? '<p class="notice">所属课题组固定为 ' +
+        esc(labs.find((lab) => lab.id === actor.lab_id)?.name || "本课题组") + "。</p>" :
       field("lab_id", "所在课题组", {
         type: "select",
         value: v.lab_id ?? "",
@@ -290,7 +298,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
             )
             .map((l) => [l.id, l.name + (l.active === false ? "（已停用）" : "")]),
         ],
-      }) +
+      })) +
       field("student_level", "学生类别", {
         type: "select",
         value: v.student_level ?? "",
@@ -314,7 +322,9 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
               ["member", "成员"],
               ["department_admin", "部门管理员"],
               ["admin", "全局管理员"],
+              ...(v.role === "lab_admin" ? [["lab_admin", "课题组管理员"]] : []),
             ],
+            help: "课题组管理员在用户操作中授予；更换所属部门或课题组会撤销此角色。",
           }) +
           field("department_id", "所属部门", {
             type: "select",
@@ -360,7 +370,24 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
           value: v.instructions,
           help: "仅对获授权成员显示，例如主机地址、端口和连接步骤。",
         });
-    if ((k === "groups" || k === "labs") && isGlobalAdmin(actor)) {
+    if (k === "groups") {
+      const global = isGlobalAdmin(actor);
+      if (
+        !global &&
+        n &&
+        (groupDepartments(v).length !== 1 ||
+          groupDepartments(v)[0] !== actor.department_id)
+      )
+        throw Error("你只能编辑本部门的单部门用户组。");
+      out += groupMetadata(
+        v,
+        global ? await allItems("/admin/departments") : [],
+        actor,
+        global,
+        !!n,
+      );
+    }
+    if (k === "labs" && isGlobalAdmin(actor)) {
       const deps = await allItems("/admin/departments");
       out += n
         ? '<p class="note">所属部门：' +
@@ -493,31 +520,44 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
     // If no actual choice changes, omit lab_id rather than erasing history.
     f.dataset.originalLab = l.value;
   }
-  if (k === "users" && !isGlobalAdmin(actor)) {
+  if (k === "users" && !isGlobalAdmin(actor) && !isLabAdmin(actor)) {
     const lab = d.querySelector("[name=lab_id]");
     if (lab) lab.form.dataset.originalLab = lab.value;
   }
   if (k === "resources") wireHomeTemplate(d);
+  if (k === "groups") wireGroupMetadata(d.querySelector("form"));
   return d;
 }
-export async function grantsDialog(k, n) {
+export async function grantsDialog(k, n, actor) {
   const o =
     k === "users"
       ? await api("/admin/users/" + id(n))
       : { items: document.querySelector("lab-data-grid")?.rows || [] };
   const v =
     k === "users" ? o : arr(o).find((j) => String(j.id) === String(n)) || {};
+  const deps = k === "groups" ? groupDepartments(v) : [];
+  if (
+    k === "groups" &&
+    !isGlobalAdmin(actor) &&
+    (deps.length !== 1 || deps[0] !== actor.department_id)
+  )
+    throw Error("你只能给本部门的单部门用户组授权。");
   return modal(
     k === "users" ? "成员授权" : "用户组授权",
-    form(
+    (k === "groups" && isLabAdmin(actor)
+      ? '<p class="notice">此处只调整本课题组的成员。资源授权对这个用户组的全部成员生效。</p>'
+      : "") + form(
       "grants",
       hide("_id", n) +
         hide("_type", k) +
         "<fieldset><legend>直接授予的资源</legend>" +
+        (k === "groups" && deps.length > 1
+          ? '<p class="group-resource-note">只列出同时分配给该组所有所属部门的资源。找不到资源时，请先调整资源的所属部门。</p>'
+          : "") +
         grantPicker(
           "resource_ids",
           v.resource_ids || [],
-          v.department_id ?? null,
+          k === "groups" ? deps : (v.department_id ?? null),
         ) +
         "</fieldset>" +
         (k === "users"
@@ -529,11 +569,7 @@ export async function grantsDialog(k, n) {
             ) +
             "</fieldset>"
           : "<fieldset><legend>组内成员</legend>" +
-            grantPicker(
-              "user_ids",
-              v.user_ids || v.member_ids || [],
-              v.department_id ?? null,
-            ) +
+            grantPicker("user_ids", v.user_ids || v.member_ids || [], deps) +
             "</fieldset>"),
       "保存授权",
     ),

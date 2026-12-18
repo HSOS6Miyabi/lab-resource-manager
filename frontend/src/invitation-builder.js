@@ -1,11 +1,11 @@
 import { esc, field, levels } from "./ui.js";
 import { allItems } from "./grid.js";
 
-export function invitationBuilder(fixedDepartment = "", open = false) {
+export function invitationBuilder(fixedDepartment = "", open = false, fixedLab = "") {
   return (
     '<details class="invitation-prefill" data-prefill-builder data-fixed-department="' +
     esc(fixedDepartment ?? "") +
-    '"' +
+    '" data-fixed-lab="' + esc(fixedLab ?? "") + '"' +
     (open ? " open" : "") +
     "><summary>预填申请字段（可选）</summary>" +
     '<div class="prefill-body"><p class="muted">这些默认值会随链接分享；申请人可以修改。姓名、邮箱和学号不会写入链接。</p><div class="cols">' +
@@ -64,6 +64,10 @@ async function loadLabs(d) {
     status = d.querySelector("[data-prefill-lab-status]");
   select.replaceChildren(new Option("不预填", ""));
   select.disabled = true;
+  if (d.dataset.fixedLab) {
+    status.textContent = "课题组由邀请权限固定，申请人不可更改。";
+    return;
+  }
   status.textContent = dep
     ? "正在读取本部门课题组…"
     : "选定受邀部门后，可预填该部门的课题组。";

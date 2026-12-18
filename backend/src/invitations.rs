@@ -31,17 +31,17 @@ pub async fn create(
         .fetch_one(&mut *tx)
         .await?;
     let t = token();
-    let(id,expires):(i64,DateTime<Utc>)=sqlx::query_as("INSERT INTO invitations(digest,department_id,created_by,expires_at) VALUES($1,$2,$3,now()+$4::double precision*interval '1 day') RETURNING id,expires_at").bind(digest(&t)).bind(dep).bind(sc.actor()).bind(days as f64).fetch_one(&mut *tx).await?;
+    let(id,expires):(i64,DateTime<Utc>)=sqlx::query_as("INSERT INTO invitations(digest,department_id,created_by,expires_at,lab_id) VALUES($1,$2,$3,now()+$4::double precision*interval '1 day',$5) RETURNING id,expires_at").bind(digest(&t)).bind(dep).bind(sc.actor()).bind(days as f64).bind(sc.lab()).fetch_one(&mut *tx).await?;
     sqlx::query("INSERT INTO audit(actor_id,action,target,department_id) VALUES($1,'invitation.created',$2,$3)").bind(sc.actor()).bind(id.to_string()).bind(dep).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"id":id,"token":t,"url":format!("{}#apply={}",site.root_url(),t),"department_id":dep,"department_name":name,"expires_at":expires}),
+        json!({"id":id,"token":t,"url":format!("{}#apply={}",site.root_url(),t),"department_id":dep,"department_name":name,"lab_id":sc.lab(),"expires_at":expires}),
     ))
 }
 pub async fn checked(
     tx: &mut Tx<'_>,
     t: Option<&str>,
-) -> Result<(i64, i64, String, DateTime<Utc>), Error> {
+) -> Result<(i64, i64, String, DateTime<Utc>, Option<i64>), Error> {
     let t = t
         .filter(|s| {
             s.len() == 64
@@ -49,13 +49,17 @@ pub async fn checked(
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
         .ok_or_else(|| Error::new(403, "invite_required", "请使用管理员提供的邀请链接"))?;
-    let row:Option<(i64,i64,String,DateTime<Utc>,bool,bool)>=sqlx::query_as("SELECT i.id,i.department_id,d.name,i.expires_at,i.expires_at<=now(),i.revoked_at IS NOT NULL FROM invitations i JOIN departments d ON d.id=i.department_id WHERE i.digest=$1 FOR UPDATE OF i").bind(digest(t)).fetch_optional(&mut **tx).await?;
-    match row {
-        None => Err(Error::new(404, "invite_invalid", "邀请链接无效")),
-        Some((_, _, _, _, _, true)) => Err(Error::new(410, "invite_revoked", "邀请链接已撤销")),
-        Some((_, _, _, _, true, _)) => Err(Error::new(410, "invite_expired", "邀请链接已过期")),
-        Some((id, d, n, e, _, _)) => Ok((id, d, n, e)),
+    let row:Option<(i64,i64,String,DateTime<Utc>,bool,bool,Option<i64>)>=sqlx::query_as("SELECT i.id,i.department_id,d.name,i.expires_at,i.expires_at<=now(),i.revoked_at IS NOT NULL,i.lab_id FROM invitations i JOIN departments d ON d.id=i.department_id WHERE i.digest=$1 FOR UPDATE OF i").bind(digest(t)).fetch_optional(&mut **tx).await?;
+    let (id,d,n,e,expired,revoked,lab)=row.ok_or_else(||Error::new(404,"invite_invalid","邀请链接无效"))?;
+    if revoked {return Err(Error::new(410,"invite_revoked","邀请链接已撤销"));}
+    if expired {return Err(Error::new(410,"invite_expired","邀请链接已过期"));}
+    if let Some(lab)=lab {
+        let found:Option<i64>=sqlx::query_scalar("SELECT id FROM labs WHERE id=$1 AND department_id=$2 AND active FOR SHARE")
+            .bind(lab).bind(d).fetch_optional(&mut **tx).await?;
+        if found.is_none(){return Err(Error::new(410,"invite_lab_inactive","邀请所属课题组已停用或变更"));}
     }
+    Ok((id,d,n,e,lab))
+
 }
 pub async fn resolve(
     State(s): State<App>,
@@ -64,18 +68,18 @@ pub async fn resolve(
 ) -> R {
     throttle(&s, format!("invite:{}", ip.ip()), 180, 60)?;
     let mut tx = s.pool.begin().await?;
-    let (_, dep, name, exp) = checked(&mut tx, v["token"].as_str()).await?;
-    let labs:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name) FROM labs WHERE active AND department_id=$1 ORDER BY name,id").bind(dep).fetch_all(&mut *tx).await?;
+    let (_, dep, name, exp, lab) = checked(&mut tx, v["token"].as_str()).await?;
+    let labs:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name) FROM labs WHERE active AND department_id=$1 AND ($2::bigint IS NULL OR id=$2) ORDER BY name,id").bind(dep).bind(lab).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"department_id":dep,"department_name":name,"labs":labs,"expires_at":exp}),
+        json!({"department_id":dep,"department_name":name,"lab_id":lab,"labs":labs,"expires_at":exp}),
     ))
 }
 pub async fn revoke(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
     let sc = management_scope(&s, &h).await?;
     let mut tx = s.pool.begin().await?;
     management::check_actor(&mut tx, sc).await?;
-    let d:i64=sqlx::query_scalar("UPDATE invitations SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1 AND ($2::bigint IS NULL OR department_id=$2) RETURNING department_id").bind(id).bind(sc.department()).fetch_one(&mut *tx).await?;
+    let d:i64=sqlx::query_scalar("UPDATE invitations SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1 AND ($2::bigint IS NULL OR department_id=$2) AND ($3::bigint IS NULL OR lab_id=$3) RETURNING department_id").bind(id).bind(sc.department()).bind(sc.lab()).fetch_one(&mut *tx).await?;
     sqlx::query("INSERT INTO audit(actor_id,action,target,department_id) VALUES($1,'invitation.revoked',$2,$3)").bind(sc.actor()).bind(id.to_string()).bind(d).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(ok())

@@ -6,7 +6,10 @@ export const isDepartmentAdmin = (u) =>
   u?.role === "department_admin" &&
   Number.isSafeInteger(u.department_id) &&
   u.department_id > 0;
-export const isManager = (u) => isGlobalAdmin(u) || isDepartmentAdmin(u);
+export const isLabAdmin = (u) => u?.role === "lab_admin" &&
+  Number.isSafeInteger(u.department_id) && u.department_id > 0 &&
+  Number.isSafeInteger(u.lab_id) && u.lab_id > 0;
+export const isManager = (u) => isGlobalAdmin(u) || isDepartmentAdmin(u) || isLabAdmin(u);
 export const adminRoutes = [
   ["admin/applications", "check"],
   ["admin/invitations", "key"],
@@ -32,7 +35,7 @@ const departmentRoutes = new Set([
 ]);
 export const canVisitAdmin = (u, path) =>
   adminRoutes.some(([p]) => p === path) &&
-  (isGlobalAdmin(u) || (isDepartmentAdmin(u) && departmentRoutes.has(path)));
+  (isGlobalAdmin(u) || ((isDepartmentAdmin(u) || isLabAdmin(u)) && departmentRoutes.has(path)));
 export const managerLanding = (u) =>
   canVisitAdmin(u, "admin/applications") ? "admin/applications" : "resources";
 export const roleLabel = (u) =>
@@ -40,4 +43,4 @@ export const roleLabel = (u) =>
     ? "全局管理员"
     : isDepartmentAdmin(u)
       ? "部门管理员"
-      : "成员";
+      : isLabAdmin(u) ? "课题组管理员" : "成员";

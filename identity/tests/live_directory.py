@@ -124,10 +124,33 @@ def main():
    expect(bs('alice',uidpw),200,'original_password_LDAPS_bind');expect(bs('alice','synthetic-wrong'),401,'invalid');expect(bs('missing','synthetic-wrong'),401,'unknown')
    change=lambda pw,new:get('/v1/change-password','POST',{'username':'alice','current_password':pw,'new_password':new},token,tmp/'ipc/auth.sock')
    expect(change('synthetic-wrong',newpw),401,'wrong_old');expect(change(uidpw,newpw),200,'RFC3062_modify');expect(bs('alice',newpw),200,'new_password');expect(bs('alice',uidpw),401,'old_password_invalidated')
-  # Read and compare exported IDs, groups and the synthetic SMB verifier entirely in memory.
-  result=check_run([str(bindir/'ldapsearch'),'-LLL','-x','-H',uri,'-D',admin,'-y',str(cred),'-b',SFX,'(uid=alice)','uidNumber','gidNumber','sambaSID','sambaNTPassword'],env=ev)
-  for needle in [b'uidNumber: 14001',b'gidNumber: 14000',b'sambaSID: S-1-5-21-111-222-333-1801',b'sambaNTPassword: 17EC710CA587856FC14DAB51EFA3B696']:assert needle in result
-  group=check_run([str(bindir/'ldapsearch'),'-LLL','-x','-H',uri,'-D',admin,'-y',str(cred),'-b',SFX,'(cn=research)','memberUid'],env=ev)
-  assert b'memberUid: alice' in group and b'memberUid: bo' in group
-  print(json.dumps({'ok':True,'slapd':'real-loopback-LDAPS','schema':'Debian OpenLDAP POSIX + upstream Samba','added_entries':3,'identities':2,'preserved':['uid','uidNumber','gidNumber','primaryGroup','memberUid','sambaSID','opaque_sambaNTPassword'],'credential_transport':('direct-handler-only; UDS not exercised' if a.bind_test_bin else 'UDS end-to-end'),'passed':['bearerAuth','boundedSourceID','sourceSealMismatch','preflightSchemaFailure','transactionAndReadback','oneShotPlan','unixOnlyPasswordEndpoint','originalPasswordBind','uniformInvalidCredentials','ownerPasswordModify','invalidatedOldPassword','delegatedPOSIXProvision','idempotentNoReset','unrelatedIdConflict']+(['profileReadback','keyBaselineMismatchPreservesKeys','wrongUidRejected','dedicatedRecoveryBearer','mailRecoveryLDAPRebind','nativeRfc5805Txn','nativeLiveDnAndUidConflict'] if a.bind_test_bin else []),'not_exercised':['Synology DSM','SMB logon','Windows RDP','Linux sshd session']},separators=(',',':')))
+  # These are exact authoritative LDAPS readbacks, not proofs of a live SMB
+  # login. Keep even synthetic password-verifier values out of test evidence.
+  def attributes(dn,*fields):
+   out=check_run([str(bindir/'ldapsearch'),'-LLL','-o','ldif-wrap=no','-x','-H',uri,
+                  '-D',admin,'-y',str(cred),'-b',dn,'-s','base','(objectClass=*)',*fields],env=ev)
+   values={}
+   for value in out.splitlines():
+    name,split,val=value.partition(b': ')
+    if split:
+     values.setdefault(name.lower(),[]).append(val)
+   assert values.get(b'dn')==[dn.encode()],'exact fixture entry expected'
+   return values
+  alice=attributes('uid=alice,cn=users,'+SFX,'uidNumber','gidNumber',
+                   'sambaSID','sambaPrimaryGroupSID','sambaNTPassword')
+  assert alice[b'uidnumber']==[b'14001'] and alice[b'gidnumber']==[b'14000']
+  assert alice[b'sambasid']==[b'S-1-5-21-111-222-333-1801']
+  assert alice[b'sambantpassword']==[b'17EC710CA587856FC14DAB51EFA3B696']
+  research=attributes('cn=research,cn=groups,'+SFX,'objectClass','gidNumber',
+                      'sambaSID','sambaGroupType','memberUid')
+  assert b'sambaGroupMapping' in research[b'objectclass']
+  assert research[b'sambasid']==[b'S-1-5-21-111-222-333-1800']
+  assert research[b'sambagrouptype']==[b'2']
+  assert alice[b'sambaprimarygroupsid']==research[b'sambasid']
+  assert research[b'gidnumber']==alice[b'gidnumber'] and set(research[b'memberuid'])=={b'alice',b'bo'}
+  bo=attributes('uid=bo,cn=users,'+SFX,'uidNumber','gidNumber','sambaSID','sambaPrimaryGroupSID')
+  assert bo[b'uidnumber']==[b'14002'] and bo[b'gidnumber']==research[b'gidnumber']
+  assert bo[b'sambasid']==[b'S-1-5-21-111-222-333-1802']
+  assert b'sambaprimarygroupsid' not in bo,'no primary group SID should be invented from gidNumber'
+  print(json.dumps({'ok':True,'slapd':'real-loopback-LDAPS','schema':'Debian OpenLDAP POSIX + upstream Samba','added_entries':3,'identities':2,'preserved':['uid','uidNumber','gidNumber','primaryGroup','memberUid','Samba account sambaSID','Samba group sambaSID / sambaGroupType','sambaPrimaryGroupSID matches Samba group','missing sambaPrimaryGroupSID stays missing','opaque_sambaNTPassword'],'credential_transport':('direct-handler-only; UDS not exercised' if a.bind_test_bin else 'UDS end-to-end'),'passed':['bearerAuth','boundedSourceID','sourceSealMismatch','preflightSchemaFailure','transactionAndReadback','oneShotPlan','unixOnlyPasswordEndpoint','originalPasswordBind','uniformInvalidCredentials','ownerPasswordModify','invalidatedOldPassword','delegatedPOSIXProvision','idempotentNoReset','unrelatedIdConflict']+(['profileReadback','keyBaselineMismatchPreservesKeys','wrongUidRejected','dedicatedRecoveryBearer','mailRecoveryLDAPRebind','nativeRfc5805Txn','nativeLiveDnAndUidConflict'] if a.bind_test_bin else []),'not_exercised':['Synology DSM','SMB logon','Windows RDP','Linux sshd session']},separators=(',',':')))
 if __name__=='__main__':main()

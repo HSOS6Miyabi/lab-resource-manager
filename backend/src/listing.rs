@@ -71,7 +71,8 @@ impl Dataset {
  Self::Invitations=>("public_invitations","to_jsonb(t)",&["id","department_id","department_name","created_at","created_by","expires_at","revoked_at","uses","status"]),
  Self::Departments=>("departments","to_jsonb(t)",&["id","name","description","created_at"]),
  Self::Apps=>("applications","to_jsonb(t)",AF),Self::MyApps=>("applications","to_jsonb(t)-'decided_by'",AF),
- Self::Users=>("public_users","to_jsonb(t)",UF),Self::Groups=>("resource_groups","to_jsonb(t)||jsonb_build_object('user_ids',ARRAY(SELECT user_id FROM group_members m WHERE m.group_id=t.id ORDER BY user_id),'resource_ids',ARRAY(SELECT resource_id FROM group_grants g WHERE g.group_id=t.id ORDER BY resource_id))",&["id","name","description","department_id","department_name"]),
+
+ Self::Users=>("public_users","to_jsonb(t)",UF),Self::Groups=>("public_resource_groups","to_jsonb(t)||jsonb_build_object('user_ids',ARRAY(SELECT user_id FROM group_members m WHERE m.group_id=t.id ORDER BY user_id),'resource_ids',ARRAY(SELECT resource_id FROM group_grants g WHERE g.group_id=t.id ORDER BY resource_id))",&["id","name","description","department_id","department_name","posix_gid"]),
  Self::Resources|Self::MyResources=>("public_resources","to_jsonb(t)",RF),Self::Labs=>("labs","to_jsonb(t)",&["id","name","active","department_id","department_name"]),
  Self::Audit=>("audit","to_jsonb(t)",&["id","occurred_at","actor_id","action","target","department_id"])}
     }
@@ -80,7 +81,7 @@ impl Dataset {
         if k == "department_name" && matches!(self, Self::Apps | Self::MyApps) {
             return "(t.snapshot->>'department_name')".into();
         }
-        if k == "department_name" && matches!(self, Self::Groups | Self::Labs) {
+        if k == "department_name" && matches!(self, Self::Labs) {
             return "(SELECT name FROM departments dn WHERE dn.id=t.department_id)".into();
         }
         if matches!(self, Self::Resources | Self::MyResources) && k == "department_id" {
@@ -110,8 +111,11 @@ impl Dataset {
     }
 }
 async fn page(s: &App, d: Dataset, uid: Option<i64>, p: Params) -> R {
+    scoped_page(s,d,uid,None,p).await
+}
+async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)>,p:Params)->R {
     let (rel, base, fields) = d.spec();
-    let row=match d{Dataset::Resources if uid.is_some()=>format!("(to_jsonb(t)-\x27department_ids\x27)||jsonb_build_object(\x27department_ids\x27,ARRAY[{}::bigint],\x27can_edit\x27,false)",uid.unwrap()),Dataset::Resources=>"to_jsonb(t)||jsonb_build_object(\x27can_edit\x27,true)".into(),Dataset::MyResources=>"to_jsonb(t)-\x27department_ids\x27".into(),Dataset::Apps|Dataset::MyApps=>format!("({base})||jsonb_build_object('department_name',t.snapshot->>'department_name')"),Dataset::Groups|Dataset::Labs=>format!("({base})||jsonb_build_object('department_name',(SELECT name FROM departments dl WHERE dl.id=t.department_id))"),_=>base.to_owned()};
+    let row=match d{Dataset::Resources if uid.is_some()=>format!("(to_jsonb(t)-\x27department_ids\x27)||jsonb_build_object(\x27department_ids\x27,ARRAY[{}::bigint],\x27can_edit\x27,false)",uid.unwrap()),Dataset::Resources=>"to_jsonb(t)||jsonb_build_object(\x27can_edit\x27,true)".into(),Dataset::MyResources=>"to_jsonb(t)-\x27department_ids\x27".into(),Dataset::Groups if lab_scope.is_some()=>format!("({base}) || jsonb_build_object('user_ids',ARRAY(SELECT gm.user_id FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=t.id AND u.role='member' AND u.state<>'deleted' AND u.department_id=t.department_id AND u.lab_id={} ORDER BY gm.user_id))",lab_scope.unwrap().1),Dataset::Apps|Dataset::MyApps=>format!("({base})||jsonb_build_object('department_name',t.snapshot->>'department_name')"),Dataset::Labs=>format!("({base})||jsonb_build_object('department_name',(SELECT name FROM departments dl WHERE dl.id=t.department_id))"),_=>base.to_owned()};
     let parse = |k: &str, def: i64, max: i64| -> Result<i64, Error> {
         p.get(k)
             .map(|v| {
@@ -155,6 +159,35 @@ async fn page(s: &App, d: Dataset, uid: Option<i64>, p: Params) -> R {
             q.push(" AND t.department_id=").push_bind(dep);
         }
     }
+    if let Some((actor, lab))=lab_scope {
+        q.push(" AND EXISTS(SELECT 1 FROM users u JOIN labs l ON l.id=u.lab_id AND l.department_id=u.department_id AND l.active WHERE u.id=")
+            .push_bind(actor).push(" AND u.lab_id=").push_bind(lab)
+            .push(" AND u.department_id=").push_bind(uid).push(" AND u.role='lab_admin' AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date))");
+        match d {
+            Dataset::Apps => {
+                q.push(" AND t.snapshot->'lab_id'=to_jsonb(").push_bind(lab).push("::bigint)")
+                .push(" AND t.owner_id IS DISTINCT FROM ").push_bind(actor)
+                .push(" AND (t.kind='new' OR EXISTS(SELECT 1 FROM users target WHERE target.id=t.owner_id AND target.department_id=t.department_id AND target.lab_id=").push_bind(lab)
+                .push(" AND target.role='member' AND target.state<>'deleted'))");
+            }
+            Dataset::Users => {q.push(" AND t.lab_id=").push_bind(lab).push(" AND t.role='member'");}
+            Dataset::Audit => {
+                // Avoid exposing numeric targets from other labs via department-wide audit.
+                q.push(" AND t.actor_id=").push_bind(actor).push(" AND (
+                   t.action IN ('group.created','group.updated','group.deleted','lab.created','lab.updated','invitation.created','invitation.revoked')
+                   OR (t.action IN ('user.created','user.updated','user.deleted','user.grants_updated')
+                       AND EXISTS(SELECT 1 FROM users target WHERE target.id::text=t.target AND target.lab_id=").push_bind(lab)
+                   .push(" AND target.department_id=t.department_id AND target.role='member'))
+                   OR (t.action IN ('application.approved','application.rejected')
+                       AND EXISTS(SELECT 1 FROM applications app WHERE app.id::text=t.target AND app.department_id=t.department_id
+                        AND app.snapshot->'lab_id'=to_jsonb(").push_bind(lab)
+                   .push("::bigint) AND (app.owner_id IS NULL OR EXISTS(SELECT 1 FROM users target WHERE target.id=app.owner_id AND target.lab_id=").push_bind(lab)
+                   .push(" AND target.department_id=t.department_id AND target.role='member')))))");
+            }
+            Dataset::Invitations => {q.push(" AND EXISTS(SELECT 1 FROM invitations iv WHERE iv.id=t.id AND iv.lab_id=").push_bind(lab).push(")");}
+            _ => {}
+        }
+    }
     if matches!(d, Dataset::Resources) {
         if let Some(dept) = uid {
             q.push(" AND ")
@@ -179,6 +212,17 @@ async fn page(s: &App, d: Dataset, uid: Option<i64>, p: Params) -> R {
         if ["page", "page_size", "sort", "order", "q"].contains(&k.as_str()) {
             continue;
         }
+        if k == "filter.department_ids" && matches!(d, Dataset::Users|Dataset::Resources) {
+            let deps=v.split(',').map(|id| id.parse::<i64>().ok().filter(|x| *x>0)
+                .ok_or_else(|| Error::bad("部门编号无效"))).collect::<Result<Vec<_>,_>>()?;
+            if deps.len()>2000 {return Err(Error::bad("部门筛选项过多"));}
+            if matches!(d,Dataset::Users) {
+                q.push(" AND t.role<>'admin' AND t.department_id=ANY(").push_bind(deps).push("::bigint[])");
+            } else {
+                q.push(" AND t.department_ids @> ").push_bind(deps).push("::bigint[]");
+            }
+            continue;
+        }
         let field = k
             .strip_prefix("filter.")
             .filter(|f| fields.contains(f))
@@ -187,7 +231,7 @@ async fn page(s: &App, d: Dataset, uid: Option<i64>, p: Params) -> R {
             return Err(Error::bad("筛选条件过长"));
         }
         if field == "department_id" && v == "unassigned" {
-            if matches!(d, Dataset::Resources | Dataset::MyResources) {
+            if matches!(d, Dataset::Resources | Dataset::MyResources | Dataset::Groups) {
                 q.push(" AND cardinality(t.department_ids)=0");
             } else if matches!(d, Dataset::Users) {
                 q.push(" AND t.department_id IS NULL AND t.role<>'admin'");
@@ -196,7 +240,7 @@ async fn page(s: &App, d: Dataset, uid: Option<i64>, p: Params) -> R {
             }
             continue;
         }
-        if field == "department_id" && matches!(d, Dataset::Resources | Dataset::MyResources) {
+        if field == "department_id" && matches!(d, Dataset::Resources | Dataset::MyResources | Dataset::Groups) {
             let z = v.parse::<i64>().map_err(|_| Error::bad("部门编号无效"))?;
             q.push(" AND ").push_bind(z).push("=ANY(t.department_ids)");
             continue;
@@ -229,6 +273,7 @@ async fn page(s: &App, d: Dataset, uid: Option<i64>, p: Params) -> R {
             "lab_id",
             "enrollment_year",
             "uid_number",
+            "posix_gid",
         ]
         .contains(&field)
         {
@@ -299,11 +344,14 @@ macro_rules! scoped {
     ($f:ident,$d:ident) => {
         pub async fn $f(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>) -> R {
             let scope = management_scope(&s, &h).await?;
-            page(&s, Dataset::$d, scope.department(), p).await
+            scoped_page(&s,Dataset::$d,scope.department(),scope.lab().map(|l|(scope.actor(),l)),p).await
         }
     };
 }
-scoped!(applications, Apps);
+pub async fn applications(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>)->R {
+    let scope=management_scope(&s,&h).await?;
+    scoped_page(&s,Dataset::Apps,scope.department(),scope.lab().map(|l|(scope.actor(),l)),p).await
+}
 scoped!(invitations, Invitations);
 scoped!(users, Users);
 adm!(departments, Departments);

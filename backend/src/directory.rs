@@ -73,6 +73,34 @@ async fn authorized_request(path: &str, body: Value, token_name: &str) -> Result
     }
     Ok(v)
 }
+/// A revision-fenced group call cannot use HTTP/TCP or follow a redirect.
+pub(crate) async fn group_sync(body: Vec<u8>) -> Result<Vec<u8>, Error> {
+    let t = internal_token("LAB_IDENTITY_TOKEN_FILE").await?;
+    let mut resp = client()?
+        .post("http://localhost/v1/group-sync")
+        .bearer_auth(t)
+        .header("content-type", "application/json")
+        .timeout(Duration::from_secs(20))
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| unavailable())?;
+    if resp.status().as_u16() == 409 {
+        return Err(Error::conflict("目录权限组状态冲突"));
+    }
+    if resp.status().as_u16() != 200 {
+        return Err(unavailable());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| unavailable())? {
+        if bytes.len() + chunk.len() > 2048 {
+            return Err(unavailable());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 pub async fn verify_login(username: &str, password: &str) -> Result<bool, Error> {
     match request("bind", json!({"username":username,"password":password})).await {
         Ok(_) => Ok(true),
@@ -98,6 +126,15 @@ async fn inspect(tx: &mut Tx<'_>, v: &Value, write: bool) -> Result<(), Error> {
             .as_i64()
             .filter(|x| (1..=4294967294).contains(x))
             .ok_or_else(|| Error::bad("GID 超出范围"))?;
+        if sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM directory_groups WHERE gid_number=$1 AND provenance='resource_group')",
+        )
+        .bind(gid)
+        .fetch_one(&mut **tx)
+        .await?
+        {
+            return Err(Error::conflict("导入账号主组 GID 与门户权限组冲突"));
+        }
         let mail = u["email"].as_str().filter(|x| !x.is_empty());
         if mail.is_some_and(|x| !email(x)) {
             return Err(Error::bad("目录邮箱格式无效"));
@@ -133,7 +170,7 @@ async fn inspect(tx: &mut Tx<'_>, v: &Value, write: bool) -> Result<(), Error> {
         let gid = g["gid_number"]
             .as_i64()
             .ok_or_else(|| Error::bad("目录组 GID 无效"))?;
-        let conflict:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM directory_groups WHERE (gid_number=$1 OR name=$2) AND NOT (gid_number=$1 AND name=$2))").bind(gid).bind(name).fetch_one(&mut **tx).await?;
+        let conflict:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM directory_groups WHERE (gid_number=$1 OR name=$2) AND (provenance='resource_group' OR NOT (gid_number=$1 AND name=$2)))").bind(gid).bind(name).fetch_one(&mut **tx).await?;
         if conflict {
             return Err(Error::conflict("目录组名称或 GID 冲突"));
         }
@@ -155,6 +192,7 @@ pub async fn preflight(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let data = request("preflight", json!({"source_id":source})).await?;
     let plan = txt(&data, "plan_id", 200)?;
     let mut tx = s.pool.begin().await?;
+    crate::groups::graph_lock(&mut tx).await?;
     inspect(&mut tx, &data["manifest"], false).await?;
     sqlx::query("INSERT INTO directory_plans(plan_id,source_id,requester,expires_at) VALUES($1,$2,$3,now()+interval '5 minutes') ON CONFLICT DO NOTHING").bind(plan).bind(source).bind(who).execute(&mut *tx).await?;
     audit(&mut tx, Some(who), "directory.preflight", source).await?;
@@ -176,8 +214,11 @@ pub async fn apply(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     // The remote transaction and PostgreSQL do not share a commit boundary. Any uncertain
     // outcome, including a successful LDAP commit followed by a PG conflict, needs review.
     let outcome: R = async {
-        let data = request("apply", json!({"plan_id":plan})).await?;
         let mut tx = s.pool.begin().await?;
+        // The same lock guards managed GID reservations and prevents a
+        // concurrent new reservation between LDAP apply and SQL import.
+        crate::groups::graph_lock(&mut tx).await?;
+        let data = request("apply", json!({"plan_id":plan})).await?;
         inspect(&mut tx, &data["manifest"], true).await?;
         sqlx::query("UPDATE directory_plans SET state='complete' WHERE plan_id=$1")
             .bind(plan)

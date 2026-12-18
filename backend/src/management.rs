@@ -2,6 +2,9 @@
 use crate::{admin::department_input, core::*};
 use serde_json::Value;
 pub async fn check_actor(tx: &mut Tx<'_>, scope: ManagementScope) -> Result<(), Error> {
+    if let ManagementScope::Lab{actor,department,lab}=scope {
+        return crate::lab_admin::lock_actor(tx,actor,department,lab).await;
+    }
     let expected = if scope.department().is_some() {
         "department_admin"
     } else {
@@ -19,6 +22,16 @@ pub async fn target(
     table: &'static str,
     id: i64,
 ) -> Result<Option<i64>, Error> {
+    if let ManagementScope::Lab{actor,department,lab}=scope {
+        if table=="applications" {
+            crate::lab_admin::lock_application(tx,actor,department,lab,id).await?;
+            return Ok(Some(department));
+        }
+        if table=="users" {
+            crate::lab_admin::lock_member(tx,department,lab,id).await?;
+            return Ok(Some(department));
+        }
+    }
     if ![
         "users",
         "applications",
@@ -154,6 +167,6 @@ pub async fn resource_departments(
     sqlx::query("INSERT INTO resource_departments(resource_id,department_id) SELECT $1,unnest($2::bigint[]) ON CONFLICT DO NOTHING").bind(id).bind(deps).execute(&mut **tx).await?;
     // Removal revokes disallowed edges now; re-adding a department cannot resurrect old grants.
     sqlx::query("DELETE FROM user_grants ug WHERE ug.resource_id=$1 AND NOT resource_in_department(ug.resource_id,ug.origin_department_id)").bind(id).execute(&mut **tx).await?;
-    sqlx::query("DELETE FROM group_grants gg WHERE gg.resource_id=$1 AND NOT resource_in_department(gg.resource_id,gg.origin_department_id)").bind(id).execute(&mut **tx).await?;
+    sqlx::query("DELETE FROM group_grants gg WHERE gg.resource_id=$1 AND NOT resource_available_to_group(gg.resource_id,gg.group_id)").bind(id).execute(&mut **tx).await?;
     Ok(())
 }

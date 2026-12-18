@@ -395,6 +395,7 @@ async fn change(State(s): State<S>, h: HeaderMap, Json(p): Json<Change>) -> Resp
 }
 include!("../provision.inc.rs");
 include!("../reconcile.inc.rs");
+include!("../group_sync.inc.rs");
 include!("../native_ldap_apply.inc.rs");
 fn var(k: &str, default: &str) -> String {
     env::var(k).unwrap_or_else(|_| default.into())
@@ -469,6 +470,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .route("/v1/reset-password", post(recover))
                 .route("/v1/recovery-capability", post(capability))
                 .route("/v1/profile-sync", post(reconcile))
+                .route("/v1/group-sync", post(group_sync))
                 .layer(DefaultBodyLimit::max(65536))
                 .with_state(state),
         );
