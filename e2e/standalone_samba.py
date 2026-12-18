@@ -131,8 +131,8 @@ acl_xattr:security_acl_name = user.NTACL
   execute(['smbpasswd','-c',old,'-a','-s','lfalice'],(pa+'\n'+pa+'\n').encode())
   execute(['pdbedit','-s',old,'-r','-u','lfalice','-U',ALICE])
   assert ALICE in execute(['pdbedit','-s',old,'-Lv','-u','lfalice']).decode()
-  baseline=b'old synthetic SMB content\n'; (share/'legacy.bin').write_bytes(baseline)
-  stop=daemon(old); acl(['-S',f'REVISION:1,OWNER:S-1-22-1-0,GROUP:S-1-22-2-0,ACL:S-1-22-1-0:ALLOWED/0x0/FULL,ACL:{ALICE}:ALLOWED/0x0/FULL'])
+  baseline=b'old synthetic SMB content\n'; seed=root/'seed';seed.write_bytes(baseline)
+  stop=daemon(old);smb('lfalice','put '+str(seed)+' legacy.bin');print('old file POSIX mode',oct((share/'legacy.bin').stat().st_mode & 0o777));acl(['-S',f'REVISION:1,OWNER:S-1-22-1-0,GROUP:S-1-22-2-0,ACL:S-1-22-1-0:ALLOWED/0x0/FULL,ACL:{ALICE}:ALLOWED/0x0/FULL'])
   before=acl();assert 'ACL:'+ALICE+':' in before and BO not in before
   protected=share/'legacy.bin';inode=protected.stat().st_ino;old_x=hashlib.sha256(os.getxattr(protected,'user.NTACL')).hexdigest()
   stop();print('PASS old tdbsam server: file ACL already contained exact legacy user SID:',ALICE)
@@ -186,6 +186,7 @@ access to * by * none
   os.chmod(share,0o755)
   stop=daemon(new)
   assert before==acl();assert old_x==hashlib.sha256(os.getxattr(protected,'user.NTACL')).hexdigest()
+  print('PASS migrated credentials permit exact ACL read; oid, SID, xattr match; backing mode',oct(protected.stat().st_mode & 0o777))
   dest=root/'download';smb('lfalice','get legacy.bin '+str(dest));assert dest.read_bytes()==baseline
   print('PASS replacement clean ldapsam passdb: original password SMB session, exact user/group SID, unchanged original ACL (descriptor + xattr) and old file read')
   smb('wrong','ls',deny='NT_STATUS_LOGON_FAILURE');smb('lfbo','ls')
