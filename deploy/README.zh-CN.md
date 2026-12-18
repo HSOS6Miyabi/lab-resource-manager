@@ -1,28 +1,43 @@
 # Docker Compose 部署
 
-PostgreSQL 是唯一应用数据库。Web 与 API 同源；宿主机默认只开放回环地址 18080。请先确保仓库含 backend、frontend、services、sso 目录与 Cargo.lock、package-lock.json。
+PostgreSQL 是唯一应用数据库。Web 与 API 同源；宿主机默认只开放回环地址 18080。标准部署从 Docker Hub 拉取 `kenvix/lab-resource-manager:latest`，不需要克隆项目、安装 Rust/Node 或在部署主机构建。只需从本项目取得 **`deploy/compose.yaml`、`deploy/init.sh`、`deploy/pg-init.sh`** 三个部署文件（保留原名，放在同一目录；两个脚本保留可执行权限）。额外功能只需取得对应的 Compose 叠加文件与其要求的目录材料。
 
 ```sh
 cd deploy
 ./init.sh
-docker compose up -d --build --wait
+docker compose up -d --pull always --no-build --wait
 ```
 
 打开 **http://127.0.0.1:18080**，使用 `.secrets/bootstrap-token` 初始化管理员。不要把令牌、真实密码或 LDAP 哈希发到聊天、日志或截图。部署脚本不会回显或覆盖已有密钥。**不要删除已有卷的密钥，也不要用 `down -v` 升级**。数据库和附件使用独立命名卷；重建 Web/API 不应清除资料。服务的 SMTP、存储与身份提供商从网页设置；系统级部署凭据不从管理面板读回。
 
 - PostgreSQL 超级用户只用于建库；API 在自己的数据库使用无超级权限的 `lab_app`。
 - `.secrets` 目录仅当前宿主用户可访问。文件作为 Compose secrets 分别挂载进必要容器；Web 不挂任何数据库密钥。
-- 本机 HTTP 验收使用非 Secure cookie。**对外服务必须先配置 HTTPS 反向代理**，并以 `PUBLIC_ORIGIN=https://你的域名 LAB_COOKIE_SECURE=true docker compose up -d` 启动。管理初始化令牌不应通过明文远程网络提交。
+- 本机 HTTP 验收使用非 Secure cookie。**对外服务必须先配置 HTTPS 反向代理**，并以 `PUBLIC_ORIGIN=https://你的域名 LAB_COOKIE_SECURE=true docker compose up -d --pull always --no-build --wait` 启动。管理初始化令牌不应通过明文远程网络提交。
 - Windows 宿主可在 WSL2/Linux shell 内运行本目录命令，容器运行 Linux。Windows RDP 主机授权是独立的主机接入验收，不因容器成功启动而自动通过。
 - 宿主没有 Docker 或不支持某内核 I/O 接口时不要增设 privileged 权限；容器应记录可验证的实际执行模式。
-- 镜像标签用于明确版本线，不是不可变 digest。正式发布前须记录/核验实际拉取、构建的架构和摘要。
+- API、Web、可选 LDAP 身份桥和独立 LDAP 备用节点均使用同一个项目镜像，各自独立启动，只挂载本服务所需的数据和凭据。PostgreSQL 等上游依赖继续使用原先选定的版本线。
+- 以后升级仍在原目录、保留原项目名及原来的叠加文件和启动配置，执行同一条 `docker compose up -d --pull always --no-build --wait` 即可。不要删卷，也不要重跑初始化来换密钥。可用 `docker image inspect --format '{{json .RepoDigests}}' kenvix/lab-resource-manager:latest` 记录实际使用的摘要。
+
+## 从源码构建（仅用于开发或隔离验收）
+
+完整源码目录中执行：
+
+```sh
+cd deploy
+./init.sh
+docker compose -f compose.yaml -f local-build.compose.yaml build api
+docker compose -f compose.yaml -f local-build.compose.yaml up -d --no-build --wait
+```
+
+该叠加文件用 `lab-resource-manager:local`，不同于正式部署的 Docker Hub 标签。API 与 Web 共用这份本地构建，只需构建一次。
 
 ## 独立验收栈（禁止用于生产）
 使用**单独源码目录、独立 .secrets、项目名、端口和全新卷**运行；不能只修改项目名而继续使用正式部署的同一 `deploy/.secrets`。不要把任何真实 SMTP、LDAP、S3 账户或数据导入此套环境。
 ```sh
 ./init.sh
-LAB_HTTP_PORT=19080 PUBLIC_ORIGIN=http://127.0.0.1:19080 \
- docker compose -p lab-acceptance -f compose.yaml -f qa.compose.yaml up -d --build
+export LAB_HTTP_PORT=19080 PUBLIC_ORIGIN=http://127.0.0.1:19080
+docker compose -p lab-acceptance -f compose.yaml -f local-build.compose.yaml -f qa.compose.yaml build api s3
+docker compose -p lab-acceptance -f compose.yaml -f local-build.compose.yaml -f qa.compose.yaml up -d --no-build --wait
 ```
 集成后台的合成配置：SMTP 主机 `mailpit`、端口 1025（隔离环境无加密、无凭据）；邮件收件箱 `http://127.0.0.1:18025`。测试 S3 端点 `http://s3:9000`、合成桶 `fixture`、path-style；仅用 S3rver 固定合成凭据 S3RVER/S3RVER（启用签名校验）。LDAP 测试域 `dc=qa,dc=invalid`；验收任何 TLS 信任前先安装合成 CA，不允许通过关闭生产验证来通过。域中的账号、NT 哈希与 UID/GID 一律合成。不要把验收用容器端口对外开放。
 
@@ -30,7 +45,7 @@ LAB_HTTP_PORT=19080 PUBLIC_ORIGIN=http://127.0.0.1:19080 \
 ## 可选 LDAPS 身份桥
 普通独立运行不启用身份桥。要接入真实目录，先用合成目录验收；连接采用 CA 校验的 LDAPS，敏感操作只使用 API 与身份桥共用的 Unix socket（0600/0660，父目录不对外可写），没有公开的绑定凭据入口。
 - 在 deploy 目录执行 `./init.sh --directory`。提供 `LAB_IDENTITY_BASE`、`LAB_IDENTITY_USERS_DN`、`LAB_IDENTITY_TARGET_URI`（ldaps://）、`LAB_IDENTITY_MATERIAL`（单独受保护目录），其中 `ca.pem`、`staged/<id>.ldif` 和 `target.ldif` 只读挂入。敏感 LDIF 由服务用户 10001 所有，0600。不要把真实材料放入仓库、镜像或聊天。
-- `docker compose -f compose.yaml -f identity.compose.yaml up -d --build --wait`。默认没有管理目录写入凭据。该健康检查只表示 IPC 已创建，不代表真实 LDAP/PAM/SMB/RDP 验收通过。
+- `docker compose -f compose.yaml -f identity.compose.yaml up -d --pull always --no-build --wait`。默认没有管理目录写入凭据。该健康检查只表示 IPC 已创建，不代表真实 LDAP/PAM/SMB/RDP 验收通过。
 - 需要**在外部目录写入**时，额外附上 `-f identity-write.compose.yaml`；配置独立、最小权限的迁移服务 DN（`LAB_IDENTITY_BIND_DN`）和开通服务 DN（`LAB_IDENTITY_PROVISION_DN`）及各自受保护的宿主凭据文件路径（`LAB_IDENTITY_APPLY_FILE`、`LAB_IDENTITY_PROVISION_FILE`），不把密码本身放入环境变量。不需要的管理权限不要分配给这两个服务。
 - LDAP-only 改密不代表 Windows SMB 或 RDP 已同步。请分别核实对应目录同步机制、用户授权和旧密码登录；不得为了通过测试关闭 TLS 校验。
 
@@ -43,7 +58,7 @@ LAB_HTTP_PORT=19080 PUBLIC_ORIGIN=http://127.0.0.1:19080 \
 门户默认不启用 PAM 密码验证 API，不把它接到普通 Web 网关。仅在明确授权的 Linux 或 Windows 主机访问组件需要使用时添加 `-f pam-https.compose.yaml`：`LAB_PAM_TLS_CERT` 是匹配客户端所用 DNS 名称（证书 SAN）的 PEM 链，`LAB_PAM_TLS_KEY` 是 API UID 10001 可读的 0400/0600 私钥。均从宿主机**只读**挂入。默认只绑定宿主回环 18443；若目标 Linux 主机需要联网，通过部署方明确限定的私有接口和网络 ACL 可达，配置正确的 CA 和 DNS。不得关闭 TLS 证书或主机名验证。每台服务器使用自己独立的、能轮换的主机接入令牌，不能共用。
 ```sh
 LAB_PAM_TLS_CERT=/secure/path/host-access-chain.pem LAB_PAM_TLS_KEY=/secure/path/host-access-key.pem \
- docker compose -f compose.yaml -f pam-https.compose.yaml up -d --build --wait
+ docker compose -f compose.yaml -f pam-https.compose.yaml up -d --pull always --no-build --wait
 ```
 PAM/NSS 只配置在单独验收的目标 Linux 机器，避免修改部署 API 的宿主机账户。他人已创建的家目录不自动迁移；全局和逐主机策略只影响该用户在主机上的有效路径。请保留本地应急 SSH/控制台接入，不把 PAM 配置覆盖到全系统。容器启动、真正的目标主机 NSS/PAM 集成应分别执行验收。
 
@@ -60,7 +75,7 @@ export PUBLIC_BASE_PATH=/lab
 export PUBLIC_SITES='[{"origin":"https://b.example.invalid","base_path":""}]'
 export LAB_COOKIE_SECURE=true
 docker compose config --quiet
-docker compose up -d --build --wait
+docker compose up -d --pull always --no-build --wait
 ```
 
 - `PUBLIC_ORIGIN` 总是仅协议、确切域名及必要端口，不含路径。前缀必须为绝对路径、不带尾斜杠，例如 `/lab` 或 `/team/lab`；留空或 `/` 表示根路径。控制门户使用确切的域名清单，Compose 的一个 Web 网关实例默认需为每个额外入口提供不同的主机名，不接受通配域名。前缀裸地址 308 转到目录形式，原查询及浏览器自己的 fragment 不被服务端移除。
@@ -82,7 +97,7 @@ location ^~ /lab/ {
 
 先在经管理员指定的可丢弃 Linux VM 上验收；当前云端没有已暴露的 KVM/容器守护进程，真实 SSH/PAM 建家不能由本地组装/浏览器回归替代。使用官方带校验值的发行版镜像，独立临时网卡/卷、合成账号与端口，不接生产 LDAP、邮箱、S3 或目标主机，不改变云端/日常工作站的 /etc。
 
-1. 从单独测试目录执行 `docker compose config --quiet`，再执行 `docker compose -p lab-smoke up -d --build --wait` 与 `docker compose -p lab-smoke ps`。实际浏览器完成初始化、退出重登、资源授权。重建 Web/API 后点开原数据，确认数据库持久化。需要额外 TLS 时用 `-f pam-https.compose.yaml` 提供临时 CA 签发证书。
+1. 从单独测试目录执行 `docker compose config --quiet`，再执行 `docker compose -p lab-smoke up -d --pull always --no-build --wait` 与 `docker compose -p lab-smoke ps`。实际浏览器完成初始化、退出重登、资源授权。重建 Web/API 后点开原数据，确认数据库持久化。需要额外 TLS 时用 `-f pam-https.compose.yaml` 提供临时 CA 签发证书。
 2. 依 [Linux 主机的 NSS/PAM 配置](../identity/README.zh-CN.md) 在**隔离目标 VM**安装发布模块和精确的主机授权，保留现有主机入口；新建专用测试 sshd 配置，用 `sshd -t -f <合成测试配置>` 验证后，只监听仅用于测试的回环/专网端口。先查 `getent -s lab passwd <合成用户>` 和 `getent -s lab initgroups <合成用户>`，确认 UID/GID、shell 和有效家目录。
 3. 用交互提示输入合成密码（不写 argv 或日志）：`ssh -p <测试端口> <合成用户>@<测试地址>`。核对首次登录实际创建 0700 家目录、预置文件和所有者一致；退出后创建文件并二次登录核对原内容完整。错密、错误主机、撤权、禁用分别做新连接的拒绝验证。不要强断其他会话。回收此次启动的测试容器和虚拟机；不要对正式 Compose 卷使用 `down -v`。
 4. Windows NLA 验收需要另一台独立的可销毁测试机；按 [Windows 的验收矩阵](../windows-rdp/README.zh-CN.md) 核对已授权账号、错误密码、未授权账号、换密重绑、撤权以及失联绝对到期。PE 链接成功不是原生远程桌面登录成功。

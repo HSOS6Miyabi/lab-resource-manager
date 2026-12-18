@@ -17,7 +17,9 @@ Rust 后端、PostgreSQL、Web 管理和成员面板。服务器及应用权限�
 - [目录与 Linux 接入台账](identity/docs/worklog.zh-CN.md)
 - [后端实施日志](backend/IMPLEMENTATION-LOG.zh-CN.md)
 
-这是开发版源码，不是已部署记录。真实 PostgreSQL 和桌面/手机浏览器、模拟 SMTP/S3、隔离 LDAP 及合成身份协议已有本地证据。Docker Compose 已校验；未在本环境实际启动容器守护进程。真实群晖、SMB/RDP 和 Linux 登录验收不冒称完成。现已加入逐机家目录、HTTPS PAM/NSS、原生 LDIF 迁移、LDAP 主备和 Windows 原生接入源码。局部验收结果与尚未核验的真机环节见实施台账。
+标准 Docker 部署默认拉取 `kenvix/lab-resource-manager:latest`，部署或升级不需要编译源码。按 [部署说明](deploy/README.zh-CN.md) 准备 3 个文件后执行 `./init.sh`（首次）及 `docker compose up -d --pull always --no-build --wait`。
+
+这是源码仓库，不是已部署记录。真实 PostgreSQL 和桌面/手机浏览器、模拟 SMTP/S3、隔离 LDAP 及合成身份协议已有本地证据。Docker Compose 已校验；未在本环境实际启动容器守护进程。真实群晖、SMB/RDP 和 Linux 登录验收不冒称完成。现已加入逐机家目录、HTTPS PAM/NSS、原生 LDIF 迁移、LDAP 主备和 Windows 原生接入源码。局部验收结果与尚未核验的真机环节见实施台账。
 
 不要把本地 .env、运行密钥、数据卷、目录导出、真实 SMTP 数据或浏览器截图中的登录信息提交到 Git。
 

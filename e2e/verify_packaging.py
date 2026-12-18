@@ -14,6 +14,25 @@ assert "LAB_PAM_HTTPS_BIND" not in s["api"]["environment"]
 assert "location ^~ /api/v1/host/pam/ { return 404; }" in (D/"nginx.conf").read_text()
 
 assert set(s)=={"postgres","api","web"}
+# Production consumes exactly the published application image for both process roles.
+image="kenvix/lab-resource-manager:latest"
+for role in ("web","api"):
+    assert s[role]["image"]==image and s[role]["pull_policy"]=="always"
+    assert "build" not in s[role], "production must not silently rebuild or deploy a different build"
+    assert s[role]["entrypoint"], "shared image needs an explicit service role"
+assert s["web"]["entrypoint"]!=s["api"]["entrypoint"]
+assert s["web"]["user"]!=s["api"]["user"], "web and api stay separate unprivileged identities"
+for role in ("web","api"):
+    assert str(s[role]["user"]).split(":")[0] not in ("0","root")
+for path,role in [(D/"identity.compose.yaml","identity"),(HERE/"ldap-ha"/"compose.yaml","ldap-ha")]:
+    existing=yaml.safe_load(path.read_text())["services"]
+    if role not in existing and len(existing)==1:
+        role=next(iter(existing))
+    svc=existing[role]
+    assert svc["image"]==image and svc["pull_policy"]=="always" and "build" not in svc
+    assert svc["entrypoint"], "shared image needs an explicit directory service role"
+packed=(D/"lab.Dockerfile").read_text()
+assert "FROM " in packed and "COPY" in packed
 assert s["postgres"]["image"].startswith("postgres:17-")
 assert not s["postgres"].get("ports") and not s["api"].get("ports")
 assert doc["networks"]["data"]["internal"] is True and s["postgres"]["networks"]==["data"]

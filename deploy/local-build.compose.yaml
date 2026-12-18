@@ -1,0 +1,12 @@
+# Source builds are for developers and isolated QA only.
+# Build the shared image once with "docker compose ... build api".
+services:
+  api:
+    image: lab-resource-manager:local
+    pull_policy: never
+    build:
+      context: ..
+      dockerfile: deploy/lab.Dockerfile
+  web:
+    image: lab-resource-manager:local
+    pull_policy: never

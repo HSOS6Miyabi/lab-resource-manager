@@ -1,0 +1,44 @@
+FROM node:22-bookworm-slim AS frontend
+WORKDIR /src
+COPY frontend/package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+FROM rust:1.100.1-trixie AS native
+WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev \
+ && rm -rf /var/lib/apt/lists/*
+COPY backend ./backend
+COPY services ./services
+COPY sso ./sso
+COPY identity ./identity
+COPY ldap-ha ./ldap-ha
+ENV CARGO_TARGET_DIR=/out
+RUN cargo build --manifest-path backend/Cargo.toml --release --locked --bin lab-resource-manager \
+ && cargo build --manifest-path identity/Cargo.toml --release --locked --bin lab-identity --bin lab-host-policy --bin lab-ldif-preflight --lib \
+ && cargo build --manifest-path ldap-ha/Cargo.toml --release --locked --bin lab-ldap-ha
+
+FROM debian:trixie-slim
+# One release artifact, separate non-root processes selected by Compose.
+# API/Web do not start the optional directory bridge or standby.
+RUN echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections \
+ && apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates curl ffmpeg jq ldap-utils libssl3t64 nginx slapd \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd -g 10001 lab \
+ && useradd -u 10001 -g lab -M -s /usr/sbin/nologin lab \
+ && install -d -m 0750 -o 10001 -g 10001 /var/lib/lab/attachments /run/lab-identity-ipc /run/lab-identity/staged \
+ && install -d -m 0700 -o 10001 -g 10001 /var/lib/ldap-ha /run/ldap-ha
+COPY --from=native /out/release/lab-resource-manager /out/release/lab-identity /out/release/lab-ldif-preflight /out/release/lab-ldap-ha /usr/local/bin/
+COPY --from=native /out/release/lab-host-policy /usr/local/share/lab/lab-host-policy
+COPY --from=native /out/release/libpam_lab_https.so /usr/local/share/lab/pam_lab_https.so
+COPY --from=native /out/release/libpam_lab_https.so /usr/local/share/lab/libnss_lab.so.2
+COPY --from=frontend /src/dist/ /usr/share/nginx/html/
+COPY --chmod=0755 deploy/api-entrypoint.sh /usr/local/bin/lab-entrypoint
+COPY --chmod=0755 deploy/render-ingress.sh /usr/local/bin/lab-render-ingress
+COPY --chmod=0755 deploy/web-entrypoint.sh /usr/local/bin/lab-web-entrypoint
+EXPOSE 8080
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/lab-entrypoint"]

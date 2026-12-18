@@ -19,4 +19,4 @@ for name in $names; do
     unlink "$tmp"
   fi
 done
-printf '%s\n' 'Prepared. Start: docker compose up -d --build --wait' 'Open http://127.0.0.1:18080 and enter the token from .secrets/bootstrap-token.'
+printf '%s\n' 'Prepared. Start: docker compose up -d --pull always --no-build --wait' 'Open http://127.0.0.1:18080 and enter the token from .secrets/bootstrap-token.'

@@ -25,7 +25,8 @@ Linux 主机 / SSSD
    export LDAP_LISTEN_IP=10.0.2.18   # 备机的受控内网地址；默认只对本机开放
    export GRACE_SECONDS=30
    docker compose config --quiet
-   docker compose up -d --build
+   docker compose up -d --pull always --no-build --wait
+   # standby 拉取 kenvix/lab-resource-manager:latest；启动独立 standby 进程，不在本机编译
    docker compose exec standby lab-ldap-ha health
    ```
 

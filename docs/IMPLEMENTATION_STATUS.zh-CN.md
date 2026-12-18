@@ -85,3 +85,8 @@
 - 默认由系统随机生成一次并写入 PostgreSQL；全局管理员可在认证设置页查看、保存合法的域 SID 前缀。保存须经过权限校验并写审计。现有目录身份及共享 ACL 不变。
 - PostgreSQL 中预留按预期值原子锁定的入口，供未来受验证的 Samba 签发流程使用；本次没有启用或发行 SID，也不改 Windows SAM。群晖迁移和 SMB 实机验收见[说明](SYNOLOGY_SMB_ACL.zh-CN.md)。
 - 隔离 PostgreSQL 验过旧库升级、重启保留、修改/锁定并发与锁定后的写保护。Chromium 320 px 深色与 1440 px 浅色经真实 Rust/PG 验证默认值、保存和回读，确认带 RID 的整条 SID 不会被截成合法前缀提交，未授权账户无法读写。真实 LDAPS 另验旧域 SID、RID 计数、用户和组 SID 原样保留。可复跑 `e2e/samba_sid_browser_e2e.py` 和 `backend/tests/samba_sid_e2e.py`，不视为 DSM/SMB 或 RDP 验收。
+
+## 2026-12-18：Docker Hub 持续发布
+
+- 主分支 GitHub Actions 构建 linux/amd64 统一镜像。发布前用新卷启动真实 PostgreSQL、API 与 Web，验证同一镜像、前端资源、初始化及登录。只在可信的主分支运行中使用仓库的 Docker Hub 凭据；推送后重新拉取，核对仓库摘要、镜像 ID 和源码提交标签。
+- 正式 Compose 固定拉取 `kenvix/lab-resource-manager:latest`，API、Web、可选身份桥和 LDAP 备用节点各自以原进程边界运行。源码构建仅用于单独的本地开发/隔离测试叠加配置。推送镜像不等于部署，不会自动改动任何正式主机。

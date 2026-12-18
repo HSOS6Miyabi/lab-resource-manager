@@ -1,7 +1,9 @@
 # Optional: isolated Unix-socket identity bridge. Apply only with explicit operator-provided directory material.
 services:
   identity:
-    build: {context: ../identity}
+    image: kenvix/lab-resource-manager:latest
+    pull_policy: always
+    entrypoint: ["/usr/local/bin/lab-identity"]
     user: "10001:10001"
     restart: unless-stopped
     read_only: true
