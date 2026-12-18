@@ -1,0 +1,11 @@
+{
+  "resource_id": 123,
+  "endpoint": "https://manager.example.invalid/api/v1/host/grants",
+  "ca_file": "/etc/lab-resource-manager/ca.pem",
+  "token_file": "/etc/lab-resource-manager/host-sync.token",
+  "pam_token_file": "/etc/lab-resource-manager/pam.token",
+  "pam_service": "sshd",
+  "pam_https_enabled": true,
+  "nss_cache_writer_uid": 10992,
+  "home_roots": ["/home", "/srv/lab-homes"]
+}

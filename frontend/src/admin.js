@@ -15,6 +15,7 @@ import {
 } from "./ui.js";
 import { histItem } from "./pages.js";
 import { grantPicker } from "./grant-picker.js";
+import { homeTemplateControl, wireHomeTemplate } from "./linux-home.js";
 import { isGlobalAdmin } from "./roles.js";
 import { displayGrid, allItems } from "./grid.js";
 import { settingsForm, identityForm } from "./service-settings.js";
@@ -377,7 +378,17 @@ export async function editDialog(k, n, actor) {
       });
   }
   if (k === "resources" && isGlobalAdmin(actor)) {
-    const deps = await allItems("/admin/departments");
+    const [deps, linuxPolicy] = await Promise.all([
+      allItems("/admin/departments"),
+      !n || v.kind === "server" ? api("/admin/settings") : null,
+    ]);
+    if (linuxPolicy)
+      out += homeTemplateControl(v.linux_home_template, {
+        server: true,
+        inherit:
+          linuxPolicy.effective_linux_home_template ??
+          linuxPolicy.linux_home_template,
+      });
     out +=
       '<fieldset><legend>所属部门</legend><p class="muted">可以选择多个部门，也可以不选。</p>' +
       picks(deps, "department_ids", v.department_ids || []) +
@@ -459,6 +470,7 @@ export async function editDialog(k, n, actor) {
     s.addEventListener("change", sync);
     sync();
   }
+  if (k === "resources") wireHomeTemplate(d);
   return d;
 }
 export async function grantsDialog(k, n) {
@@ -551,7 +563,8 @@ async function settingsPage(tab) {
             type: "textarea",
             value: (s.shells || []).join("\n"),
             help: "每行一个绝对路径。",
-          }),
+          }) +
+          homeTemplateControl(s.linux_home_template),
         "保存通用设置",
       );
     } else if (tab === "mail" || tab === "storage") {

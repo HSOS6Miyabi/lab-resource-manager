@@ -1,1 +1,1 @@
-{"resource_id":"replace-with-server-id","endpoint":"https://manager.example.invalid/api/v1/host/grants","token_file":"/etc/lab-resource-manager/token","ca_file":"/etc/lab-resource-manager/ca.pem"}
+{"resource_id":"replace-with-server-id","endpoint":"https://manager.example.invalid/api/v1/host/grants","token_file":"/etc/lab-resource-manager/token","pam_service":"sshd","pam_https_enabled":false,"home_roots":["/home","/srv/lab-homes"],"ca_file":"/etc/lab-resource-manager/ca.pem"}

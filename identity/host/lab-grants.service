@@ -13,6 +13,7 @@ ExecStart=/usr/libexec/lab-host-policy refresh
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
+ReadWritePaths=-/run/lab-resource-manager-nss
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true

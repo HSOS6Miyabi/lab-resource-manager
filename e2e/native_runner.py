@@ -36,8 +36,21 @@ class Proxy(http.server.SimpleHTTPRequestHandler):
     do_POST=api;do_PATCH=api;do_PUT=api;do_DELETE=api
 class S(http.server.ThreadingHTTPServer):daemon_threads=True
 
+def pam_tls_fixture(t):
+    port=free_port()
+    ca=t/"qa-root.pem"; cak=t/"qa-root.key"; other=t/"qa-other-root.pem";key=t/"qa-pam-key.pem";cert=t/"qa-pam-cert.pem"
+    def openssl(*args):
+        subprocess.run(["openssl",*map(str,args)],check=True,capture_output=True)
+    for crt,k,name in [(ca,cak,"Lab synthetic trusted CA"),(other,t/"qa-other.key","Lab synthetic other CA")]:
+        openssl("req","-x509","-newkey","rsa:2048","-nodes","-days",1,"-subj",f"/CN={name}","-addext","basicConstraints=critical,CA:TRUE","-keyout",k,"-out",crt)
+    openssl("req","-new","-newkey","rsa:2048","-nodes","-subj","/CN=Lab synthetic loopback PAM","-keyout",key,"-out",t/"qa-pam.csr")
+    ext=t/"qa-pam.ext";ext.write_text("subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n")
+    openssl("x509","-req","-in",t/"qa-pam.csr","-CA",ca,"-CAkey",cak,"-set_serial",1,"-days",1,"-extfile",ext,"-out",cert)
+    key.chmod(0o600)
+    return {"LAB_PAM_HTTPS_BIND":f"127.0.0.1:{port}","LAB_PAM_TLS_CERT_FILE":str(cert),"LAB_PAM_TLS_KEY_FILE":str(key)},(f"https://127.0.0.1:{port}",ca,other)
+
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--width',type=int,choices=[360,390,1440],required=True);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--departments',action='store_true');ap.add_argument('--transfer-only',action='store_true');a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--width',type=int,choices=[360,390,1440],required=True);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--departments',action='store_true');ap.add_argument('--transfer-only',action='store_true');ap.add_argument('--home-only',action='store_true');ap.add_argument('--pam-tls',action='store_true');a=ap.parse_args();assert not a.pam_tls or a.home_only
     assert os.getenv("LAB_E2E_EPHEMERAL")=="1" and "127.0.0.1:" in os.environ["DATABASE_URL"]
     dist=ROOT/"frontend/dist"; assert (dist/'index.html').exists(),"bundle missing"
     binary=Path(os.environ.get("LAB_API_BIN",ROOT/'backend/target/debug/lab-resource-manager'))
@@ -64,6 +77,8 @@ def main():
         key=t/'master-key';key.write_text(secrets.token_hex(32));key.chmod(0o600);(t/'storage').mkdir(mode=0o700)
         os.environ["LAB_BOOTSTRAP_TOKEN"]=secrets.token_hex(32)
         env={**os.environ,"BIND_ADDR":f"127.0.0.1:{apiport}","PUBLIC_ORIGIN":base,"LAB_COOKIE_SECURE":"false","LAB_MASTER_KEY_FILE":str(key),"LAB_STORAGE_ROOT":str(t/'storage')}
+        tls_vars,tls=pam_tls_fixture(t) if a.pam_tls else ({},None)
+        env.update(tls_vars)
         with (t/'api.log').open('wb') as log:
             srv=subprocess.Popen([str(binary)],env=env,stdout=log,stderr=log)
             try:
@@ -80,9 +95,9 @@ def main():
                 if os.getenv("LAB_TEST_SERVICES")=="1":
                     from mailfixture import Sink
                     with Sink() as inbox:run(base,a.out,a.width,inbox,lambda: proxy.avatar_digest,a.departments)
-                else:run(base,a.out,a.width,departments=a.departments,transfer_only=a.transfer_only)
+                else:run(base,a.out,a.width,departments=a.departments,transfer_only=a.transfer_only,home_only=a.home_only,pam_tls=tls)
                 bench=ROOT/'performance/bench_http.py'
-                if bench.exists() and not (a.departments or a.transfer_only):
+                if bench.exists() and not (a.departments or a.transfer_only or a.home_only):
                     with (a.out/'public-benchmark.json').open('w') as dest:
                         subprocess.run([sys.executable,str(bench),'--base',f'http://127.0.0.1:{apiport}','--requests','300','--concurrency','8'],stdout=dest,check=True)
                 (a.out/'build.json').write_text(json.dumps({"binary_sha256":hashlib.file_digest(binary.open("rb"),"sha256").hexdigest(),"static_index_sha256":hashlib.sha256((dist/'index.html').read_bytes()).hexdigest(),"fixture":"PostgreSQL17; Rust binary; compiled frontend; "+http_stamp}))

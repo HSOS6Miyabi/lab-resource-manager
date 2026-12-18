@@ -7,6 +7,12 @@ D=HERE/"deploy"
 doc=yaml.safe_load((D/"compose.yaml").read_text())
 qa=yaml.safe_load((D/"qa.compose.yaml").read_text())
 s=doc["services"]
+pam=yaml.safe_load((D/"pam-https.compose.yaml").read_text())
+assert pam["services"]["api"]["ports"][0].startswith("${LAB_PAM_HOST_INTERFACE:-127.0.0.1}:")
+assert set(pam["services"]["api"]["secrets"])=={"pam_tls_certificate","pam_tls_key"}
+assert "LAB_PAM_HTTPS_BIND" not in s["api"]["environment"]
+assert "location ^~ /api/v1/host/pam/ { return 404; }" in (D/"nginx.conf").read_text()
+
 assert set(s)=={"postgres","api","web"}
 assert s["postgres"]["image"].startswith("postgres:17-")
 assert not s["postgres"].get("ports") and not s["api"].get("ports")

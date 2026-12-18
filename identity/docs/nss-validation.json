@@ -1,0 +1,1 @@
+{"ok": true, "entrypoint": "glibc getent -s lab", "verified": ["passwd exact uid/gid/home/shell", "lookup by uid/name", "group lookup by name/gid", "true supplementary groups", "local identity collision refused", "privileged groups excluded", "atomic revoke/lease expiry", "writable/symlink cache refused"], "no_system_changes": true}

@@ -1,0 +1,2 @@
+# Only for opt-in HTTPS with native NSS cache, not for an SSSD/LDAP host.
+d /run/lab-resource-manager-nss 0755 lab-policy lab-policy -

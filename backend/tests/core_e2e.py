@@ -99,6 +99,15 @@ def run(root,bt):
  u.call("POST","/me/ssh-keys",{"label":"not a pubkey","public_key":"not-a-public-key"},422)
  t=a.call("POST",f"/admin/resources/{res}/host-token",{})["token"];host=Client(root)
  assert host.call("GET","/host/grants",extra={"Authorization":"Bearer "+t})["users"][0]["uid_number"]==info["uid_number"]
+ def homes(): return host.call("GET","/host/grants",extra={"Authorization":"Bearer "+t})
+ old=homes()["users"][0];assert old["home_directory"]=="/home/litiansuo" and old["home_source"]=="directory" and old["unix_groups"]==[dict(name="lab-u-"+str(info["gid_number"]),gid_number=info["gid_number"])]
+ a.call("PATCH","/admin/settings",{"linux_home_template":"/srv/lab-homes"});assert a.call("GET","/admin/settings")["linux_home_template"]=="/srv/lab-homes/{username}"
+ assert homes()["users"][0]["home_directory"]=="/srv/lab-homes/litiansuo" and homes()["users"][0]["home_source"]=="global"
+ a.call("PATCH",f"/admin/resources/{res}",{"linux_home_template":"/data/host/%u"});assert homes()["home_policy"]=="/data/host/{username}" and homes()["users"][0]["home_directory"]=="/data/host/litiansuo" and homes()["users"][0]["home_source"]=="server"
+ assert homes()["users"][0]["directory_home"]==old["home_directory"] and u.call("GET","/me")["home_directory"]==old["home_directory"]
+ a.call("PATCH",f"/admin/resources/{shared}",{"linux_home_template":"/srv/app"},422);a.call("PATCH","/admin/settings",{"linux_home_template":"/srv/../etc"},422);dclient.call("PATCH",f"/admin/resources/{res}",{"linux_home_template":"/srv/evil"},403)
+ a.call("PATCH",f"/admin/resources/{res}",{"linux_home_template":None});assert homes()["users"][0]["home_source"]=="global"
+ a.call("PATCH","/admin/settings",{"linux_home_template":None});assert homes()["users"][0]["home_source"]=="directory" and homes()["home_policy"] is None
  a.call("PUT",f"/admin/groups/{group}/grants",{"resource_ids":[]});assert u.call("GET","/me/resources")["items"]==[] and host.call("GET","/host/grants",extra={"Authorization":"Bearer "+t})["users"]==[]
  a.call("PUT",f"/admin/users/{uid}/grants",{"resource_ids":[hidden]});assert u.call("GET","/me/resources")["items"][0]["id"]==hidden
  renewal=u.call("POST","/me/renewals",{**x,"lab_id":other,"expires_on":future,"student_number":"B00042","reason":"延期合成场景"});rid=renewal["id"]
@@ -195,8 +204,3 @@ def main():
      print("PASS: idempotent process restart reuses the database, retained approvals and authentication.")
     finally:reopened.terminate();reopened.wait(timeout=10)
 if __name__=="__main__":main()
-
-
-
-
-

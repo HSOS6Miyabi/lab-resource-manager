@@ -22,3 +22,11 @@ native-tls="0.2"
 
 zeroize="1"
 ssh-key={version="0.6",default-features=false,features=["std","ecdsa"]}
+
+[lib]
+name = "pam_lab_https"
+path = "src/pam_https/lib.rs"
+crate-type = ["cdylib"]
+
+[features]
+pam-fixture = []

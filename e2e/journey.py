@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
 
-def run(base, out, width, mail=None, avatar_digest=None, departments=False, transfer_only=False):
+def run(base, out, width, mail=None, avatar_digest=None, departments=False, transfer_only=False, home_only=False, pam_tls=None):
     parsed=urlsplit(base); assert parsed.hostname in {"127.0.0.1","localhost","::1"}
     assert os.environ.get("LAB_E2E_EPHEMERAL")=="1", "requires isolated, explicitly disposable test DB"
     root=Path(out); root.mkdir(parents=True,exist_ok=False); steps=[]; failures=[]
@@ -95,12 +95,15 @@ def run(base, out, width, mail=None, avatar_digest=None, departments=False, tran
             click(a,g.locator('[data-sort="'+sort+'"]'),k+"-sort-desc");ready_grid(a)
             assert g.locator('[data-sort-th="'+sort+'"]').get_attribute('aria-sort')=="descending"
         dept_password="Qa-Scope!"+secrets.token_hex(8)
-        hooks=dict(base=base,jout=jout,api=api,a=a,admin=admin,anon=anon,anon_page=f,member=member,ctx=ctx,shot=shot,login=login,goto=goto,click=click,submit=submit,fill=fill,mail=mail,dept_password=dept_password)
+        hooks=dict(base=base,jout=jout,api=api,a=a,admin=admin,anon=anon,anon_page=f,member=member,ctx=ctx,shot=shot,login=login,goto=goto,click=click,submit=submit,fill=fill,mail=mail,dept_password=dept_password,pam_tls=pam_tls,out=root)
         try:
             assert not jout(anon,"GET","/setup")["initialized"],"refusing a nonempty workspace"
             goto(a,"setup");shot(a,"setup-empty")
             for key,val in {"bootstrap_token":os.environ["LAB_BOOTSTRAP_TOKEN"],"real_name":"合成管理员","username":"fixture_admin","email":"qa-admin@example.invalid","password":adminpw}.items():fill(a,"setup",key,val)
             submit(a,"setup");a.wait_for_url("**/#/login");login(a,"fixture_admin",adminpw);expect(a.locator("h1")).to_have_text("申请审批")
+            if home_only:
+                from home_journey import run_homes
+                run_homes(hooks);report();return
             if transfer_only:
                 from department_regression import depart_start,resource_dep,verify_transfer
                 d=depart_start(hooks);dep=d["a"]["id"]

@@ -35,3 +35,12 @@ LAB_HTTP_PORT=19080 PUBLIC_ORIGIN=http://127.0.0.1:19080 \
 - LDAP-only 改密不代表 Windows SMB 或 RDP 已同步。请分别核实对应目录同步机制、用户授权和旧密码登录；不得为了通过测试关闭 TLS 校验。
 
 为目录账号写回 Shell/SSH 公钥使用独立的 `identity-profile.compose.yaml`，按文件内变量提供仅可修改这两项的 profile writer。为目录账号开放已验证邮箱的找回密码，另加 `identity-recovery.compose.yaml`：reset writer 只允许对授权用户 OU 重置密码；恢复用的随机 service token 至少 32 字符，**不得复用**通用 IPC token。导入、开通、profile、reset 必须使用不同的目录服务 DN。敏感凭据文件（包括恢复 token）由容器映射的 UID 10001 可读、0400 或 0600，用只读挂载。不要因权限错误改成全局可读。未授权时不加这些叠加文件。
+
+
+## 可选 Linux PAM／NSS 专用 HTTPS
+门户默认不启用 PAM 密码验证 API，不把它接到普通 Web 网关。仅在一台专用或明确授权的 Linux 访问组件需要使用时添加 `-f pam-https.compose.yaml`：`LAB_PAM_TLS_CERT` 是匹配客户端所用 DNS 名称（证书 SAN）的 PEM 链，`LAB_PAM_TLS_KEY` 是 API UID 10001 可读的 0400/0600 私钥。均从宿主机**只读**挂入。默认只绑定宿主回环 18443；若目标 Linux 主机需要联网，通过部署方明确限定的私有接口和网络 ACL 可达，配置正确的 CA 和 DNS。不得关闭 TLS 证书或主机名验证。每台服务器使用自己独立的、能轮换的主机接入令牌，不能共用。
+```sh
+LAB_PAM_TLS_CERT=/secure/path/host-access-chain.pem LAB_PAM_TLS_KEY=/secure/path/host-access-key.pem \
+ docker compose -f compose.yaml -f pam-https.compose.yaml up -d --build --wait
+```
+PAM/NSS 只配置在单独验收的目标 Linux 机器，避免修改部署 API 的宿主机账户。他人已创建的家目录不自动迁移；全局和逐主机策略只影响该用户在主机上的有效路径。请保留本地应急 SSH/控制台接入，不把 PAM 配置覆盖到全系统。容器启动、真正的目标主机 NSS/PAM 集成应分别执行验收。

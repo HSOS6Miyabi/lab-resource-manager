@@ -1,0 +1,40 @@
+{
+  "profile": "isolated synthetic; no production data",
+  "binary": "lab-rdp-host.exe",
+  "native_language": "Rust",
+  "target": "x86_64-pc-windows-gnu",
+  "format": "PE32+ x86-64 console",
+  "size_bytes": 5546203,
+  "sha256": "6a17a564a5e0e6a7ecd28b1014c1c1db6c843cae9111151dfb3c502d3aee04e2",
+  "checks": {
+    "cargo_test_linux": {
+      "passed": 14,
+      "failed": 0
+    },
+    "windows_target_typecheck": "pass",
+    "windows_release_link": "pass",
+    "verified_native_imports": [
+      "NetUserAdd",
+      "NetUserGetInfo",
+      "NetUserSetInfo",
+      "NetUserGetLocalGroups",
+      "NetLocalGroupAddMembers",
+      "NetLocalGroupDelMembers"
+    ],
+    "disposable_windows_account_creation": "not run",
+    "real_windows_nla_rdp": "not run",
+    "retained_profile_on_windows": "not run",
+    "windows_native_expiration_enforcement": "not run",
+    "windows_host_changes_performed": false,
+    "win32_group_name_decoding": [
+      "localized UTF-16 and both length conventions pass",
+      "empty, missing terminator, inconsistent length, embedded NUL and invalid UTF-16 rejected"
+    ]
+  },
+  "constraints": [
+    "Works on explicitly bound standard Windows accounts and resource-scoped grants, not AD or passwordless RDP SSO.",
+    "Portal password rotations are fail-closed after credential_epoch changes; user must rebind on each target host.",
+    "Changes made directly in external LDAP require a change feed to invalidate existing Windows bindings.",
+    "Native OS expiry is set and read back; interactive enforcement must be tested on a disposable Windows VM."
+  ]
+}

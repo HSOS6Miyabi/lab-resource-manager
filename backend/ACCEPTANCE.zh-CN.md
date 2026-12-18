@@ -56,4 +56,6 @@ e2e/with-postgres.sh python3 backend/tests/schema_upgrade.py /absolute/path/to/l
 
 带部门/邀请/权限来源版本的重复基准，同样三个经鉴权真实列表、2,000 合成成员、4,000 申请、200 资源、8 并发和 120 请求：p50 11.95 ms，p95 65.15 ms，p99 91.96 ms，0 错误，吞吐 393.84 req/s。均为该机回环上的 Debug 二进制，不代表生产容量。
 
+### 独立 Linux 主机 HTTPS 接口和家目录策略
+通过 `e2e/with-postgres.sh python3 backend/tests/pam_https.py /absolute/path/to/lab-resource-manager` 启动一次性 PG、本地临时证书和真实 Rust TLS 服务；未信任该证书的请求失败。测试本地密码正/反例、资源凭据绑定、不同实际 UID/GID、停用、撤权和换发 token；对应账号检查禁止登录且响应一致。成功不会发门户会话，普通 HTTP 即使加转发头也没有 PAM 验证接口。核心 E2E 另验全局与服务器家目录优先级及清除、抗路径穿越、不覆盖之前目录、恢复时 PG 数据不变。应用层验证不等同于生产服务器装过 PAM/NSS、已实现全部目标发行版适配或实际迁移/移动过家目录；系统模块、安装包与主机实测见 identity 及独立 QA。
 

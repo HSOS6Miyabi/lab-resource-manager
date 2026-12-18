@@ -1,0 +1,30 @@
+# Install as a host-specific sssd.conf with mode 0600. Example synthetic names only.
+[sssd]
+services = nss, pam
+domains = lab
+
+[domain/lab]
+id_provider = ldap
+auth_provider = ldap
+access_provider = ldap
+# Do not offer password changes on a consumer; use the website/primary-backed flow.
+chpass_provider = none
+ldap_uri = ldaps://ldap-primary.example.invalid:636
+ldap_backup_uri = ldaps://ldap-standby.example.invalid:1636
+ldap_search_base = dc=lab,dc=example
+ldap_schema = rfc2307
+ldap_tls_reqcert = demand
+ldap_tls_cacert = /etc/lab/ca.crt
+ldap_referrals = false
+cache_credentials = false
+cached_auth_timeout = 0
+# Dedicated host lookup credentials. Never use the replication bind for SSSD!
+ldap_default_bind_dn = cn=nss-lookup,dc=lab,dc=example
+ldap_default_authtok_type = password
+ldap_default_authtok = REPLACE_WITH_SEPARATE_LOOKUP_SECRET
+# Require explicit lrmEnabled and rsc-node-01 markers on the USER entry.
+# These example markers use description (schema-native), projected exclusively by
+# the trusted provisioning service, not editable by members. Replace with the
+# deployment's real group/entitlement attribute and test with its real schema.
+ldap_access_order = filter
+ldap_access_filter = (&(description=lrmEnabled)(description=rsc-node-01)(!(pwdAccountLockedTime=*)))

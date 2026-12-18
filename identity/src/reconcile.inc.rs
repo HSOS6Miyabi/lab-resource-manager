@@ -7,12 +7,21 @@ impl Drop for MailReset{fn drop(&mut self){self.password.zeroize()}}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profile { username:String,uid_number:u32,shell:String,ssh_public_keys:Vec<String>,expected_ssh_public_keys:Option<Vec<String>> }
+async fn private_read_path(path:&str)->Result<zeroize::Zeroizing<String>,ProvError>{
+ use tokio::io::AsyncReadExt;
+ use std::os::unix::fs::OpenOptionsExt;
+ // Use O_NOFOLLOW, then inspect the file descriptor actually opened.
+ let mut opt=std::fs::OpenOptions::new();opt.read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK);
+ let f=tokio::fs::OpenOptions::from(opt).open(path).await.map_err(|_|ProvError::Unconfigured)?;
+ let meta=f.metadata().await.map_err(|_|ProvError::Unconfigured)?;
+ if !meta.is_file()||meta.permissions().mode()&0o077!=0||meta.len()>16384{return Err(ProvError::Unconfigured)}
+ let mut b=zeroize::Zeroizing::new(String::new());
+ f.take(16385).read_to_string(&mut b).await.map_err(|_|ProvError::Unconfigured)?;
+ if b.len()>16384||b.trim_end().is_empty()||b.contains('\0'){return Err(ProvError::Unconfigured)} Ok(b)
+}
 async fn load_private(var:&str)->Result<zeroize::Zeroizing<String>,ProvError>{
  let path=env::var(var).map_err(|_|ProvError::Unconfigured)?;
- let meta=tokio::fs::symlink_metadata(&path).await.map_err(|_|ProvError::Unconfigured)?;
- if !meta.is_file()||meta.permissions().mode()&0o077!=0||meta.len()>16384{return Err(ProvError::Unconfigured)}
- let a=zeroize::Zeroizing::new(tokio::fs::read_to_string(path).await.map_err(|_|ProvError::Unconfigured)?);
- if a.trim_end().is_empty(){return Err(ProvError::Unconfigured)} Ok(a)
+ private_read_path(&path).await
 }
 async fn check_reset(s:&App,h:&HeaderMap)->Result<(),ProvError>{
  let a=if let Ok(x)=env::var("LAB_IDENTITY_RECOVERY_TOKEN"){zeroize::Zeroizing::new(x)}else{load_private("LAB_IDENTITY_RECOVERY_TOKEN_FILE").await?};

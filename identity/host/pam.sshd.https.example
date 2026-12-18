@@ -1,0 +1,9 @@
+# Example for an independently administered *dedicated* SSH PAM service.
+# This auth entry replaces password auth for that service, not system-wide.
+# Do NOT put it behind a sufficient or optional password fallback.
+auth requisite pam_lab_https.so
+account requisite pam_exec.so quiet /usr/libexec/lab-host-policy pam-account
+account requisite pam_lab_https.so
+session requisite pam_exec.so quiet /usr/libexec/lab-host-policy pam-session
+session required pam_mkhomedir.so skel=/etc/skel umask=0077
+# Preserve the distro's session limits, audit, systemd/logind and security modules.

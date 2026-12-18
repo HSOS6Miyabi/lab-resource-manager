@@ -132,7 +132,8 @@ try {
       items = [],
       shot = 0,
       avatar = null,
-      usernameConflict = false;
+      usernameConflict = false,
+      linuxHome = null;
     const keys = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     await page.route("**/api/v1/**", async (rt) => {
@@ -286,6 +287,11 @@ try {
       }
       if (p === "/me/resources") return list([resources[0]]);
       if (p === "/admin/resources") return list(resources);
+      if (p === "/admin/resources/1" && m === "PATCH") {
+        if (Object.hasOwn(body, "linux_home_template"))
+          resources[0].linux_home_template = body.linux_home_template;
+        return ok(resources[0]);
+      }
       if (p === "/admin/users")
         return list(
           u?.role === "department_admin" ? [member] : [admin, member],
@@ -339,11 +345,19 @@ try {
             occurred_at: "2026-12-18T12:12:12Z",
           },
         ]);
-      if (p === "/admin/settings")
+      if (p === "/admin/settings") {
+        if (m === "PATCH")
+          linuxHome =
+            body.linux_home_template === null
+              ? null
+              : body.linux_home_template.replace(/%u$/, "{username}");
         return ok({
           default_shell: "/bin/bash",
           shells: ["/bin/bash", "/bin/sh"],
+          linux_home_template: linuxHome,
+          effective_linux_home_template: linuxHome,
         });
+      }
       return err(404, p);
     });
     const snap = async (label) => {
@@ -605,13 +619,63 @@ try {
     await page.locator("[data-testid=submit-login]").waitFor();
     await login("test_admin");
     await page.locator("lab-data-grid").waitFor();
+    await href("admin/settings");
+    const globalHome = page.getByLabel("默认目录模板");
+    await globalHome.fill("/srv/example-global/%u");
+    await page.getByText("配置示例：/srv/example-global/lab_member").waitFor();
+    await snap("linux-home-global");
+    await page.getByTestId("submit-general").click();
+    await page.waitForFunction(
+      () => document.querySelector("#toast").textContent === "通用设置已保存",
+    );
+    assert.equal(linuxHome, "/srv/example-global/{username}");
     await href("admin/resources");
+    const editServer = () =>
+      page
+        .locator("tr")
+        .filter({ hasText: "研究计算节点 A" })
+        .getByRole("button", { name: "编辑", exact: true })
+        .click();
+    await editServer();
+    await page
+      .getByText("继承全局配置示例：/srv/example-global/lab_member")
+      .waitFor();
+    await page.getByLabel("此服务器的目录模板").fill("/srv/example-server");
+    await page.getByText("配置示例：/srv/example-server/lab_member").waitFor();
+    await snap("linux-home-server");
+    await page.getByTestId("submit-entity").click();
+    await page.locator("dialog[open]").waitFor({ state: "hidden" });
+    assert.equal(resources[0].linux_home_template, "/srv/example-server");
+    await editServer();
+    await page.getByLabel("此服务器的目录模板").fill("");
+    await page
+      .getByText("继承全局配置示例：/srv/example-global/lab_member")
+      .waitFor();
+    await page.getByTestId("submit-entity").click();
+    await page.locator("dialog[open]").waitFor({ state: "hidden" });
+    assert.equal(resources[0].linux_home_template, null);
+    await page
+      .getByRole("button", { name: "＋ 新增资源", exact: true })
+      .click();
+    await page.getByLabel("资源类型").selectOption("application");
+    await page
+      .locator("dialog [data-home-policy]")
+      .waitFor({ state: "hidden" });
+    assert.equal(
+      await page
+        .locator("dialog form")
+        .evaluate((f) => new FormData(f).has("linux_home_template")),
+      false,
+    );
+    await snap("linux-home-hidden-app");
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
     const openSso = async () => {
       await page
         .locator("tr")
         .filter({ hasText: "实验记录簿" })
         .getByRole("button", { name: "编辑", exact: true })
         .click();
+      assert.equal(await page.locator("dialog [data-home-policy]").count(), 0);
       await page.getByRole("button", { name: "设置应用身份接入" }).click();
     };
     await openSso();

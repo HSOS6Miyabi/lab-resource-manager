@@ -18,6 +18,15 @@
         360,
         390
       ]
+    },
+    {
+      "suite": "linux-home-release",
+      "screenshots": 84,
+      "viewports": [
+        1440,
+        360,
+        390
+      ]
     }
   ]
 }

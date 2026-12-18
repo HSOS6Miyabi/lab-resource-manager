@@ -15,24 +15,24 @@ use std::{
     collections::HashMap,
     env,
     path::PathBuf,
-    process::Stdio,
     sync::Arc,
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
 use tokio::{
-    process::Command,
-    sync::{Mutex, Semaphore},
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
 use zeroize::Zeroize;
+#[path = "../ldif_native.rs"]
+#[allow(dead_code)] // borrowed planner helpers are also used by the standalone test harness
+mod ldif_native;
 #[derive(Clone)]
 struct Config {
     token_hash: [u8; 32],
     stage: PathBuf,
     target: PathBuf,
     base: String,
-    cli: PathBuf,
     bind_dn: Option<String>,
     pwfile: Option<String>,
     ca: Option<String>,
@@ -51,7 +51,7 @@ struct Plan {
 struct App {
     cfg: Config,
     plans: Mutex<HashMap<String, Plan>>,
-    busy: Semaphore,
+    busy: Arc<Semaphore>,
     binds: Semaphore,
 }
 type S = Arc<App>;
@@ -94,87 +94,86 @@ fn protected(s: &App, h: &HeaderMap) -> Option<Response> {
         Some(err(StatusCode::UNAUTHORIZED, "unauthorized"))
     }
 }
-async fn grant_cli(c: &Config, id: &str, seal: Option<&str>) -> Result<Value, Response> {
+async fn staged_import(
+    c: &Config,
+    id: &str,
+    seal: Option<&str>,
+    permit: OwnedSemaphorePermit,
+) -> Result<Value, Response> {
     if !valid_id(id) {
         return Err(err(StatusCode::BAD_REQUEST, "invalid_source_id"));
     }
-    // Stage/CA/password configuration are operator-owned, never selected by a client.
-    let src = c.stage.join(format!("{id}.ldif"));
-    let mut cmd = Command::new("/usr/bin/python3");
-    cmd.arg("-I")
-        .arg("-B")
-        .arg(&c.cli)
-        .arg(if seal.is_some() { "apply" } else { "preflight" })
-        .arg("--source")
-        .arg(src)
-        .arg("--base")
-        .arg(&c.base)
-        .arg("--target-snapshot")
-        .arg(&c.target);
-    cmd.arg("--users-dn")
-        .arg(env::var("LAB_IDENTITY_USERS_DN").unwrap_or_else(|_| format!("cn=users,{}", c.base)));
-    if let Some(seal) = seal {
-        if !c.enabled() {
-            return Err(err(StatusCode::CONFLICT, "apply_not_configured"));
-        }
-        cmd.args([
-            "--expected-seal",
-            seal,
-            "--manifest",
-            "--require-verifiers",
-            "--target-uri",
-            c.uri.as_ref().unwrap(),
-            "--bind-dn",
-            c.bind_dn.as_ref().unwrap(),
-            "--ca",
-            c.ca.as_ref().unwrap(),
-            "--bind-password-file",
-            c.pwfile.as_ref().unwrap(),
-        ]);
-    } else {
-        cmd.args(["--internal-plan", "--manifest"]);
+    if seal.is_some() && !c.enabled() {
+        return Err(err(StatusCode::CONFLICT, "apply_not_configured"));
     }
-    let out = timeout(
-        Duration::from_secs(130),
-        cmd.kill_on_drop(true)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output(),
-    )
+    let source = c.stage.join(format!("{id}.ldif"));
+    let target = c.target.clone();
+    let base = c.base.clone();
+    let users = env::var("LAB_IDENTITY_USERS_DN").unwrap_or_else(|_| format!("cn=users,{base}"));
+    let roots = env::var("LAB_IDENTITY_ALLOWED_HOME_ROOTS").unwrap_or_else(|_| "/home".to_string());
+    let seal_owned = seal.map(str::to_string);
+    // Parse bounded regular files and build reports off the runtime workers.
+    // Retain the sole permit until work finishes; no timeouts to spawn concurrent
+    // orphan blocking jobs from subsequent HTTP requests.
+    let (mut value, rows, _permit) = tokio::task::spawn_blocking(move || {
+        let _held = permit;
+        let plan = ldif_native::preflight(&ldif_native::Options {
+            source: &source,
+            target_snapshot: Some(&target),
+            base_dn: &base,
+            users_dn: Some(&users),
+            allowed_home_roots: &roots,
+            expected_seal: seal_owned.as_deref(),
+            require_verifiers: seal_owned.is_some(),
+        })?;
+        let report = plan.dry_run_json(true, seal_owned.is_none())?;
+        let v: Value = serde_json::from_slice(&report).map_err(|_| ldif_native::Fault {
+            code: "manifest_unavailable",
+            record: 0,
+        })?;
+        let rows = if seal_owned.is_some() {
+            plan.entries()
+                .map(|e| LdapStageEntry {
+                    dn: e.dn().to_string(),
+                    attrs: e
+                        .allowed_attributes()
+                        .map(|(k, v)| (k.to_string(), v.into_iter().map(|x| x.to_vec()).collect()))
+                        .collect(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok::<_, ldif_native::Fault>((v, rows, _held))
+    })
     .await
-    .map_err(|_| {
-        err(
-            StatusCode::GATEWAY_TIMEOUT,
-            "job_outcome_unknown_recheck_target",
-        )
-    })?
-    .map_err(|_| err(StatusCode::SERVICE_UNAVAILABLE, "cli_unavailable"))?;
-    if out.stdout.len() > 16 * 1024 * 1024 {
-        return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "manifest_too_large"));
+    .map_err(|_| err(StatusCode::SERVICE_UNAVAILABLE, "planner_unavailable"))?
+    .map_err(|e| resp(StatusCode::UNPROCESSABLE_ENTITY, e.json()))?;
+    if seal.is_some() {
+        let count = match timeout(Duration::from_secs(120), native_import(c, &rows)).await {
+            Ok(Ok(n)) => n,
+            Ok(Err(code)) => return Err(err(StatusCode::UNPROCESSABLE_ENTITY, code)),
+            Err(_) => {
+                return Err(err(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "job_outcome_unknown_recheck_target",
+                ))
+            }
+        };
+        value["mode"] = json!("committed");
+        value["verified_adds"] = json!(count);
     }
-    let v: Value = serde_json::from_slice(&out.stdout)
-        .map_err(|_| err(StatusCode::BAD_GATEWAY, "invalid_cli_response"))?;
-    if !out.status.success() || v["ok"] != true {
-        let reason = v["error"]
-            .as_str()
-            .filter(|z| z.len() < 100 && z.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
-            .unwrap_or("preflight_failed");
-        return Err(resp(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            json!({"ok":false,"error":reason,"record":v["record"].as_u64()}),
-        ));
-    }
-    Ok(v)
+    Ok(value)
 }
 async fn preview(State(s): State<S>, h: HeaderMap, Json(params): Json<Preview>) -> Response {
     if let Some(r) = protected(&s, &h) {
         return r;
     }
-    let _permit = match s.busy.try_acquire() {
+    let permit = match s.busy.clone().try_acquire_owned() {
         Ok(p) => p,
         Err(_) => return err(StatusCode::TOO_MANY_REQUESTS, "busy"),
     };
-    let v = match grant_cli(&s.cfg, &params.source_id, None).await {
+    let v = match staged_import(&s.cfg, &params.source_id, None, permit).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -214,7 +213,7 @@ async fn apply(State(s): State<S>, h: HeaderMap, Json(params): Json<Apply>) -> R
     if !s.cfg.enabled() {
         return err(StatusCode::CONFLICT, "apply_not_configured");
     }
-    let _permit = match s.busy.try_acquire() {
+    let permit = match s.busy.clone().try_acquire_owned() {
         Ok(p) => p,
         Err(_) => return err(StatusCode::TOO_MANY_REQUESTS, "busy"),
     };
@@ -223,7 +222,7 @@ async fn apply(State(s): State<S>, h: HeaderMap, Json(params): Json<Apply>) -> R
         Some(p) if p.deadline > Instant::now() => p,
         _ => return err(StatusCode::CONFLICT, "plan_expired_or_consumed"),
     };
-    let v = match grant_cli(&s.cfg, &p.source, Some(&p.seal)).await {
+    let v = match staged_import(&s.cfg, &p.source, Some(&p.seal), permit).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -396,12 +395,16 @@ async fn change(State(s): State<S>, h: HeaderMap, Json(p): Json<Change>) -> Resp
 }
 include!("../provision.inc.rs");
 include!("../reconcile.inc.rs");
+include!("../native_ldap_apply.inc.rs");
 fn var(k: &str, default: &str) -> String {
     env::var(k).unwrap_or_else(|_| default.into())
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let bind = var("LAB_IDENTITY_BIND", "127.0.0.1:39172");
+    let bind: std::net::SocketAddr = var("LAB_IDENTITY_BIND", "127.0.0.1:39172").parse()?;
+    if !bind.ip().is_loopback() {
+        return Err("auxiliary listener must be loopback".into());
+    }
     let token = env::var("LAB_IDENTITY_TOKEN")
         .ok()
         .or_else(|| {
@@ -424,7 +427,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .into(),
         base: env::var("LAB_IDENTITY_BASE")?,
-        cli: var("LAB_IDENTITY_CLI", "/app/identity/ldif_import.py").into(),
         bind_dn: env::var("LAB_IDENTITY_BIND_DN").ok(),
         pwfile: env::var("LAB_IDENTITY_PASSWORD_FILE").ok(),
         ca: env::var("LAB_IDENTITY_CA").ok(),
@@ -433,7 +435,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(App {
         cfg,
         plans: Mutex::new(HashMap::new()),
-        busy: Semaphore::new(1),
+        busy: Arc::new(Semaphore::new(1)),
         binds: Semaphore::new(8),
     });
     let app = Router::new()
@@ -498,7 +500,6 @@ async fn real_bind_and_change_handler() {
         stage: "/nonexistent".into(),
         target: "/nonexistent".into(),
         base: "dc=lab,dc=example".into(),
-        cli: "/nonexistent".into(),
         bind_dn: None,
         pwfile: None,
         ca: Some(raw["ca"].as_str().unwrap().into()),
@@ -507,7 +508,7 @@ async fn real_bind_and_change_handler() {
     let s = App {
         cfg,
         plans: Mutex::new(HashMap::new()),
-        busy: Semaphore::new(1),
+        busy: Arc::new(Semaphore::new(1)),
         binds: Semaphore::new(8),
     };
     let mut h = HeaderMap::new();
@@ -549,6 +550,50 @@ async fn real_bind_and_change_handler() {
         creds(&s, &h, "alice", new, None).await.status(),
         StatusCode::OK
     );
+    if let (Some(dn), Some(path)) = (
+        std::env::var("LAB_IDENTITY_BIND_DN").ok(),
+        std::env::var("LAB_IDENTITY_PASSWORD_FILE").ok(),
+    ) {
+        let mut settings = s.cfg.clone();
+        settings.bind_dn = Some(dn);
+        settings.pwfile = Some(path);
+        let name = "nativefixture";
+        let home = format!("/home/{name}");
+        let mut record = LdapStageEntry {
+            dn: format!("uid={name},cn=users,{}", settings.base),
+            attrs: [
+                ("objectclass", vec!["top", "inetOrgPerson", "posixAccount"]),
+                ("cn", vec![name]),
+                ("sn", vec![name]),
+                ("uid", vec![name]),
+                ("uidnumber", vec!["14999"]),
+                ("gidnumber", vec!["14000"]),
+                ("homedirectory", vec![&home]),
+                ("loginshell", vec!["/bin/sh"]),
+            ]
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.into(),
+                    v.into_iter().map(|vv| vv.as_bytes().to_vec()).collect(),
+                )
+            })
+            .collect(),
+        };
+        assert_eq!(native_import(&settings, &[record.clone()]).await, Ok(1));
+        assert_eq!(
+            native_import(&settings, &[record.clone()]).await,
+            Err("destination_changed_or_conflict")
+        );
+        record.dn = format!("uid=othernative,cn=users,{}", settings.base);
+        record
+            .attrs
+            .insert("uid".into(), vec![b"othernative".to_vec()]);
+        assert_eq!(
+            native_import(&settings, &[record]).await,
+            Err("destination_changed_or_conflict")
+        );
+    }
     let p = Provision {
         id: json!("0000-test-person"),
         username: "newmember".into(),
@@ -558,6 +603,7 @@ async fn real_bind_and_change_handler() {
         email: "newmember@example.invalid".into(),
         shell: "/bin/sh".into(),
         initial_password: new.to_owned(),
+        home_directory: Some("/home/newmember".into()),
     };
     let pv = prov_ldap(&s.cfg, &p)
         .await
@@ -566,6 +612,7 @@ async fn real_bind_and_change_handler() {
     assert_eq!(pv["posix"], "provisioned");
     assert_eq!(pv["smb"], "unverified");
     assert_eq!(pv["idempotent"], false);
+    assert_eq!(pv["home_directory"], "/home/newmember");
     assert_eq!(
         creds(&s, &h, "newmember", new, None).await.status(),
         StatusCode::OK
@@ -579,6 +626,7 @@ async fn real_bind_and_change_handler() {
         email: p.email.clone(),
         shell: p.shell.clone(),
         initial_password: "synthetic-Different-ShouldNotReset1!".into(),
+        home_directory: None,
     };
     assert_eq!(
         prov_ldap(&s.cfg, &pp).await.ok().unwrap()["idempotent"],

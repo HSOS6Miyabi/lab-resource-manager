@@ -30,6 +30,14 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS directory_retry_at TIMESTAMPTZ;
 CREATE TABLE IF NOT EXISTS directory_plans(plan_id TEXT PRIMARY KEY,source_id TEXT NOT NULL,requester BIGINT REFERENCES users(id) NOT NULL, expires_at TIMESTAMPTZ NOT NULL,state TEXT NOT NULL DEFAULT 'pending');
 CREATE TABLE IF NOT EXISTS directory_groups(gid_number BIGINT PRIMARY KEY,name TEXT NOT NULL UNIQUE,member_uids JSONB NOT NULL DEFAULT '[]');
 
+ALTER TABLE directory_groups ADD COLUMN IF NOT EXISTS provenance TEXT NOT NULL DEFAULT 'imported';
+-- Old portal accounts were allocated in the high-number private UID/GID range.
+-- Restore that private group only, never infer a missing imported or colliding group.
+INSERT INTO directory_groups(gid_number,name,member_uids,provenance)
+SELECT gid_number, 'lab-u-'||gid_number,'[]','portal' FROM users
+WHERE NOT migrated AND state<>'deleted' AND uid_number=gid_number AND uid_number>=1000000
+ON CONFLICT DO NOTHING;
+CREATE INDEX IF NOT EXISTS directory_group_member_names ON directory_groups USING GIN(member_uids);
 CREATE TABLE IF NOT EXISTS grant_events(id BIGSERIAL PRIMARY KEY, created_at TIMESTAMPTZ DEFAULT now(), kind TEXT NOT NULL, target TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS group_grants_by_resource ON group_grants(resource_id,group_id);
 CREATE INDEX IF NOT EXISTS user_grants_by_resource ON user_grants(resource_id,user_id);
@@ -53,7 +61,7 @@ CREATE OR REPLACE FUNCTION allocate_lab_identity() RETURNS BIGINT LANGUAGE plpgs
  LOOP
   n:=nextval('lab_uid_numbers');
   EXIT WHEN NOT EXISTS(SELECT 1 FROM users WHERE uid_number=n OR gid_number=n)
-        AND NOT EXISTS(SELECT 1 FROM directory_groups WHERE gid_number=n);
+        AND NOT EXISTS(SELECT 1 FROM directory_groups WHERE gid_number=n OR name='lab-u-'||n);
  END LOOP;RETURN n;END $$;
 CREATE INDEX IF NOT EXISTS users_gid ON users(gid_number);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
@@ -109,7 +117,9 @@ ALTER TABLE labs ADD COLUMN IF NOT EXISTS department_id BIGINT REFERENCES depart
 CREATE TABLE IF NOT EXISTS resource_departments(resource_id BIGINT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,department_id BIGINT NOT NULL REFERENCES departments(id),PRIMARY KEY(resource_id,department_id));
 DO $$ BEGIN IF EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='resources' AND column_name='department_id') THEN EXECUTE 'INSERT INTO resource_departments(resource_id,department_id) SELECT id,department_id FROM resources WHERE department_id IS NOT NULL ON CONFLICT DO NOTHING'; END IF;END $$;
 ALTER TABLE resources DROP COLUMN IF EXISTS department_id;
-CREATE OR REPLACE VIEW public_resources AS SELECT r.*,ARRAY(SELECT rd.department_id FROM resource_departments rd WHERE rd.resource_id=r.id ORDER BY rd.department_id) AS department_ids FROM resources r;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS linux_home_template TEXT;
+ALTER TABLE resources ADD COLUMN IF NOT EXISTS linux_home_template TEXT;
+CREATE OR REPLACE VIEW public_resources AS SELECT r.id,r.name,r.kind,r.description,r.instructions,r.url,r.active,ARRAY(SELECT rd.department_id FROM resource_departments rd WHERE rd.resource_id=r.id ORDER BY rd.department_id) AS department_ids,r.linux_home_template,CASE WHEN r.kind='server' THEN COALESCE(r.linux_home_template,(SELECT linux_home_template FROM settings WHERE id=1)) END AS effective_linux_home_template FROM resources r;
 ALTER TABLE resource_groups ADD COLUMN IF NOT EXISTS department_id BIGINT REFERENCES departments(id);
 ALTER TABLE applications ADD COLUMN IF NOT EXISTS department_id BIGINT REFERENCES departments(id);
 ALTER TABLE audit ADD COLUMN IF NOT EXISTS department_id BIGINT REFERENCES departments(id);
@@ -169,4 +179,3 @@ DROP TRIGGER IF EXISTS stamp_user_grant ON user_grants;CREATE TRIGGER stamp_user
 DROP TRIGGER IF EXISTS stamp_group_grant ON group_grants;CREATE TRIGGER stamp_group_grant BEFORE INSERT ON group_grants FOR EACH ROW EXECUTE FUNCTION stamp_grant_origin();
 CREATE OR REPLACE VIEW effective_grants AS SELECT ug.user_id,ug.resource_id FROM user_grants ug JOIN users u ON u.id=ug.user_id WHERE ug.origin_department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) AND resource_in_department(ug.resource_id,ug.origin_department_id)
 UNION SELECT gm.user_id,gg.resource_id FROM group_members gm JOIN users u ON gm.user_id=u.id JOIN resource_groups g ON g.id=gm.group_id JOIN group_grants gg ON gg.group_id=g.id WHERE g.department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) AND gg.origin_department_id IS NOT DISTINCT FROM g.department_id AND resource_in_department(gg.resource_id,gg.origin_department_id);
-

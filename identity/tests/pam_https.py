@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Actual Linux-PAM conversation and verified HTTPS, synthetic localhost only."""
+import argparse,ctypes as c,http.server,json,os,pathlib,pwd,secrets,ssl,subprocess,tempfile,threading
+def main():
+ ap=argparse.ArgumentParser();ap.add_argument('pam_module',type=pathlib.Path);a=ap.parse_args()
+ m=a.pam_module.resolve(strict=True)
+ assert os.geteuid()>=1000
+ u=pwd.getpwuid(os.geteuid())
+ password=secrets.token_urlsafe(24);token=secrets.token_urlsafe(36)
+ state={'grant':True,'id_correct':True,'calls':[],'mode':'ok'}
+ class Handler(http.server.BaseHTTPRequestHandler):
+  def log_message(self,*args):pass
+  def do_POST(self):
+   body=json.loads(self.rfile.read(int(self.headers.get('Content-Length',0))))
+   authorized=self.headers.get('Authorization')=='Bearer '+token
+   auth=self.path=='/api/v1/host/pam/auth'
+   account=self.path=='/api/v1/host/pam/account'
+   valid=set(body)==({'username','uid_number','gid_number','password'} if auth else {'username','uid_number','gid_number'})
+   valid=valid and (auth or account) and body.get('username')==u.pw_name and body.get('uid_number')==u.pw_uid and body.get('gid_number')==u.pw_gid and (not auth or body.get('password')==password)
+   ok=bool(valid and authorized and state['grant'] and state['id_correct'])
+   state['calls'].append(('auth' if auth else 'account',ok, len(body)))
+   code={'ok':200 if ok else 401,'down':503,'redirect':302}[state['mode']]
+   payload=json.dumps({'ok':ok,**({'user_id':123,'credential_epoch':2,'resource_id':456} if auth and ok else {})}).encode()
+   self.send_response(code)
+   if code==302:self.send_header('Location','https://127.0.0.1:'+str(self.server.server_port)+'/wrong-target')
+   self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(payload)));self.end_headers()
+   self.wfile.write(payload)
+ with tempfile.TemporaryDirectory(prefix='lab-pam-https-',dir='/tmp') as td:
+  d=pathlib.Path(td);cert=d/'cert.pem';key=d/'key.pem';tok=d/'token';config=d/'host.json';policy=d/'pam';policy.mkdir()
+  def gen(crt,k):
+   subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',str(k),'-out',str(crt)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  ca=d/'ca.pem';gen(ca,d/'ca.key');gen(d/'bad.pem',d/'bad.key')
+  def openssl(*x):
+   subprocess.run(['openssl',*map(str,x)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  ext=d/'tls.ext';ext.write_text('subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n')
+  openssl('req','-new','-newkey','rsa:2048','-nodes','-subj','/CN=localhost','-keyout',key,'-out',d/'request.csr')
+  openssl('x509','-req','-in',d/'request.csr','-CA',ca,'-CAkey',d/'ca.key','-set_serial','01','-days','1','-extfile',ext,'-out',cert)
+  tok.write_text(token);tok.chmod(0o600)
+  (policy/'fixture').write_text(f'auth requisite {m} fixture-config={config}\naccount requisite {m} fixture-config={config}\n')
+  server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+  ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
+  server.socket=ctx.wrap_socket(server.socket,server_side=True)
+  thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+  def write_ca(ca,alter=None):
+   cfg={'endpoint':f'https://127.0.0.1:{server.server_port}/api/v1/host/grants','token_file':str(tok),'ca_file':str(ca),'pam_service':'fixture','pam_https_enabled':True}
+   if alter:cfg.update(alter)
+   config.write_text(json.dumps(cfg));config.chmod(0o600)
+  write_ca(ca)
+  pam=c.CDLL('libpam.so.0');libc=c.CDLL(None);hooks=c.CDLL(str(m))
+  hooks.lab_pam_fixture_result.restype=c.c_int
+  class Msg(c.Structure):_fields_=[('style',c.c_int),('string',c.c_char_p)]
+  class Resp(c.Structure):_fields_=[('response',c.c_void_p),('code',c.c_int)]
+  cbtype=c.CFUNCTYPE(c.c_int,c.c_int,c.POINTER(c.POINTER(Msg)),c.POINTER(c.POINTER(Resp)),c.c_void_p)
+  class Conv(c.Structure):_fields_=[('conv',cbtype),('data',c.c_void_p)]
+  libc.calloc.argtypes=[c.c_size_t,c.c_size_t];libc.calloc.restype=c.c_void_p
+  libc.strdup.argtypes=[c.c_char_p];libc.strdup.restype=c.c_void_p
+  libc.free.argtypes=[c.c_void_p]
+  pam.pam_start_confdir.argtypes=[c.c_char_p,c.c_char_p,c.POINTER(Conv),c.c_char_p,c.POINTER(c.c_void_p)]
+  for n in ['pam_authenticate','pam_acct_mgmt','pam_end']:
+   getattr(pam,n).argtypes=[c.c_void_p,c.c_int];getattr(pam,n).restype=c.c_int
+  def execute(func,wanted):
+   prompts=[]
+   @cbtype
+   def cb(num,msgs,replies,arg):
+    if num!=1 or msgs[0].contents.style!=1:return 19
+    prompts.append(1)
+    arr=c.cast(libc.calloc(1,c.sizeof(Resp)),c.POINTER(Resp))
+    arr[0].response=libc.strdup(wanted.encode());replies[0]=arr
+    return 0
+   convo=Conv(cb,None);handler=c.c_void_p()
+   rc=pam.pam_start_confdir(b'fixture',u.pw_name.encode(),c.byref(convo),str(policy).encode(),c.byref(handler));assert rc==0,rc
+   try:
+    result=getattr(pam,func)(handler,0)
+    return (result,len(prompts),hooks.lab_pam_fixture_result())
+   finally:pam.pam_end(handler,0)
+  try:
+   existing=(policy/'fixture').read_text()
+   (policy/'fixture').write_text('auth required pam_permit.so\naccount required pam_permit.so\n')
+   positive_control=execute('pam_authenticate',password)[0]
+   (policy/'fixture').write_text(existing)
+   def proof(func,p,rc,n):
+    actual,num,hook=execute(func,p)
+    assert hook==rc and num==n,(actual,num,hook,n,rc)
+    if positive_control==0:assert actual==rc,(actual,rc)
+    else:assert positive_control==4 and actual==4,(actual,positive_control)
+   proof('pam_authenticate',password,0,1)
+   proof('pam_acct_mgmt',password,0,0)
+   proof('pam_authenticate','wrong password',7,1)
+   state['grant']=False
+   proof('pam_authenticate',password,7,1)
+   proof('pam_acct_mgmt',password,7,0)
+   state['grant']=True;state['id_correct']=False
+   proof('pam_authenticate',password,7,1)
+   state['id_correct']=True;state['mode']='down'
+   proof('pam_acct_mgmt',password,9,0)
+   state['mode']='redirect';before=len(state['calls'])
+   proof('pam_authenticate',password,9,1);assert len(state['calls'])==before+1
+   state['mode']='ok';before=len(state['calls']);write_ca(d/'bad.pem')
+   proof('pam_authenticate',password,9,1);assert len(state['calls'])==before
+   write_ca(ca,{'pam_https_enabled':False})
+   proof('pam_authenticate',password,9,0);assert len(state['calls'])==before
+   print(json.dumps({'module_hooks':'PASS','pam_top_level':('pass' if positive_control==0 else 'system error 4 also with distro pam_permit positive control'),'entrypoint':'actual libpam pam_start_confdir', 'backend':'localhost HTTPS synthetic response fixture', 'verified':['PAM echo-off conversation','exact real NSS username/UID/GID','scoped host token','authorized success','wrong password denial','explicit revoke denial','account phase without password','UID/GID mismatch denial','503 and redirect fail closed','invalid CA never receives HTTP','module disabled by default'],'not_verified':['portal API->LDAP UDS', 'sshd login', 'real hosts']}))
+  finally:server.shutdown();server.server_close();thread.join()
+if __name__=='__main__':main()

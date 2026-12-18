@@ -232,21 +232,40 @@ pub async fn provision_if_configured(
     let Ok(mut tx) = s.pool.begin().await else {
         return "pending";
     };
-    let next=sqlx::query_scalar::<_,Value>("UPDATE users u SET directory_state='pending',directory_retry_at=now()+interval '5 minutes' WHERE id=$1 AND password_hash=$2 AND NOT migrated AND NOT directory_managed AND state='active' AND uid_number IS NOT NULL AND (directory_retry_at IS NULL OR directory_retry_at<now()) RETURNING jsonb_build_object('id',u.id,'username',u.username,'uid_number',u.uid_number,'gid_number',u.gid_number,'real_name',u.real_name,'email',u.email,'shell',COALESCE(u.shell,(SELECT default_shell FROM settings WHERE id=1)))").bind(id).bind(phc).fetch_optional(&mut *tx).await;
+    let next=sqlx::query_scalar::<_,Value>("UPDATE users u SET directory_state='pending',directory_retry_at=now()+interval '5 minutes' WHERE id=$1 AND password_hash=$2 AND NOT migrated AND NOT directory_managed AND state='active' AND uid_number IS NOT NULL AND (directory_retry_at IS NULL OR directory_retry_at<now()) RETURNING jsonb_build_object('id',u.id,'username',u.username,'uid_number',u.uid_number,'gid_number',u.gid_number,'real_name',u.real_name,'email',u.email,'home_directory',u.home_directory,'shell',COALESCE(u.shell,(SELECT default_shell FROM settings WHERE id=1)))").bind(id).bind(phc).fetch_optional(&mut *tx).await;
     let Ok(Some(mut body)) = next else {
         return "unchanged";
     };
+    let account_name = body["username"].as_str().unwrap_or("").to_string();
+    let gid = body["gid_number"].as_i64();
     body["initial_password"] = json!(password);
     let mut out = "pending";
     if let Ok(v) = request("provision", body).await {
         if v["posix"] == "provisioned" {
+            let Some(gid) = gid else { return "pending" };
+            if v["primary_group"]["gid_number"].as_i64() != Some(gid)
+                || v["primary_group"]["name"].as_str() != Some(format!("lab-u-{gid}").as_str())
+            {
+                return "pending";
+            }
+            let verified=sqlx::query("UPDATE directory_groups SET provenance='provisioned' WHERE gid_number=$1 AND name=$2 AND provenance IN ('portal','provisioned')").bind(gid).bind(format!("lab-u-{gid}")).execute(&mut *tx).await;
+            if !matches!(verified,Ok(ref r) if r.rows_affected()==1) {
+                return "pending";
+            }
+            let reported = v["home_directory"].as_str();
+            if reported.is_some_and(|p| {
+                p.is_empty()
+                    || crate::homes::effective(None, None, Some(p), &account_name).is_none()
+            }) {
+                return "pending";
+            }
             let smb = if v["smb"] == "verified" {
                 "verified"
             } else {
                 "unverified"
             };
             if sqlx::query("INSERT INTO directory_key_shadow(user_id,ssh_public_keys,verified_at) VALUES($1,'[]',now()) ON CONFLICT DO NOTHING").bind(id).execute(&mut *tx).await.is_err(){return "pending"}
-            if sqlx::query("UPDATE users SET directory_state='provisioned',directory_managed=true,smb_state=$1,password_hash=NULL WHERE id=$2").bind(smb).bind(id).execute(&mut *tx).await.is_ok(){out="provisioned"}
+            if sqlx::query("UPDATE users SET directory_state='provisioned',directory_managed=true,smb_state=$1,password_hash=NULL,home_directory=COALESCE($3,home_directory) WHERE id=$2").bind(smb).bind(id).bind(reported).execute(&mut *tx).await.is_ok(){out="provisioned"}
         }
     }
     if tx.commit().await.is_ok() {

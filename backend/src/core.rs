@@ -114,6 +114,7 @@ pub async fn hash(s: &App, p: String) -> Result<String, Error> {
         .map_err(|_| Error::new(429, "busy", "请稍后重试"))?;
     tokio::task::spawn_blocking(move || {
         let _p = permit;
+        let p = zeroize::Zeroizing::new(p);
         hash_sync(&p)
     })
     .await
@@ -127,6 +128,7 @@ pub async fn verify(s: &App, p: String, h: String) -> Result<bool, Error> {
         .map_err(|_| Error::new(429, "busy", "请稍后重试"))?;
     tokio::task::spawn_blocking(move || {
         let _p = permit;
+        let p = zeroize::Zeroizing::new(p);
         PasswordHash::new(&h).ok().is_some_and(|parsed| {
             Argon2::default()
                 .verify_password(p.as_bytes(), &parsed)

@@ -9,12 +9,12 @@ def private(p,b):
 def port():
  with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
 def check_run(cmd,**kw):
- r=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,**kw)
+ r=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=(subprocess.STDOUT if '--exact' in cmd else subprocess.DEVNULL),**kw)
  if r.returncode:
   if '--exact' in cmd:
    for line in r.stdout.decode(errors='replace').splitlines():
     if line.startswith('synthetic ') or 'panicked at' in line or line.strip().startswith(('left:','right:')):print('synthetic test:',line)
-  raise RuntimeError('isolated operation not confirmed: '+pathlib.Path(cmd[0]).name)
+  raise RuntimeError('isolated operation not confirmed (rc='+str(r.returncode)+'): '+pathlib.Path(cmd[0]).name)
  return r.stdout
 def get(uri,method='GET',payload=None,token=None,uds=None):
  body=json.dumps(payload).encode() if payload is not None else None
@@ -129,5 +129,5 @@ def main():
   for needle in [b'uidNumber: 14001',b'gidNumber: 14000',b'sambaSID: S-1-5-21-111-222-333-1801',b'sambaNTPassword: 17EC710CA587856FC14DAB51EFA3B696']:assert needle in result
   group=check_run([str(bindir/'ldapsearch'),'-LLL','-x','-H',uri,'-D',admin,'-y',str(cred),'-b',SFX,'(cn=research)','memberUid'],env=ev)
   assert b'memberUid: alice' in group and b'memberUid: bo' in group
-  print(json.dumps({'ok':True,'slapd':'real-loopback-LDAPS','schema':'Debian OpenLDAP POSIX + upstream Samba','added_entries':3,'identities':2,'preserved':['uid','uidNumber','gidNumber','primaryGroup','memberUid','sambaSID','opaque_sambaNTPassword'],'credential_transport':('direct-handler-only; UDS not exercised' if a.bind_test_bin else 'UDS end-to-end'),'passed':['bearerAuth','boundedSourceID','sourceSealMismatch','preflightSchemaFailure','transactionAndReadback','oneShotPlan','unixOnlyPasswordEndpoint','originalPasswordBind','uniformInvalidCredentials','ownerPasswordModify','invalidatedOldPassword','delegatedPOSIXProvision','idempotentNoReset','unrelatedIdConflict']+(['profileReadback','keyBaselineMismatchPreservesKeys','wrongUidRejected','dedicatedRecoveryBearer','mailRecoveryLDAPRebind'] if a.bind_test_bin else []),'not_exercised':['Synology DSM','SMB logon','Windows RDP','Linux sshd session']},separators=(',',':')))
+  print(json.dumps({'ok':True,'slapd':'real-loopback-LDAPS','schema':'Debian OpenLDAP POSIX + upstream Samba','added_entries':3,'identities':2,'preserved':['uid','uidNumber','gidNumber','primaryGroup','memberUid','sambaSID','opaque_sambaNTPassword'],'credential_transport':('direct-handler-only; UDS not exercised' if a.bind_test_bin else 'UDS end-to-end'),'passed':['bearerAuth','boundedSourceID','sourceSealMismatch','preflightSchemaFailure','transactionAndReadback','oneShotPlan','unixOnlyPasswordEndpoint','originalPasswordBind','uniformInvalidCredentials','ownerPasswordModify','invalidatedOldPassword','delegatedPOSIXProvision','idempotentNoReset','unrelatedIdConflict']+(['profileReadback','keyBaselineMismatchPreservesKeys','wrongUidRejected','dedicatedRecoveryBearer','mailRecoveryLDAPRebind','nativeRfc5805Txn','nativeLiveDnAndUidConflict'] if a.bind_test_bin else []),'not_exercised':['Synology DSM','SMB logon','Windows RDP','Linux sshd session']},separators=(',',':')))
 if __name__=='__main__':main()

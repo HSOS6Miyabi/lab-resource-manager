@@ -37,6 +37,7 @@ import {
 } from "./admin.js";
 import { wireAvatar, cleanAvatar } from "./avatar.js";
 import { allItems } from "./grid.js";
+import { wireHomeTemplate } from "./linux-home.js";
 import { notificationKeys, wireStorage } from "./service-settings.js";
 import { canVisitAdmin, managerLanding, isGlobalAdmin } from "./roles.js";
 const app = document.getElementById("app"),
@@ -122,8 +123,17 @@ async function render() {
       return;
     }
     if (path === "login" && user) {
-      go(managerLanding(user));
-      return;
+      try {
+        user = currentUser(await api("/me"));
+      } catch (e) {
+        if (e.status !== 401 && e.status !== 403) throw e;
+        user = null;
+      }
+      if (now !== seq) return;
+      if (user) {
+        go(managerLanding(user));
+        return;
+      }
     }
     if (!authPaths.includes(path) && !user) {
       go("login");
@@ -152,6 +162,7 @@ async function render() {
     app.innerHTML = out;
     document.title = (names[path] || "工作台") + " · 研域";
     wireStorage(app);
+    wireHomeTemplate(app);
     wireAvatar(
       app.querySelector(".avatar-flow"),
       async (blob) => {
@@ -990,8 +1001,15 @@ document.addEventListener("submit", async (e) => {
       if ((k === "groups" || k === "labs") && o.department_id)
         o.department_id = Number(o.department_id);
       if (k === "labs" && o.department_id === "") delete o.department_id;
-      if (k === "resources" && isGlobalAdmin(user))
+      if (k === "resources" && isGlobalAdmin(user)) {
         o.department_ids = checkedList(f, "department_ids");
+        if (
+          f.elements.kind?.value === "server" &&
+          typeof o.linux_home_template === "string"
+        )
+          o.linux_home_template = o.linux_home_template.trim() || null;
+        else delete o.linux_home_template;
+      }
       if (k === "users") {
         for (const k of [
           "student_number",
@@ -1120,6 +1138,7 @@ document.addEventListener("submit", async (e) => {
     if (a === "general") {
       await patch("/admin/settings", {
         default_shell: o.default_shell,
+        linux_home_template: o.linux_home_template?.trim() || null,
         shells: o.shells
           .split("\n")
           .map((s) => s.trim())

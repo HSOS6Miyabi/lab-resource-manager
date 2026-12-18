@@ -1,0 +1,43 @@
+name: lab-ldap-standby
+services:
+  standby:
+    build: .
+    image: lab-ldap-standby:local
+    user: '10001:10001'
+    init: true
+    restart: unless-stopped
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 80
+    tmpfs:
+      - /run/ldap-ha:rw,noexec,nosuid,nodev,mode=0700,uid=10001,gid=10001
+    volumes:
+      - ldap-shadow:/var/lib/ldap-ha
+    environment:
+      PRIMARY_URI: ${PRIMARY_URI:?set primary LDAPS URI}
+      BASE_DN: ${BASE_DN:?set a DNS-based suffix}
+      REPLICA_PROBE_URI: ldaps://${REPLICA_DNS:?set replica TLS name}:1637
+      TLS_CERT: /run/secrets/replica_cert
+      TLS_KEY: /run/secrets/replica_key
+      TLS_CA: /run/secrets/ldap_ca
+      REPL_SECRET_FILE: /run/secrets/repl_password
+      GRACE_SECONDS: ${GRACE_SECONDS:-30}
+    extra_hosts:
+      - "${REPLICA_DNS}=127.0.0.1"
+    ports:
+      - "${LDAP_LISTEN_IP:-127.0.0.1}:${LDAP_LISTEN_PORT:-1636}:1636"
+    secrets: [replica_cert, replica_key, ldap_ca, repl_password]
+    healthcheck:
+      test: [CMD, /usr/local/bin/lab-ldap-ha, health]
+      start_period: 15s
+      interval: 5s
+      timeout: 4s
+      retries: 2
+volumes:
+  ldap-shadow: {}
+secrets:
+  replica_cert: {file: "${LDAP_SECRET_DIR:?set restricted secret directory}/replica.crt"}
+  replica_key: {file: "${LDAP_SECRET_DIR}/replica.key"}
+  ldap_ca: {file: "${LDAP_SECRET_DIR}/ca.crt"}
+  repl_password: {file: "${LDAP_SECRET_DIR}/replication.secret"}

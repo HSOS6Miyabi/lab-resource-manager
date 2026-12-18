@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 use tokio::{process::Command, time::timeout};
+#[path = "../nss_wire.rs"]
+mod nss_wire;
 const CFG: &str = "/etc/lab-resource-manager/host.json";
 const CACHE: &str = "/run/lab-resource-manager/grants.json";
 const MAX: usize = 4 * 1024 * 1024;
@@ -28,12 +30,24 @@ struct Config {
     ca_file: Option<PathBuf>,
     #[serde(default)]
     pam_service: Option<String>,
+    #[serde(default = "default_home_roots")]
+    home_roots: Vec<String>,
+    #[serde(default)]
+    nss_cache_writer_uid: Option<u32>,
+    #[serde(default)]
+    pam_https_enabled: bool,
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct User {
     username: String,
     uid_number: Option<u32>,
     gid_number: Option<u32>,
+    home_directory: Option<String>,
+    directory_home: Option<String>,
+    home_source: Option<String>,
+    shell: Option<String>,
+    #[serde(default)]
+    unix_groups: Vec<nss_wire::Group>,
     #[serde(default)]
     ssh_public_keys: Vec<String>,
 }
@@ -41,6 +55,7 @@ struct User {
 struct Grants {
     resource_id: Value,
     expires_at: String,
+    home_policy: Option<String>,
     users: Vec<User>,
 }
 #[derive(Serialize, Deserialize)]
@@ -49,6 +64,7 @@ struct Cache {
     data: Grants,
 }
 type Any = Box<dyn std::error::Error + Send + Sync>;
+include!("../host_home.inc.rs");
 fn read(p: &Path, max: usize, secret: bool) -> Result<Vec<u8>, Any> {
     let f = OpenOptions::new()
         .read(true)
@@ -115,6 +131,9 @@ fn validate(g: &Grants, resource: &Value, now: i64) -> Result<(), Any> {
         || g.users.len() > 20000
     {
         return Err("invalid lease".into());
+    }
+    if let Some(t) = &g.home_policy {
+        expanded(t, "lab_policy_probe")?;
     }
     let mut names = HashSet::new();
     let mut ids = HashSet::new();
@@ -188,7 +207,7 @@ async fn fetch(c: &Config) -> Result<Grants, Any> {
     validate(&g, &c.resource_id, Utc::now().timestamp())?;
     Ok(g)
 }
-fn cache_write(p: &Path, c: &Cache) -> Result<(), Any> {
+fn cache_write(p: &Path, c: &impl Serialize, mode: u32) -> Result<(), Any> {
     let mut rnd = [0u8; 12];
     OsRng.fill_bytes(&mut rnd);
     let dir = p.parent().ok_or("no directory")?;
@@ -197,9 +216,10 @@ fn cache_write(p: &Path, c: &Cache) -> Result<(), Any> {
         let mut f = OpenOptions::new()
             .create_new(true)
             .write(true)
-            .mode(0o640)
+            .mode(mode)
             .open(&tmp)?;
         serde_json::to_writer(&mut f, &c)?;
+        f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))?;
         f.flush()?;
         f.sync_all()?;
         fs::rename(&tmp, p)?;
@@ -211,7 +231,27 @@ fn cache_write(p: &Path, c: &Cache) -> Result<(), Any> {
     }
     res
 }
-async fn nss(name: &str) -> Result<(u32, u32), Any> {
+struct Nss {
+    uid: u32,
+    gid: u32,
+    home: String,
+}
+fn parse_passwd(line: &str, name: &str) -> Result<Nss, Any> {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    if line.contains('\n') {
+        return Err("ambiguous identity".into());
+    }
+    let f: Vec<_> = line.split(':').collect();
+    if f.len() != 7 || f[0] != name {
+        return Err("name mismatch".into());
+    }
+    Ok(Nss {
+        uid: f[2].parse()?,
+        gid: f[3].parse()?,
+        home: f[5].to_string(),
+    })
+}
+async fn nss(name: &str) -> Result<Nss, Any> {
     if !username(name) {
         return Err("bad name".into());
     }
@@ -227,16 +267,66 @@ async fn nss(name: &str) -> Result<(u32, u32), Any> {
     if !out.status.success() || out.stdout.len() > 8192 {
         return Err("no identity".into());
     }
-    let raw = String::from_utf8(out.stdout)?;
-    let line = raw.trim_end();
-    if line.contains('\n') {
-        return Err("ambiguous identity".into());
+    parse_passwd(std::str::from_utf8(&out.stdout)?, name)
+}
+fn publish_nss(conf: &Config, g: &Grants) -> Result<(), Any> {
+    use nss_wire::*;
+    let owner = conf.nss_cache_writer_uid.ok_or("no NSS writer")?;
+    if !system_id(owner) || owner != unsafe { libc::geteuid() } {
+        return Err("wrong NSS publishing service UID".into());
     }
-    let f: Vec<_> = line.split(':').collect();
-    if f.len() != 7 || f[0] != name {
-        return Err("name mismatch".into());
+    let path = Path::new(NSS_PATH);
+    let dir = fs::symlink_metadata(path.parent().ok_or("wrong NSS directory")?)?;
+    if !dir.is_dir() || dir.uid() != owner || dir.mode() & 0o022 != 0 {
+        return Err("NSS directory must be dedicated".into());
     }
-    Ok((f[2].parse()?, f[3].parse()?))
+    let mut members = vec![];
+    for u in &g.users {
+        let (Some(uid), Some(gid), Some(shell)) = (u.uid_number, u.gid_number, &u.shell) else {
+            continue;
+        };
+        if !ident(&u.username)
+            || !system_id(uid)
+            || !system_id(gid)
+            || !shell.starts_with('/')
+            || shell.contains("..")
+            || shell.len() > 128
+            || !shell
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+            || u.unix_groups.len() > 256
+        {
+            continue;
+        }
+        let Ok(home) = effective_home(g.home_policy.as_deref(), u, &conf.home_roots) else {
+            continue;
+        };
+        let groups: Vec<_> = u
+            .unix_groups
+            .iter()
+            .filter(|v| ident(&v.name) && system_id(v.gid_number))
+            .cloned()
+            .collect();
+        if groups.iter().filter(|g| g.gid_number == gid).count() != 1 {
+            continue;
+        }
+        members.push(Member {
+            name: u.username.clone(),
+            uid,
+            gid,
+            home: home.into(),
+            shell: shell.into(),
+            groups,
+        });
+    }
+    let n = Lease {
+        expires_at: DateTime::parse_from_rfc3339(&g.expires_at)?.timestamp(),
+        members,
+    };
+    if serde_json::to_vec(&n)?.len() > MAX {
+        return Err("NSS lease too large".into());
+    }
+    cache_write(path, &n, 0o644)
 }
 fn select<'a>(
     cache: &'a Cache,
@@ -256,9 +346,30 @@ fn select<'a>(
         .find(|u| u.username == name && u.uid_number == Some(id.0) && u.gid_number == Some(id.1))
         .ok_or_else(|| "denied".into())
 }
+fn cached() -> Result<Cache, Any> {
+    Ok(serde_json::from_slice(&read(
+        Path::new(CACHE),
+        MAX,
+        false,
+    )?)?)
+}
+fn active(cache: &Cache, conf: &Config) -> Result<(), Any> {
+    let now = Utc::now().timestamp();
+    validate(&cache.data, &conf.resource_id, now)?;
+    if cache.fetched_at > now + 2 || cache.fetched_at < now - MAX_TTL {
+        return Err("stale host policy".into());
+    }
+    Ok(())
+}
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    if run().await.is_err() {
+    if let Err(e) = run().await {
+        if matches!(
+            env::args().nth(1).as_deref(),
+            Some("home-check" | "home-policy")
+        ) {
+            eprintln!("{e}");
+        }
         std::process::exit(1);
     }
 }
@@ -273,31 +384,72 @@ async fn run() -> Result<(), Any> {
     {
         ["refresh"] => {
             let data = fetch(&conf).await?;
+            if conf.pam_https_enabled && conf.nss_cache_writer_uid.is_some() {
+                publish_nss(&conf, &data)?;
+            }
             cache_write(
                 Path::new(CACHE),
                 &Cache {
                     fetched_at: Utc::now().timestamp(),
                     data,
                 },
+                0o640,
             )
         }
-        ["pam-account"] | ["keys", _] => {
-            let keys = args[0] == "keys";
-            let name = if keys {
-                args[1].clone()
-            } else {
-                if env::var("PAM_TYPE").as_deref() != Ok("account")
-                    || env::var("PAM_SERVICE").as_deref()
+        ["home-policy", domain] => {
+            let cache = cached()?;
+            active(&cache, &conf)?;
+            print!(
+                "{}",
+                sssd_snippet(cache.data.home_policy.as_deref(), domain, &conf.home_roots)?
+            );
+            Ok(())
+        }
+        ["pam-account"] | ["pam-session"] | ["keys", _] | ["home-check", _] => {
+            let name = match args[0].as_str() {
+                "keys" | "home-check" => args[1].clone(),
+                action => {
+                    if env::var("PAM_SERVICE").as_deref()
                         != Ok(conf.pam_service.as_deref().unwrap_or("sshd"))
-                {
-                    return Err("wrong PAM service".into());
+                    {
+                        return Err("wrong PAM service".into());
+                    }
+                    match (action, env::var("PAM_TYPE").as_deref()) {
+                        ("pam-session", Ok("close_session")) => return Ok(()),
+                        ("pam-session", Ok("open_session")) | ("pam-account", Ok("account")) => {}
+                        _ => return Err("wrong PAM type".into()),
+                    }
+                    env::var("PAM_USER")?
                 }
-                env::var("PAM_USER")?
             };
-            let id = nss(&name).await?;
-            let cache: Cache = serde_json::from_slice(&read(Path::new(CACHE), MAX, false)?)?;
-            let u = select(&cache, &conf.resource_id, &name, id, Utc::now().timestamp())?;
-            if keys {
+            let who = nss(&name).await?;
+            let cache = cached()?;
+            let u = select(
+                &cache,
+                &conf.resource_id,
+                &name,
+                (who.uid, who.gid),
+                Utc::now().timestamp(),
+            )?;
+            let expected = effective_home(cache.data.home_policy.as_deref(), u, &conf.home_roots)?;
+            if who.home != expected {
+                return Err(
+                    "NSS home differs from configured host path; apply the verified SSSD policy"
+                        .into(),
+                );
+            }
+            let exists = check_home(expected, who.uid, who.gid)?;
+            if args[0] == "home-check" {
+                println!(
+                    "home policy verified via NSS; {}",
+                    if exists {
+                        "existing directory preserved"
+                    } else {
+                        "first-login initialization pending"
+                    }
+                );
+            }
+            if args[0] == "keys" {
                 for k in u.ssh_public_keys.iter().filter_map(|s| keyline(s)) {
                     println!("{k}")
                 }
@@ -318,10 +470,16 @@ mod tests {
             data: Grants {
                 resource_id: json!("h1"),
                 expires_at: (now + chrono::Duration::seconds(55)).to_rfc3339(),
+                home_policy: None,
                 users: vec![User {
                     username: "alice".into(),
                     uid_number: Some(1501),
                     gid_number: Some(1500),
+                    home_directory: Some("/home/alice".into()),
+                    directory_home: Some("/home/alice".into()),
+                    home_source: Some("directory".into()),
+                    shell: Some("/bin/sh".into()),
+                    unix_groups: vec![],
                     ssh_public_keys: vec![],
                 }],
             },
@@ -337,6 +495,88 @@ mod tests {
         assert!(select(&c, &json!("h1"), "alice", (1501, 1500), now + 60).is_err());
         c.data.users.clear();
         assert!(select(&c, &json!("h1"), "alice", (1501, 1500), now).is_err());
+    }
+    #[test]
+    fn sssd_and_wire_home_policy() {
+        let mut c = data();
+        let u = &mut c.data.users[0];
+        let roots = vec!["/home".into(), "/srv/local-homes".into()];
+        assert_eq!(effective_home(None, u, &roots).unwrap(), "/home/alice");
+        let policy = Some("/srv/local-homes/{username}");
+        for source in ["global", "server"] {
+            u.home_source = Some(source.into());
+            u.home_directory = Some("/srv/local-homes/alice".into());
+            assert_eq!(
+                effective_home(policy, u, &roots).unwrap(),
+                "/srv/local-homes/alice"
+            );
+        }
+        assert!(effective_home(policy, u, &["/home".into()]).is_err());
+        u.home_directory = Some("/srv/local-homes/bob".into());
+        assert!(effective_home(policy, u, &roots).is_err());
+        assert_eq!(
+            sssd_snippet(policy, "lab", &roots).unwrap().lines().last(),
+            Some("override_homedir = /srv/local-homes/%u")
+        );
+        assert!(sssd_snippet(policy, "bad\n[sssd]", &roots).is_err());
+        assert!(sssd_snippet(None, "lab", &roots).unwrap().starts_with("#"));
+        for value in [
+            "/{username}",
+            "/home/../{username}",
+            "/home//{username}",
+            "/home/%U/{username}",
+            "/root/homes/{username}",
+            "/home/{username}/more",
+        ] {
+            assert!(expanded(value, "alice").is_err(), "{value}");
+        }
+        assert!(parse_passwd(
+            "alice:x:1501:1500:Alice:/srv/local-homes/alice:/bin/sh",
+            "alice"
+        )
+        .is_ok());
+        assert!(parse_passwd(
+            "alice:x:1501:1500:Alice:/home/alice:/bin/sh\nextra",
+            "alice"
+        )
+        .is_err());
+    }
+    #[test]
+    fn prereq_fs_walk_preserves_existing_safe_home() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let temp = env::temp_dir().join(format!("lab-trusted-home-{}", rand::random::<u64>()));
+        fs::create_dir(&temp).unwrap();
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Temp(temp.clone());
+        fs::set_permissions(&temp, fs::Permissions::from_mode(0o755)).unwrap();
+        let d = temp.join("homes");
+        fs::create_dir(&d).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        let meta = fs::metadata(&temp).unwrap();
+        let check = |path: &[&str], id| {
+            check_open_tree(File::open(&temp).unwrap(), path, meta.uid(), id, meta.gid())
+        };
+        assert!(!check(&["homes", "alice"], meta.uid()).unwrap());
+        symlink(&d, temp.join("linked")).unwrap();
+        assert!(check(&["linked", "alice"], meta.uid()).is_err());
+        symlink(&temp, d.join("alice")).unwrap();
+        assert!(check(&["homes", "alice"], meta.uid()).is_err());
+        fs::remove_file(d.join("alice")).unwrap();
+        let h = d.join("alice");
+        fs::create_dir(&h).unwrap();
+        fs::set_permissions(&h, fs::Permissions::from_mode(0o700)).unwrap();
+        let sentinel = h.join("contents");
+        fs::write(&sentinel, b"untouched").unwrap();
+        assert!(check(&["homes", "alice"], meta.uid()).unwrap());
+        assert!(check(&["homes", "alice"], meta.uid() + 1).is_err());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(check(&["homes", "alice"], meta.uid()).is_err());
     }
     #[test]
     fn common_key() {

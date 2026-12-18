@@ -41,11 +41,24 @@ Rust sidecar 的常规 API 应用走私有 Unix stream，凭据路径**不对 TC
 
 Linux 安装 `lab-host-policy` 时需 root 保护二进制和 `/etc/lab-resource-manager`；服务账号只读取本服务器 token、写该机授权缓存。按发行版配置 SSSD/NSS 通过可信 LDAPS 解析同一用户名/UID/GID/shell（Linux 上用 `getent passwd` 与 `id` 实测），不得启用 ID shifting。将 `host/sshd.lab.example` 及 `host/pam.sshd.example` 送入**仅管理目标服务器登录**的 sshd/PAM 路径，并保留独立控制台救援入口；不可直接覆盖系统 PAM 栈。服务名称默认为 `sshd`，使用分离 PAM 服务时在 host.json 设置同名 `pam_service`。在测试机先验证密码/公钥两路均经过 PAM account 门，再启用。授权检查在答应登录前执行，不以浏览器返回值替代；每 20 秒刷新、最多五分钟租约，超时离线一律禁止新登录。授权撤销不代表已经断开现存会话。首次登录在 session 阶段用 `pam_mkhomedir.so` 按指定骨架和 0077 掩码初始化已解析的家目录；不在 API 主机提前创建。见 [Linux-PAM 文档](https://www.man7.org/linux/man-pages/man8/pam_mkhomedir.8.html)。
 
-Windows 交付 `host/Sync-LabRdp.ps1`，依赖受保护 ProgramData 配置与 SYSTEM/管理员 ACL，仅管理外部 ID 映射且自己创建的本地非管理员 SID；首次预配使用 SecureString，不接管同名账户，不导入 NT 哈希到 SAM。定时执行 `Sync` 更新“远程桌面用户”组，过期后移除既有管理成员；它不自动安装计划任务、不代替 NLA/本机远程登录策略。实际生产 Windows 上的 SMB/原生 RDP 登录、断网续租、移组生效必须以独立验证结果为准，不能仅凭有 NT 哈希保证。当前未提供从旧 NT 哈希直接开通本地 RDP 的路径，也未实现自动跨 Windows 主机同步成员新密码。
+Windows 交付 `host/Sync-LabRdp.ps1`，依赖受保护 ProgramData 配置与 SYSTEM/管理员 ACL，仅管理外部 ID 映射且自己创建的本地非管理员 SID；首次预配使用 SecureString，不接管同名账户，不导入 NT 哈希到 SAM。定时执行 `Sync` 更新“远程桌面用户”组，过期后移除既有管理成员；它不自动安装计划任务、不代替 NLA/本机远程登录策略。实际生产 Windows 上的 SMB/原生 RDP 登录、断网续租、移组生效必须以独立验证结果为准，不能仅凭有 NT 哈希保证。当前目录应用未提供从旧 NT 哈希直接开通本地 RDP 的路径。这个 PowerShell 文件是历史部署参考，不作为原生正式 Windows 客户端的验收或发布件。
 
 ## 重跑验收
 
-- `cargo test --locked --bins`；`python3 -m unittest discover -s tests -p test_identity.py`。
-- `python3 tests/live_directory.py --package-root <Debian 解压根或 />`：实际临时 slapd、LDAPS、Samba schema、两个合成人员、三条导入；无生产连接。需 slapd、ldap-utils、Samba 的 samba.schema、openssl 和 ssh-keygen。支持 UDS 的环境可加 `--run <命令及参数>`：提供测试成员的原密码文件/ID 和调用凭证，准备尚未导入的 staging，执行联合验收后清场。见 `services/tests/directory_mail_e2e.py`。
+- `cargo test --locked --all-targets` 验证原生解析/导入规划及 Linux 家目录保护。临时目录以外不写入。发布构建从 sidecar 内调用 Rust 规划与 LDAP 客户端，不依赖 Python 或 ldap-utils；随包 `lab-ldif-preflight preflight --source <受保护LDIF> --base <Base DN>` 只预检。源 LDIF / 快照须由 service EUID 拥有，拒绝符号链接和硬链接，权限不应向其他账号共享。Python 文件仅为测试对照。
+- `python3 tests/live_directory.py --package-root <Debian 解压根或 />`：实际临时 slapd、LDAPS、Samba schema、两个合成人员、三条导入；无生产连接。需 slapd、ldap-utils、Samba 的 samba.schema、openssl 和 ssh-keygen。支持 UDS 的环境可加 `--run <命令及参数>`：提供测试成员的原密码文件/ID 和调用凭证，准备尚未导入的 staging，执行联合验收后清场。见 [`services/tests/directory_mail_e2e.py`](../services/tests/directory_mail_e2e.py)。
 - 禁止 AF_UNIX 的环境可用 `--bind-test-bin <cargo test --no-run 产生的 lab-identity 测试二进制>` 验证同一凭据处理代码到真实 LDAPS，**不算 HTTP→UDS 全链路**。云端该模式已通过。未真实使用 NAS、Windows，不生成真实截图或凭据。
 - `python3 tests/pam_homedir.py --nss-wrapper <libnss_wrapper.so>` 可在非特权进程私有 NSS/PAM 测试首次家目录，无法创建返回 77（跳过，不是通过）。当前环境 PAM 的 session 返回 4，真实家目录建立、交互式 SSH 尚待可运行的授权环境。详见 `docs/validation.json`。
+
+## 每台 Linux 服务器的家目录与 HTTPS+NSS 接入
+
+面板配置优先级是**该服务器覆盖值 → 全局值 → LDAP 原家目录**；新账号未指定默认 `/home/用户名`。全局和逐机选项均为绝对父目录加唯一末尾占位符，例如 `/srv/lab-homes/{username}`。母路径必须显式列在这台服务器的 `home_roots` 中，且必须由 root 预先创建，并从 `/` 开始每级均无符号链接、不允许普通账号写。用户家目录不可逃逸到系统路径。已有目录必须对应同一 UID/GID；发现所有者错误、符号链接、目录被多人可写，停止新会话，不纠正、不清空、不搬迁。原目录数据不迁；改用新路径可能是空家目录，须由运维先决策。每次 PAM account 和 session 都核对 NSS 的用户名、UID/GID 和 home 路径；session 守卫成功后才调用发行版的 `pam_mkhomedir`。父目录要能由 `lab-policy` 穿越。
+
+两种接入方式是各自独立的部署选项。管理机不向主机推任意 NSS 配置或远程执行命令。
+
+- **LDAP+SSSD**：(不启用 native NSS 发布)。让 SSSD 按 LDAP 解析已有身份；有逐机或全局覆写时，在隔离目标机使用 `lab-host-policy home-policy <SSSD域名>` 生成只影响指定 SSSD 域的 `override_homedir = /批准路径/%u`；root 审核后放到发行版支持的 SSSD 0600 片段。无覆写时删掉*曾安装的此项目专用片段*，不得删除其他配置。按发行版检验配置/刷新该域缓存，再用 `lab-host-policy home-check <已授权合成账号>` 核对真实 NSS。管理员修改配置后，旧 SSSD 缓存未同步会拒绝登录，而不是在错误位置创建目录。见 [Debian SSSD 配置手册](https://manpages.debian.org/trixie/sssd-common/sssd.conf.5.en.html)。
+- **HTTPS+原生 NSS**：Linux 主机可以不连接 LDAP。先从经过认证的 HTTPS 入口管理员领取**只属于该服务器**的短期可轮换令牌，确认证书主机名和 CA。将 `/etc/lab-resource-manager/host.json` 设为 root 拥有、不可由普通用户修改，明确 `pam_https_enabled: true`，`nss_cache_writer_uid` 为独立 `lab-policy` 服务账户的数字 UID（≥1000）；主机 token 文件为 root 保护的密钥时可由 root PAM 读取，而非 root 的定时任务也要可读取其自己的单独副本。可用 `pam_token_file` 指向 root 专用的同值 0600 令牌文件，`token_file` 则由 `lab-policy` 拥有且为 0600。CA 证书和配置由 root 持有。安装仅限带 glibc 的目标机：把发布件 `libnss_lab.so.2` 放入系统 NSS 标准动态库路径、`pam_lab_https.so` 放入发行版 PAM 模块目录；用 `host/lab-nss.tmpfiles.example` 在开机准备专用元数据目录。启用现有定时刷新。系统配置仅由目标机管理员在隔离验收后改动；示例 `passwd: files lab`、`group: files lab`、`initgroups: files [SUCCESS=continue] lab`，不是替换其他 LDAP/SSSD 域的通用方案。不要在同一域同时开启两个 NSS 提供者，也不要让 `nscd` 把受管身份无限延长。
+- NSS 只发布该服务器授权的用户名/UID/GID、家目录、shell 和真实 Unix 组；不包含密码、令牌、SSH 私钥、系统影子库或权限组。用户及组名冲突、已有 GID、低位特权组、未知主组没有猜测回退；本地 `files` 优先。用 `getent -s lab passwd <用户>`、`getent -s lab initgroups <用户>` 核对。PAM 认证通过隐藏输入获取口令，在严格的 HTTPS 连接组装请求，不经 argv、环境变量或日志；`/api/v1/host/pam/account` 还在没有密码的公钥场景检查实时授权。禁止 HTTP、重定向、代理回退、证书忽略或离线口令登录。使用 `host/pam.sshd.https.example` 构建专用 PAM 链并保留独立的本机控制台救援账户。HTTPS API 的服务端仍决定该账号当前密码由内部库或已接入的目录校验。
+- HTTPS 已做真实 Linux-PAM conversation 调用，验证客户端 TLS、正反账号/密码及服务不可达行为。**本云的** `pam_authenticate()/pam_acct_mgmt()` 与发行版 `pam_permit` 对照均返回 system error 4，属于验证边界；不能算交互式 SSH 登录。NSS 已以真实 glibc `getent -s lab` 验证双向用户解析、主/辅助组和缓存失败关闭。实验使用 `--features pam-fixture` 独立编译模块；该功能不会进入发布镜像，生产也不支持环境变量指定缓存。
+
+Windows 正式对接候选代码见 [Rust 原生 Windows 客户端](../windows-rdp/README.zh-CN.md)；上述 PowerShell 只用于历史对照，不是候选正常运行流程。

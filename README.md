@@ -11,8 +11,12 @@ Rust 后端、PostgreSQL、Web 管理和成员面板。服务器及应用权限�
 - [自建 S3、头像、SMTP 和邮箱找回](services/README.zh-CN.md)
 - [OIDC、OAuth 2.0 和 SAML 接入](sso/broker/README.zh-CN.md)
 - [本地端到端验收](e2e/README.zh-CN.md)
+- [LDAP 主备与 SSSD](ldap-ha/README.zh-CN.md)
+- [原生 Windows RDP 客户端](windows-rdp/README.zh-CN.md)
+- [目录与 Linux 接入台账](identity/docs/worklog.zh-CN.md)
+- [后端实施日志](backend/IMPLEMENTATION-LOG.zh-CN.md)
 
-这是开发版源码，不是已部署记录。真实 PostgreSQL 和桌面/手机浏览器、模拟 SMTP/S3、隔离 LDAP 及合成身份协议已有本地证据。Docker Compose 已校验；未在本环境实际启动容器守护进程。真实群晖、SMB/RDP 和 Linux 登录验收不冒称完成。家目录全局默认与逐服务器覆盖、自定义 Linux PAM 通过 HTTPS 认证是后续工作，本快照尚不宣称已完成或验收。现有 LDAP/PAM 主机策略不等同于 HTTPS 认证模块。
+这是开发版源码，不是已部署记录。真实 PostgreSQL 和桌面/手机浏览器、模拟 SMTP/S3、隔离 LDAP 及合成身份协议已有本地证据。Docker Compose 已校验；未在本环境实际启动容器守护进程。真实群晖、SMB/RDP 和 Linux 登录验收不冒称完成。现已加入逐机家目录、HTTPS PAM/NSS、原生 LDIF 迁移、LDAP 主备和 Windows 原生接入源码。局部验收结果与尚未核验的真机环节见实施台账。
 
 不要把本地 .env、运行密钥、数据卷、目录导出、真实 SMTP 数据或浏览器截图中的登录信息提交到 Git。
 

@@ -33,19 +33,24 @@
     "keyBaselineMismatchPreservesKeys",
     "wrongUidRejected",
     "dedicatedRecoveryBearer",
-    "mailRecoveryLDAPRebind"
+    "mailRecoveryLDAPRebind",
+    "nativeRfc5805Txn",
+    "nativeLiveDnAndUidConflict"
   ],
   "not_exercised": [
     "Synology DSM",
     "SMB logon",
     "Windows RDP",
-    "Linux sshd session"
+    "Linux sshd session",
+    "PAM real session/homedir",
+    "Docker build",
+    "portal HTTPS→UDS complete integration"
   ],
-  "rust_unit_pass": 3,
-  "python_unit_pass": 19,
-  "pam_session_attempt": {
+  "rust_tests_passed": 12,
+  "pam_home_creation": {
     "result": "not_exercised",
-    "actual_pam_rc": 4,
-    "privileged_host_not_accessed": true
-  }
+    "pam_rc": 4
+  },
+  "production_parser": "Rust",
+  "host_notice": "paused_design_only"
 }

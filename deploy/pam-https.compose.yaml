@@ -1,0 +1,12 @@
+# Optional dedicated verified-TLS host client listener. Never routed through the Web UI gateway.
+services:
+  api:
+    environment:
+      LAB_PAM_HTTPS_BIND: 0.0.0.0:8443
+      LAB_PAM_TLS_CERT_FILE: /run/secrets/pam_tls_certificate
+      LAB_PAM_TLS_KEY_FILE: /run/secrets/pam_tls_key
+    ports: ["${LAB_PAM_HOST_INTERFACE:-127.0.0.1}:${LAB_PAM_HTTPS_PORT:-18443}:8443"]
+    secrets: [pam_tls_certificate, pam_tls_key]
+secrets:
+  pam_tls_certificate: {file: "${LAB_PAM_TLS_CERT:?path to verified hostname's PEM certificate chain required}"}
+  pam_tls_key: {file: "${LAB_PAM_TLS_KEY:?path to private PEM key readable by API UID 10001 required}"}

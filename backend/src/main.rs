@@ -6,9 +6,11 @@ mod extensions;
 #[cfg(feature = "sso")]
 #[path = "../../sso/backend_adapter.rs"]
 mod federation;
+mod homes;
 mod invitations;
 mod listing;
 mod management;
+mod pam;
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
     middleware::{self, Next},
@@ -272,6 +274,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nest("/api/v1", api)
         .layer(DefaultBodyLimit::max(128 * 1024))
         .layer(middleware::from_fn_with_state(s.clone(), guard));
+    pam::start(s.clone()).await?;
     let listener = tokio::net::TcpListener::bind(
         env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
     )

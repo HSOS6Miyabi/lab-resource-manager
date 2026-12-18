@@ -1,0 +1,8 @@
+target/
+secrets/
+*.secret
+*.key
+*.pem
+*.crt
+.env
+__pycache__/

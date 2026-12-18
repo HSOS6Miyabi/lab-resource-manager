@@ -109,8 +109,21 @@ async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String) -> Result<i
     let uid: i64 = sqlx::query_scalar("SELECT allocate_lab_identity()")
         .fetch_one(&mut **tx)
         .await?;
+    // An allocated native identity includes a durable private POSIX group; not an authorization group.
+    sqlx::query("INSERT INTO directory_groups(gid_number,name,provenance) VALUES($1,$2,'portal')")
+        .bind(uid)
+        .bind(format!("lab-u-{uid}"))
+        .execute(&mut **tx)
+        .await?;
+    let global: Option<String> =
+        sqlx::query_scalar("SELECT linux_home_template FROM settings WHERE id=1")
+            .fetch_one(&mut **tx)
+            .await?;
+    let home = crate::homes::effective(None, global.as_deref(), None, n)
+        .ok_or_else(Error::internal)?
+        .0;
     let (sn, ey) = crate::accounts::student_meta(v)?;
-    Ok(sqlx::query_scalar("INSERT INTO users(username,password_hash,email,real_name,lab_id,student_level,expires_on,uid_number,gid_number,home_directory,student_number,enrollment_year) VALUES($1,$2,lower($3),$4,$5,$6,$7,$8,$8,$9,$10,$11) RETURNING id").bind(n).bind(pw).bind(e).bind(real).bind(v["lab_id"].as_i64()).bind(v["student_level"].as_str()).bind(ext).bind(uid).bind(format!("/home/{n}")).bind(sn).bind(ey).fetch_one(&mut **tx).await?)
+    Ok(sqlx::query_scalar("INSERT INTO users(username,password_hash,email,real_name,lab_id,student_level,expires_on,uid_number,gid_number,home_directory,student_number,enrollment_year) VALUES($1,$2,lower($3),$4,$5,$6,$7,$8,$8,$9,$10,$11) RETURNING id").bind(n).bind(pw).bind(e).bind(real).bind(v["lab_id"].as_i64()).bind(v["student_level"].as_str()).bind(ext).bind(uid).bind(home).bind(sn).bind(ey).fetch_one(&mut **tx).await?)
 }
 pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
     let scope = management_scope(&s, &h).await?;
@@ -614,6 +627,23 @@ fn safe_url(v: &Value) -> Result<Option<&str>, Error> {
         _ => Err(Error::bad("链接需要使用 HTTP 或 HTTPS")),
     }
 }
+async fn save_server_home(tx: &mut Tx<'_>, id: i64, v: &Value) -> Result<(), Error> {
+    if let Some(t) = v.get("linux_home_template") {
+        let tpl = crate::homes::template(t)?;
+        let ok = sqlx::query(
+            "UPDATE resources SET linux_home_template=$1 WHERE id=$2 AND kind='server'",
+        )
+        .bind(tpl)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        if ok != 1 {
+            return Err(Error::bad("只有服务器资源可以设置 Linux 家目录"));
+        }
+    }
+    Ok(())
+}
 pub async fn create_resource(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let scope = management_scope(&s, &h).await?;
     if scope.department().is_some() {
@@ -627,6 +657,7 @@ pub async fn create_resource(State(s): State<App>, h: HeaderMap, Json(v): J) -> 
         return Err(Error::bad("资源类型无效"));
     }
     let id:i64=sqlx::query_scalar("INSERT INTO resources(name,kind,description,instructions,url,active) VALUES($1,$2,$3,$4,$5,$6) RETURNING id").bind(txt(&v,"name",160)?).bind(k).bind(v["description"].as_str().unwrap_or("")).bind(v["instructions"].as_str().unwrap_or("")).bind(safe_url(&v)?.unwrap_or("")).bind(v["active"].as_bool().unwrap_or(true)).fetch_one(&mut *tx).await?;
+    save_server_home(&mut tx, id, &v).await?;
     crate::management::resource_departments(&mut tx, scope, &v, id, true).await?;
     audit(&mut tx, Some(who), "resource.created", id).await?;
     tx.commit().await?;
@@ -656,6 +687,7 @@ pub async fn patch_resource(
         }
     }
     sqlx::query("UPDATE resources SET name=COALESCE($1,name),description=COALESCE($2,description),instructions=COALESCE($3,instructions),url=COALESCE($4,url),active=COALESCE($5,active) WHERE id=$6 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["description"].as_str()).bind(v["instructions"].as_str()).bind(safe_url(&v)?).bind(v["active"].as_bool()).bind(id).fetch_one(&mut *tx).await?;
+    save_server_home(&mut tx, id, &v).await?;
     crate::management::resource_departments(&mut tx, scope, &v, id, false).await?;
     audit(&mut tx, Some(who), "resource.updated", id).await?;
     tx.commit().await?;
@@ -681,7 +713,7 @@ pub async fn delete_resource(State(s): State<App>, h: HeaderMap, Path(id): Path<
 pub async fn settings(State(s): State<App>, h: HeaderMap) -> R {
     administrator(&s, &h).await?;
     Ok(Json(
-        sqlx::query_scalar("SELECT to_jsonb(a)-'id' FROM settings a WHERE id=1")
+        sqlx::query_scalar("SELECT (to_jsonb(a)-'id')||jsonb_build_object('effective_linux_home_template',a.linux_home_template) FROM settings a WHERE id=1")
             .fetch_one(&s.pool)
             .await?,
     ))
@@ -722,6 +754,14 @@ pub async fn patch_settings(State(s): State<App>, h: HeaderMap, Json(v): J) -> R
     {
         return Err(Error::bad("默认值须为允许的绝对 Shell 路径"));
     }
+    if let Some(val) = v.get("linux_home_template") {
+        let ht = crate::homes::template(val)?;
+        sqlx::query("UPDATE settings SET linux_home_template=$1 WHERE id=1")
+            .bind(ht)
+            .execute(&mut *tx)
+            .await?;
+        audit(&mut tx, Some(who), "settings.home_updated", 1).await?;
+    }
     sqlx::query("UPDATE settings SET shells=$1,default_shell=$2 WHERE id=1")
         .bind(&a)
         .bind(default)
@@ -761,10 +801,25 @@ pub async fn host_grants(State(s): State<App>, h: HeaderMap) -> R {
         .and_then(|x| x.strip_prefix("Bearer "))
         .filter(|x| x.len() == 64)
         .ok_or_else(Error::unauth)?;
-    let id:i64=sqlx::query_scalar("SELECT r.id FROM resources r JOIN host_keys k ON k.resource_id=r.id WHERE r.active AND r.kind='server' AND k.token_digest=$1").bind(digest(t)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
-    let users:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',p.id,'username',p.username,'uid_number',p.uid_number,'gid_number',p.gid_number,'shell',p.effective_shell,'home_directory',p.home_directory,'ssh_public_keys',ARRAY(SELECT k.public_key FROM ssh_keys k WHERE k.user_id=p.id ORDER BY k.id)) FROM public_users p JOIN effective_grants g ON g.user_id=p.id WHERE g.resource_id=$1 AND p.state='active' AND (p.expires_on IS NULL OR p.expires_on >= (now() AT TIME ZONE 'UTC')::date) ORDER BY p.id").bind(id).fetch_all(&s.pool).await?;
+    let (id,server_home,global_home):(i64,Option<String>,Option<String>)=sqlx::query_as("SELECT r.id,r.linux_home_template,(SELECT linux_home_template FROM settings WHERE id=1) FROM resources r JOIN host_keys k ON k.resource_id=r.id WHERE r.active AND r.kind='server' AND k.token_digest=$1").bind(digest(t)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
+    let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',p.id,'credential_epoch',identity.auth_epoch,'username',p.username,'uid_number',p.uid_number,'gid_number',p.gid_number,'shell',p.effective_shell,'directory_home',p.home_directory,'unix_groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('name',d.name,'gid_number',d.gid_number) ORDER BY d.gid_number) FROM directory_groups d WHERE d.gid_number=p.gid_number OR d.member_uids ? p.username),'[]'::jsonb),'ssh_public_keys',ARRAY(SELECT k.public_key FROM ssh_keys k WHERE k.user_id=p.id ORDER BY k.id)) FROM public_users p JOIN users identity ON identity.id=p.id JOIN effective_grants g ON g.user_id=p.id WHERE g.resource_id=$1 AND p.uid_number IS NOT NULL AND p.gid_number IS NOT NULL AND p.state='active' AND (p.expires_on IS NULL OR p.expires_on >= (now() AT TIME ZONE 'UTC')::date) ORDER BY p.id").bind(id).fetch_all(&s.pool).await?;
+    let users: Vec<Value> = rows
+        .into_iter()
+        .filter_map(|mut r| {
+            let u = r["username"].as_str()?;
+            let (path, source) = crate::homes::effective(
+                server_home.as_deref(),
+                global_home.as_deref(),
+                r["directory_home"].as_str(),
+                u,
+            )?;
+            r["home_directory"] = json!(path);
+            r["home_source"] = json!(source);
+            Some(r)
+        })
+        .collect();
     Ok(Json(
-        json!({"resource_id":id,"users":users,"expires_at":(chrono::Utc::now()+chrono::Duration::seconds(60)).to_rfc3339()}),
+        json!({"resource_id":id,"home_policy":server_home.as_ref().or(global_home.as_ref()),"users":users,"expires_at":(chrono::Utc::now()+chrono::Duration::seconds(60)).to_rfc3339()}),
     ))
 }
 

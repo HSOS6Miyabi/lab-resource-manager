@@ -1,5 +1,8 @@
 # Add in the PAM service for the managed sshd listener, before optional
 # account allow/permit rules; use existing distribution auth/SSSD stack.
 account requisite pam_exec.so quiet /usr/libexec/lab-host-policy pam-account
-# Run in session phase only after success. Directory template is admin-owned.
+# Reverify the protected NSS path before any home directory is created. Keep
+# this order; close_session is a no-op in the policy helper.
+session requisite pam_exec.so quiet /usr/libexec/lab-host-policy pam-session
+# Run in session phase only after policy success. Use a root-owned skeleton.
 session required pam_mkhomedir.so skel=/etc/skel umask=0077
