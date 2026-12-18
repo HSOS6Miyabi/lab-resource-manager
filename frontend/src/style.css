@@ -6,6 +6,13 @@
   --card: #fff;
   --line: #d4ded6;
   --primary: #155648;
+  /* Text relationships stay tighter than fields, and fields tighter than sections. */
+  --space-related: 8px;
+  --space-control: 12px;
+  --space-field: 20px;
+  --space-section: 28px;
+  --action-gap: 10px;
+  --tap-target: 44px;
   --dark: #123a33;
   --lilac: #dee2f8;
   --shadow: 0 3px 12px #142c2610;
@@ -155,7 +162,8 @@ button,
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 42px;
+  min-height: var(--tap-target);
+  min-width: var(--tap-target);
   border: 1px solid transparent;
   border-radius: 9px;
   padding: 8px 15px;
@@ -202,7 +210,7 @@ button:disabled {
 }
 .actions {
   display: flex;
-  gap: 8px;
+  gap: var(--action-gap);
   flex-wrap: wrap;
 }
 .skip {
@@ -330,8 +338,8 @@ button:disabled {
 .field {
   display: grid;
   align-content: start;
-  gap: 6px;
-  margin: 0 0 16px;
+  gap: var(--space-related);
+  margin: 0 0 var(--space-field);
   min-width: 0;
 }
 .field label,
@@ -370,14 +378,44 @@ textarea {
 }
 .form-actions {
   display: flex;
-  gap: 8px;
+  gap: var(--action-gap);
   align-items: center;
   flex-wrap: wrap;
   margin-top: 14px;
 }
-fieldset {
+.credential-actions {
+  margin-bottom: var(--space-field);
+}
+form + form,
+form + .field,
+:is(.card, dialog) :is(.note, .notice, .muted) + form {
+  margin-top: var(--space-field);
+}
+:is(.card, dialog) section > h3 + :is(form, button),
+:is(.card, dialog) section > p + form {
+  margin-top: var(--space-control);
+}
+:is(.card, dialog) section > h3 + p {
+  margin-top: var(--space-related);
+}
+dialog > .note + form {
+  margin-top: var(--space-field);
+}
+form > fieldset > legend {
   padding: 0;
-  margin: 0 0 20px;
+  margin-bottom: var(--space-control);
+}
+form > fieldset:has(lab-grant-picker) {
+  border-inline-start: 2px solid var(--line);
+  padding-inline-start: var(--space-control);
+}
+form > fieldset:has(lab-grant-picker) + .form-actions {
+  margin-top: var(--space-section);
+}
+fieldset {
+  min-inline-size: 0;
+  padding: 0;
+  margin: 0 0 var(--space-section);
   border: 0;
 }
 .picks {
@@ -394,6 +432,7 @@ fieldset {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 8px 12px;
+  min-height: var(--tap-target);
   background: #fafbf8;
 }
 .picks input,
@@ -409,7 +448,7 @@ fieldset {
 }
 .listitem {
   border-bottom: 1px solid var(--line);
-  padding: 14px 0;
+  padding: var(--space-field) 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -427,6 +466,10 @@ fieldset {
 .listtext h3,
 .listtext p {
   overflow-wrap: anywhere;
+}
+.listtext > :is(h3, strong) + p,
+.listtext > p + details {
+  margin-top: var(--space-related);
 }
 .listtext p {
   font-size: 13px;
@@ -474,8 +517,12 @@ dialog {
 dialog::backdrop {
   background: #102d2a70;
 }
-dialog h2 {
-  margin: 0 0 16px;
+.dialog-head {
+  justify-content: space-between;
+  margin-block-end: var(--space-section);
+}
+.dialog-head h2 {
+  margin: 0;
 }
 #toast {
   position: fixed;

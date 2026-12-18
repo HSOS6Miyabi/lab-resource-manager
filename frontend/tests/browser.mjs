@@ -1,4 +1,5 @@
 // Synthetic fixtures only. Never substitutes for live API integration.
+import { runControlGeometry } from "./control-geometry.mjs";
 import { chromium } from "playwright";
 import { randomBytes } from "node:crypto";
 // Credentials are ephemeral and valid only in the in-memory browser fixture.
@@ -10,7 +11,7 @@ import { join, resolve, extname } from "node:path";
 import assert from "node:assert/strict";
 const mount = process.env.APP_MOUNT || "/";
 assert.match(mount, /^\/(?:[a-z0-9_-]+\/)*$/);
-const root = resolve("dist"),
+const root = resolve(process.env.APP_DIST || "dist"),
   dir = resolve(process.env.SCREENSHOT_DIR || "test-output/visual");
 await mkdir(dir, { recursive: true });
 const server = createServer(async (req, res) => {
@@ -52,7 +53,9 @@ const rec = [],
   errors = [];
 let page;
 try {
-  for (const width of [1366, 390, 360]) {
+  for (const width of process.env.CONTROL_GEOMETRY_ONLY
+    ? [1440, 320, 360, 390, 880, 881]
+    : [1366, 390, 360]) {
     const cv = await browser.newContext({
       viewport: { width, height: width > 1000 ? 900 : 844 },
       isMobile: width < 1000,
@@ -381,6 +384,16 @@ try {
             occurred_at: "2026-12-18T12:12:12Z",
           },
         ]);
+      if (p === "/admin/settings/storage")
+        return ok({ kind: "local", root: "/data/lab" });
+      if (p === "/admin/settings/smtp")
+        return ok({
+          host: "smtp.example.test",
+          port: 587,
+          from: "portal@example.test",
+          mode: "starttls",
+        });
+      if (p === "/admin/settings/notifications") return ok({ approval: true });
       if (p === "/admin/settings") {
         if (m === "PATCH")
           linuxHome =
@@ -441,6 +454,18 @@ try {
       await page.locator("[data-testid=submit-login]").click();
       await page.waitForFunction(() => document.querySelector(".frame"));
     };
+    if (process.env.CONTROL_GEOMETRY_ONLY) {
+      items.push({
+        id: 1,
+        department_id: 81,
+        kind: "new",
+        status: "pending",
+        snapshot: { real_name: "测试成员", email: "member@example.test" },
+      });
+      await runControlGeometry({ page, width, dir, open, href, login, errors });
+      await cv.close();
+      continue;
+    }
     if (mount !== "/") {
       await page.goto(base + "#/login");
       await page.getByTestId("submit-login").waitFor();
@@ -833,20 +858,21 @@ try {
     await cv.close();
   }
   assert.deepEqual(errors, []);
-  await writeFile(
-    join(dir, "ui-smoke.json"),
-    JSON.stringify(
-      {
-        test: "browser frontend synthetic API fixtures (not integration)",
-        widths: [1366, 390, 360],
-        mount,
-        steps: rec,
-        errors,
-      },
-      null,
-      2,
-    ),
-  );
+  if (!process.env.CONTROL_GEOMETRY_ONLY)
+    await writeFile(
+      join(dir, "ui-smoke.json"),
+      JSON.stringify(
+        {
+          test: "browser frontend synthetic API fixtures (not integration)",
+          widths: [1366, 390, 360],
+          mount,
+          steps: rec,
+          errors,
+        },
+        null,
+        2,
+      ),
+    );
   console.log(JSON.stringify({ steps: rec.length, errors, dir }));
 } finally {
   await browser.close();

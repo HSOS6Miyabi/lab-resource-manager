@@ -88,47 +88,47 @@ export async function settingsForm(tab) {
   }
   const v = await api("/admin/settings/storage"),
     s = v.storage || v;
-  return (
-    form(
-      "storage",
-      field("kind", "存储方式", {
-        type: "select",
-        value: s.kind || "local",
-        options: [
-          ["local", "本地目录"],
-          ["s3", "S3 兼容存储"],
-        ],
+  return form(
+    "storage",
+    field("kind", "存储方式", {
+      type: "select",
+      value: s.kind || "local",
+      options: [
+        ["local", "本地目录"],
+        ["s3", "S3 兼容存储"],
+      ],
+    }) +
+      '<div data-storage="local">' +
+      field("root", "本地存储目录", {
+        value: s.root,
+        help: "使用部署允许的持久化数据目录。",
       }) +
-        '<div data-storage="local">' +
-        field("root", "本地存储目录", {
-          value: s.root,
-          help: "使用部署允许的持久化数据目录。",
-        }) +
-        '</div><div data-storage="s3"><div class="cols">' +
-        field("endpoint", "S3 兼容端点", {
-          type: "url",
-          value: s.endpoint,
-          placeholder: "https://storage.example.edu",
-        }) +
-        field("bucket", "存储桶", { value: s.bucket }) +
-        field("region", "区域", { value: s.region || "us-east-1" }) +
-        field("access_key", "访问密钥 ID", {
-          value: s.access_key,
-          attrs: 'autocomplete="off"',
-        }) +
-        "</div>" +
-        field("secret_key", "秘密访问密钥", {
-          type: "password",
-          attrs: 'autocomplete="new-password"',
-          help: "不回显已保存的凭据，留空保留匹配的原凭据。",
-        }) +
-        '<div class="picks"><label><input type="checkbox" name="path_style" ' +
-        (s.path_style !== false ? "checked" : "") +
-        '>路径式访问</label><label><input type="checkbox" name="allow_http" ' +
-        (s.allow_http ? "checked" : "") +
-        ">允许内网 HTTP</label></div></div>",
-      "保存存储设置",
-    ) + button("storage-test", "测试已保存的配置", "secondary")
+      '</div><div data-storage="s3"><div class="cols">' +
+      field("endpoint", "S3 兼容端点", {
+        type: "url",
+        value: s.endpoint,
+        placeholder: "https://storage.example.edu",
+      }) +
+      field("bucket", "存储桶", { value: s.bucket }) +
+      field("region", "区域", { value: s.region || "us-east-1" }) +
+      field("access_key", "访问密钥 ID", {
+        value: s.access_key,
+        attrs: 'autocomplete="off"',
+      }) +
+      "</div>" +
+      field("secret_key", "秘密访问密钥", {
+        type: "password",
+        attrs: 'autocomplete="new-password"',
+        help: "不回显已保存的凭据，留空保留匹配的原凭据。",
+      }) +
+      '<div class="picks"><label><input type="checkbox" name="path_style" ' +
+      (s.path_style !== false ? "checked" : "") +
+      '>路径式访问</label><label><input type="checkbox" name="allow_http" ' +
+      (s.allow_http ? "checked" : "") +
+      ">允许内网 HTTP</label></div></div>",
+    "保存存储设置",
+    "",
+    button("storage-test", "测试已保存的配置", "secondary"),
   );
 }
 export async function identityForm() {

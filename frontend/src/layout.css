@@ -144,6 +144,10 @@
   font-weight: 700;
   letter-spacing: 0.08em;
 }
+.rail nav {
+  display: grid;
+  gap: 8px;
+}
 .navlink {
   display: flex;
   align-items: center;
@@ -151,7 +155,7 @@
   padding: 9px 12px;
   border-radius: 8px;
   color: #465b53;
-  min-height: 40px;
+  min-height: var(--tap-target);
   font-weight: 550;
   font-size: 14px;
 }
@@ -266,7 +270,7 @@
 }
 .tabstrip {
   display: flex;
-  gap: 6px;
+  gap: var(--action-gap);
   flex-wrap: wrap;
   margin: 0 0 20px;
 }
@@ -328,6 +332,7 @@
   }
 }
 @media (min-width: 881px) {
+  .subbar .menu-toggle,
   .scrim {
     display: none;
   }

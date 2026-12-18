@@ -123,7 +123,7 @@ export function field(
     "</div>"
   );
 }
-export function form(name, inside, submit, extra = "") {
+export function form(name, inside, submit, extra = "", secondaryActions = "") {
   return (
     '<form data-f="' +
     esc(name) +
@@ -135,7 +135,9 @@ export function form(name, inside, submit, extra = "") {
     esc(name) +
     '">' +
     esc(submit) +
-    "</button></div></form>"
+    "</button>" +
+    secondaryActions +
+    "</div></form>"
   );
 }
 export function heading(k, title, sub, act = "") {
@@ -177,7 +179,7 @@ export function badge(status) {
 export const brand =
   '<span class="brand"><i>' +
   icon("lab", 23) +
-  "</i><span>研域 <small>LABSPACE</small></span></span>";
+  "</i><span>实验室资源中心 <small>LABSPACE</small></span></span>";
 export const arr = (x) => (Array.isArray(x?.items) ? x.items : []);
 export const checkedAttrs = (name, v) =>
   'data-k="' + esc(name) + '" data-v="' + esc(v) + '"';

@@ -1,3 +1,4 @@
+import { portalLanding } from "./portal-design.js";
 import {
   api,
   arr,
@@ -77,7 +78,7 @@ export async function adminPage(p, u, tab = "general") {
           }
         : null;
     return (
-      heading(
+      (k === "applications" ? portalLanding(true) : heading(
         "ADMINISTRATION",
         titles[k],
         descriptions[k],
@@ -86,7 +87,7 @@ export async function adminPage(p, u, tab = "general") {
           : nms[k] && (k !== "resources" || isGlobalAdmin(u))
             ? button("edit-" + k, "＋ 新增" + nms[k], "primary")
             : "",
-      ) +
+      )) +
       (k === "users"
         ? '<section class="card user-invite"><h2 class="card-head">邀请新用户</h2>' +
           form(
@@ -139,7 +140,7 @@ export async function adminPage(p, u, tab = "general") {
 export function modal(title, body) {
   const d = document.querySelector("#modal");
   d.innerHTML =
-    '<div class="row" style="justify-content:space-between"><h2 id="dialog-title">' +
+    '<div class="row dialog-head"><h2 id="dialog-title">' +
     esc(title) +
     "</h2>" +
     button("dismiss", icon("close", 16), "ghost", 'aria-label="关闭"') +
@@ -188,13 +189,15 @@ export async function reviewDialog(n) {
                   'autocomplete="off" autocapitalize="none" spellcheck="false" minlength="12"',
                 help: "仅此次显示，可编辑或复制。",
               }) +
+              '<div class="actions credential-actions">' +
               button("copy-password", "复制初始密码", "secondary") +
               button(
                 "username-suggestion",
                 "刷新可用用户名",
                 "ghost",
                 dataid(n),
-              )) +
+              ) +
+              "</div>") +
           (!renewal
             ? "<fieldset><legend>直接授权资源</legend>" +
               grantPicker("resource_ids", [], h.department_id) +

@@ -3,7 +3,10 @@ lab-grant-picker {
 }
 .grant-picker {
   display: grid;
-  gap: 8px;
+  gap: var(--space-control);
+}
+.grant-picker > :is(.field, .picks) {
+  margin-block: 0;
 }
 .grant-picker-foot {
   justify-content: space-between;
@@ -97,8 +100,8 @@ lab-data-grid {
   border-bottom: 0;
 }
 .table-wrap th button {
-  min-height: 40px;
-  padding: 4px 1px;
+  min-height: var(--tap-target);
+  padding: 4px 2px;
   background: transparent;
   justify-content: flex-start;
   font-size: 13px;
@@ -112,7 +115,7 @@ lab-data-grid {
 }
 .table-actions {
   display: flex;
-  gap: 5px;
+  gap: var(--action-gap);
   align-items: center;
   justify-content: flex-start;
   flex-wrap: wrap;
@@ -120,18 +123,19 @@ lab-data-grid {
 }
 .table-actions button {
   font-size: 12px;
-  min-height: 40px;
-  padding: 5px 8px;
+  min-height: var(--tap-target);
+  padding: 6px 10px;
 }
 .grid-pager {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: center;
   justify-content: flex-end;
   margin-top: 12px;
 }
 .grid-pager button {
-  min-height: 34px;
+  min-height: var(--tap-target);
   font-size: 12px;
 }
 .grid-pager span {
@@ -159,11 +163,18 @@ lab-data-grid {
   color: var(--ink);
 }
 @media (max-width: 600px) {
+  .grid-tools > .field {
+    min-width: min(100%, 180px);
+  }
+  .filters summary {
+    min-height: var(--tap-target);
+    align-content: center;
+  }
   .table-wrap {
-    max-width: calc(100vw - 70px);
+    max-width: 100%;
   }
   .filter-fields {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr));
   }
   .table-wrap td {
     min-width: 65px;

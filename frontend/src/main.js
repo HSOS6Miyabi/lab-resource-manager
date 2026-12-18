@@ -1,5 +1,6 @@
 import "./style.css";
 import "./grid.css";
+import "./portal-design.css";
 import {
   api,
   arr,

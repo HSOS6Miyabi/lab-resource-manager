@@ -1,3 +1,4 @@
+import { portalAuthShell, portalLanding } from "./portal-design.js";
 import {
   api,
   arr,
@@ -107,17 +108,7 @@ export function shell(u, path, body) {
     "</main></div></div>"
   );
 }
-function authShell(body, focus = "统一身份 · 资源授权") {
-  return (
-    '<header class="topbar">' +
-    brand +
-    '<span class="tag">实验室资源中心</span></header><main class="auth-wrap" id="main" tabindex="-1"><section class="hero" aria-label="实验室门户"><div class="eyebrow">LAB OPERATIONS / 01</div><div><h2>实验资源，<br>一处访问。</h2><p>从账号申请到资源开通，用自己的身份连接研究所需的服务器与应用。</p></div><div class="orbit" aria-hidden="true"><i></i><b></b></div><sig>' +
-    esc(focus) +
-    '</sig></section><section class="auth-card">' +
-    body +
-    "</section></main>"
-  );
-}
+const authShell = portalAuthShell;
 export function requestFields(labs, v = {}) {
   return (
     '<div class="cols">' +
@@ -258,7 +249,9 @@ export async function authPage(path, token) {
           }),
           "发送重置链接",
         ) +
-        link("login", "返回登录", "ghost"),
+        '<div class="auth-foot">' +
+        link("login", "返回登录", "ghost") +
+        "</div>",
     );
   if (path === "reset")
     return authShell(
@@ -460,20 +453,13 @@ export async function memberPage(path, u) {
     );
   }
   return (
-    heading(
-      "PERSONAL WORKSPACE",
-      "我的资源",
-      "只显示你已获授权的服务器和应用。",
-      link("renew", "申请延期", "secondary"),
-    ) +
+    portalLanding(false, link("renew", "申请延期", "secondary") + '<span class="portal-expiry">账号有效至 <strong>' + esc(u.expires_on || "未指定") + '</strong></span>') +
     (u.suggest_password_change
       ? '<div class="notice">迁移账号建议自行设置新密码，不影响登录。 ' +
         link("profile", "前往设置", "ghost") +
         "</div>"
       : "") +
-    '<div class="resource-banner"><div><span class="eyebrow">MEMBER ACCESS</span><h2>资源目录</h2><p>查看连接方式、使用说明与资源附件。</p></div><div class="resource-expire">账号有效至<strong>' +
-    esc(u.expires_on || "未指定") +
-    '</strong></div></div><section class="card">' +
+    '<section class="card" aria-label="资源目录">' +
     displayGrid("mine") +
     "</section>"
   );
