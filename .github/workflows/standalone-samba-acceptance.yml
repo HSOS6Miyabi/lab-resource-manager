@@ -12,7 +12,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - uses: actions/cache@v4
+      - id: cache
+        uses: actions/cache/restore@v4
         with:
           path: identity/target/debug/lab-identity
           key: native-samba-identity-ubuntu24-ab61ab5-v1
@@ -22,6 +23,11 @@ jobs:
           sudo env DEBIAN_FRONTEND=noninteractive apt-get update -qq
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends samba samba-common-bin samba-vfs-modules smbclient slapd ldap-utils libssl-dev libsasl2-dev
           test -x identity/target/debug/lab-identity || cargo build --locked --manifest-path identity/Cargo.toml --bin lab-identity
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: identity/target/debug/lab-identity
+          key: native-samba-identity-ubuntu24-ab61ab5-v1
       - name: Exercise existing SID ACL through SMB in isolated network namespace
         run: |
           sudo env LAB_ACCEPTANCE_HOST="$RUNNER_ENVIRONMENT" unshare --net -- bash -ec 'ip link set lo up; exec python3 -u e2e/standalone_samba.py'

@@ -121,7 +121,12 @@ acl_xattr:security_acl_name = user.NTACL
    execute(['net','-s',conf,'setlocalsid',DOM])
    return conf
   def daemon(conf):
-   p,stop=start(stack,['smbd','--foreground','--no-process-group','-s',conf],root/'smbd.log');ready(445,p);return stop
+   p,stop=start(stack,['smbd','--foreground','--no-process-group','--debug-stdout','-d','2','-s',conf],root/'smbd.log')
+   try: ready(445,p)
+   except Exception:
+    print('isolated Samba startup log:',(root/'smbd.log').read_text(errors='replace')[-5000:])
+    raise
+   return stop
   old=smbconf('old')
   execute(['smbpasswd','-c',old,'-a','-s','lfalice'],(pa+'\n'+pa+'\n').encode())
   execute(['pdbedit','-s',old,'-r','-u','lfalice','-U',ALICE])
