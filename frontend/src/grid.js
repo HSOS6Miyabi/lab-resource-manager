@@ -100,6 +100,12 @@ const defs = {
     cols: [al.name, al.dept, al.desc, al.id],
     name: "用户组",
   },
+  apps: {
+    path: "/admin/resources",
+    fixedFilters: { kind: "application" },
+    cols: [al.name, { ...al.active, label: "资源状态" }, al.desc],
+    name: "应用",
+  },
   resources: {
     path: "/admin/resources",
     cols: [al.name, al.kind, al.active, al.desc],
@@ -189,6 +195,13 @@ function rowActions(k, o, readonly) {
         ? button("review", "处理申请", "primary", at) +
           button("reject", "拒绝", "ghost", at)
         : "")
+    );
+  if (k === "apps")
+    return (
+      (o.active === true
+        ? button("app-sso", "接入配置", "primary", at)
+        : '<span class="muted">启用后可配置接入</span>') +
+      button("app-record", "编辑应用", "secondary", at)
     );
   if (k === "invitations")
     return o.status === "active"
@@ -373,6 +386,18 @@ export class DataGrid extends HTMLElement {
         .join("") +
       (this.dataset.kind === "audit" ? "" : '<th scope="col">操作</th>') +
       '</tr></thead><tbody></tbody></table></div><div class="grid-pager"><button type="button" class="secondary" data-step="-1">上一页</button><span class="page-n"></span><button type="button" class="secondary" data-step="1">下一页</button></div>';
+    // Narrow application cards use CSS grid. Pin the native table semantics for
+    // browsers that drop them when a table descendant changes its display mode.
+    if (this.dataset.kind === "apps") {
+      this.querySelector("table").setAttribute("role", "table");
+      this.querySelectorAll("thead,tbody").forEach((e) =>
+        e.setAttribute("role", "rowgroup"),
+      );
+      this.querySelector("thead tr").setAttribute("role", "row");
+      this.querySelectorAll("thead th").forEach((e) =>
+        e.setAttribute("role", "columnheader"),
+      );
+    }
     if (this.department === "unassigned")
       this.querySelector("#grid-department").value = "unassigned";
     this.onclick = (e) => {
@@ -421,6 +446,7 @@ export class DataGrid extends HTMLElement {
     };
   }
   apply() {
+    clearTimeout(this.delay);
     this.writeUrl();
     this.refresh();
   }
@@ -437,6 +463,8 @@ export class DataGrid extends HTMLElement {
       url.set("filter.department_id", this.department);
     for (const [k, v] of Object.entries(this.filters))
       if (v) url.set("filter." + k, v);
+    for (const [k, v] of Object.entries(this.def.fixedFilters || {}))
+      url.set("filter." + k, v);
     this.setAttribute("aria-busy", "true");
     const warn = this.querySelector(".grid-error");
     warn.hidden = true;
@@ -491,6 +519,14 @@ export class DataGrid extends HTMLElement {
           '">' +
           empty("未找到记录", "可以清除筛选或更换关键词。") +
           "</td></tr>";
+      if (this.dataset.kind === "apps") {
+        this.querySelectorAll("tbody tr").forEach((e) =>
+          e.setAttribute("role", "row"),
+        );
+        this.querySelectorAll("tbody td").forEach((e) =>
+          e.setAttribute("role", "cell"),
+        );
+      }
       this.querySelector(".page-n").textContent = this.page + " / " + pages;
       this.querySelector('[data-step="-1"]').disabled = this.page <= 1;
       this.querySelector('[data-step="1"]').disabled = this.page >= pages;

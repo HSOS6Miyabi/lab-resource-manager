@@ -13,6 +13,7 @@ export const adminRoutes = [
   ["admin/users", "users"],
   ["admin/groups", "users"],
   ["admin/resources", "server"],
+  ["admin/apps", "grid"],
   ["admin/labs", "book"],
   ["admin/departments", "users"],
   ["admin/directory", "key"],

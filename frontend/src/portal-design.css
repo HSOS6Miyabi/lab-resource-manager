@@ -78,6 +78,17 @@ input::placeholder, textarea::placeholder {color:var(--subtle); opacity:1}
 .orbit-arc {stroke:var(--art-glow);stroke-width:1.5;}
 .orbit-arc circle,.signals {fill:var(--art-glow);}
 .orbit-secondary {stroke:var(--art-line);opacity:.6;}
+.satellite-core {fill:var(--art-glow);stroke:var(--portal-panel);stroke-width:1.2;}
+.satellite-halo {fill:var(--art-glow);opacity:.19;}
+.portal-gateway:has(form[data-f="login"]) .portal-intro::after {
+ content:"";position:absolute;inset:-18%;z-index:-1;pointer-events:none;opacity:.62;
+ background:radial-gradient(ellipse at 28% 35%,var(--hero-haze), transparent 45%);
+ animation:login-light-flow 13s ease-in-out infinite alternate;
+}
+@keyframes login-light-flow {
+ from{transform:translate3d(-4%,-2%,0);}
+ to{transform:translate3d(10%,7%,0);}
+}
 .figure-caption{position:absolute;bottom:clamp(26px,5vh,50px);left:clamp(38px,6vw,104px);color:var(--subtle);font-size:10px;}
 .portal-figure .orbital-map,.landing-art .orbital-map {animation:map-drift 12s ease-in-out infinite alternate;}
 @keyframes map-drift {from {transform:translateY(0);} to {transform:translateY(-4px);}}
@@ -108,8 +119,13 @@ input::placeholder, textarea::placeholder {color:var(--subtle); opacity:1}
  .mobile-motif{width:44px;height:30px;border:1px solid var(--art-line);border-radius:50%;transform:rotate(-23deg);position:relative;opacity:.85;}
  .mobile-motif:before,.mobile-motif:after{content:"";position:absolute;top:50%;left:50%;border:1px solid var(--art-line);border-radius:50%;width:56px;height:12px;transform:translate(-50%,-50%) rotate(-7deg);}
  .mobile-motif:after{width:22px;height:28px;transform:translate(-50%,-50%) rotate(12deg);}
+ .mobile-satellite{position:absolute;inset:50% auto auto 50%;width:6px;height:6px;border-radius:50%;
+  background:var(--art-glow);box-shadow:0 0 8px var(--art-glow);
+  offset-path:ellipse(23px 14px at center);offset-position:center;
+  animation:mobile-login-orbit 5s linear infinite;pointer-events:none;}
  .portal-auth-card{max-width:none;padding:0;}
 }
+@keyframes mobile-login-orbit {to{offset-distance:100%;}}
 @media(max-width:720px){
   .portal-landing {display:block;padding:22px;margin-bottom:20px;}
   .portal-landing-copy {position:relative;z-index:1;}

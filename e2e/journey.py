@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
 
-def run(base, out, width, mail=None, avatar_digest=None, departments=False, transfer_only=False, home_only=False, pam_tls=None):
+def run(base, out, width, mail=None, avatar_digest=None, departments=False, transfer_only=False, home_only=False, pam_tls=None, apps_only=False):
     parsed=urlsplit(base); assert parsed.hostname in {"127.0.0.1","localhost","::1"}
     assert os.environ.get("LAB_E2E_EPHEMERAL")=="1", "requires isolated, explicitly disposable test DB"
     root=Path(out); root.mkdir(parents=True,exist_ok=False); steps=[]; failures=[]
@@ -21,7 +21,7 @@ def run(base, out, width, mail=None, avatar_digest=None, departments=False, tran
         admin=ctx(); anon=ctx(); member=ctx(); a=admin.new_page(); f=anon.new_page(); m=member.new_page()
         def report():
             (root/"manifest.json").write_text(json.dumps({"mode":"real Chromium + actual application API; local synthetic dataset","redaction":"in-control blank + screenshot CSS + pixel mask; invitation link and approval mail explicitly redacted","viewport_width":width,"browser":browser.version,"steps":steps,"failures":failures},ensure_ascii=False,indent=2))
-        def shot(page,label,verify=True):
+        def shot(page,label,verify=True,full=True):
             # Ensure copied/plain initial passwords, tokens, and credentials never leave the test process.
             page.evaluate("() => document.fonts.ready")
             dims=page.evaluate("() => ({v:document.documentElement.clientWidth,doc:document.documentElement.scrollWidth})")
@@ -43,7 +43,7 @@ def run(base, out, width, mail=None, avatar_digest=None, departments=False, tran
              }""", fields)
             try:
                 assert page.evaluate("""()=>[...document.querySelectorAll('[data-qa-secret-mask]')].every(e=>e.value==='')""")
-                page.screenshot(path=str(dest),full_page=True,animations="disabled",mask=[page.locator(fields)],mask_color="#666666",style="[data-qa-secret-mask]{color:transparent!important;-webkit-text-fill-color:transparent!important;text-shadow:none!important;caret-color:transparent!important;background:#666!important}")
+                page.screenshot(path=str(dest),full_page=full,animations="disabled",mask=[page.locator(fields)],mask_color="#666666",style="[data-qa-secret-mask]{color:transparent!important;-webkit-text-fill-color:transparent!important;text-shadow:none!important;caret-color:transparent!important;background:#666!important}")
             finally:
                 page.evaluate("""()=>{for(const [e,v] of window.__qaRedactions??[]){e.value=v;delete e.dataset.qaSecretMask}for(const [n,v] of window.__qaText??[])n.nodeValue=v;delete window.__qaText;delete window.__qaRedactions}""")
             steps.append({"step":label,"file":name,"sha256":hashlib.sha256(dest.read_bytes()).hexdigest(),"viewport":dims["v"],"document":dims["doc"]});report()
@@ -101,6 +101,9 @@ def run(base, out, width, mail=None, avatar_digest=None, departments=False, tran
             goto(a,"setup");shot(a,"setup-empty")
             for key,val in {"bootstrap_token":os.environ["LAB_BOOTSTRAP_TOKEN"],"real_name":"合成管理员","username":"fixture_admin","email":"qa-admin@example.invalid","password":adminpw}.items():fill(a,"setup",key,val)
             submit(a,"setup");a.wait_for_url("**/#/login");login(a,"fixture_admin",adminpw);expect(a.locator("h1")).to_have_text("申请审批")
+            if apps_only:
+                from apps_journey import run_apps
+                run_apps(hooks);report();return
             if home_only:
                 from home_journey import run_homes
                 run_homes(hooks);report();return

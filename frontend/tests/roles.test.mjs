@@ -12,6 +12,9 @@ test("global and departmental roles are not interchangeable", () => {
   const scoped = { role: "department_admin", department_id: 9, is_admin: true };
   assert(canVisitAdmin(global, "admin/settings"));
   assert(!canVisitAdmin(scoped, "admin/settings"));
+  assert(canVisitAdmin(global, "admin/apps"));
+  assert(!canVisitAdmin(scoped, "admin/apps"));
+  assert(!canVisitAdmin({ role: "member", department_id: 9 }, "admin/apps"));
   assert(!canVisitAdmin(scoped, "admin/directory"));
   assert(!canVisitAdmin(scoped, "admin/departments"));
   assert(!isGlobalAdmin(scoped));

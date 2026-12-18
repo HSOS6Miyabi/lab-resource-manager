@@ -1,6 +1,7 @@
 import "./style.css";
 import "./grid.css";
 import "./portal-design.css";
+import "./profile-settings.css";
 import {
   api,
   arr,
@@ -36,6 +37,7 @@ import {
   deleteDialog,
   modal,
 } from "./admin.js";
+import { openAppSetup } from "./apps-console.js";
 import { wireAvatar, cleanAvatar } from "./avatar.js";
 import { allItems } from "./grid.js";
 import { wireHomeTemplate } from "./linux-home.js";
@@ -162,7 +164,7 @@ async function render() {
     }
     if (now !== seq) return;
     app.innerHTML = out;
-    document.title = (names[path] || "工作台") + " · 研域";
+    document.title = (names[path] || "工作台") + " · 实验室资源中心";
     wireStorage(app);
     wireHomeTemplate(app);
     wireAvatar(
@@ -250,10 +252,18 @@ async function wireCapabilities(now) {
   } catch {}
 }
 async function wireProfile(now) {
-  const [opt, keys] = await Promise.allSettled([
-    api("/me/options"),
-    api("/me/ssh-keys"),
-  ]);
+  const fetched = Promise.allSettled([api("/me/options"), api("/me/ssh-keys")]);
+  const avatar = app.querySelector("[data-profile-avatar]");
+  if (avatar) {
+    const im = document.createElement("img");
+    im.width = im.height = 58;
+    im.alt = "当前头像";
+    im.onload = () => {
+      if (avatar.isConnected) avatar.append(im);
+    };
+    im.src = apiUrl("/me/avatar?v=" + Date.now());
+  }
+  const [opt, keys] = await fetched;
   if (now !== seq) return;
   const old = app.querySelector("form[data-f=profile]");
   if (!old) return;
@@ -261,15 +271,13 @@ async function wireProfile(now) {
     const s = old.querySelector("[name=shell]").closest(".field");
     s.outerHTML = field("shell", "登录 Shell", {
       type: "select",
-      value: user.shell || "",
+      value: user.shell || user.login_shell || "",
       options: [
         ["", "使用全局默认（" + opt.value.default_shell + "）"],
         ...opt.value.shells.map((p) => [p, p]),
       ],
     });
   }
-  const frame = old.querySelector("[name=ssh_public_keys]")?.closest(".field");
-  frame?.remove();
   if (
     user.directory_profile_sync &&
     user.directory_profile_sync !== "not_applicable"
@@ -288,53 +296,18 @@ async function wireProfile(now) {
         "</p>",
     );
   }
-  const ssh =
-    '<section class="card"><h2 class="card-head">SSH 公钥</h2>' +
-    (keys.status === "fulfilled"
-      ? arr(keys.value)
-          .map(
-            (k) =>
-              '<div class="listitem"><div class="listtext"><strong>' +
-              esc(k.label) +
-              "</strong><p>" +
-              esc((k.public_key || "").split(" ")[0]) +
-              "</p></div>" +
-              button(
-                "remove-key",
-                "删除",
-                "danger",
-                'data-id="' + esc(k.id) + '"',
-              ) +
-              "</div>",
-          )
-          .join("")
-      : '<p class="form-error">公钥列表暂时无法读取。</p>') +
-    form(
-      "add-key",
-      field("label", "公钥名称", {
-        required: true,
-        placeholder: "例如：个人笔记本",
-      }) +
-        field("public_key", "SSH 公钥内容", {
-          required: true,
-          type: "textarea",
-          help: "以 ssh-ed25519 等公钥前缀开头；不要粘贴私钥。",
-        }),
-      "添加公钥",
-    ) +
-    "</section>";
-  old.closest("section").insertAdjacentHTML("afterend", ssh);
-  const avatar = app.querySelector(".avatar-flow");
-  if (avatar) {
-    const im = document.createElement("img");
-    im.width = im.height = 56;
-    im.alt = "当前头像";
-    im.style.cssText = "border-radius:50%;object-fit:cover;margin-bottom:10px";
-    im.onload = () => {
-      if (avatar.isConnected) avatar.prepend(im);
-    };
-    im.src = apiUrl("/me/avatar?v=" + Date.now());
+  const keyList = app.querySelector("#profile-ssh-list");
+  if (!keyList) return;
+  if (keys.status !== "fulfilled") {
+    keyList.innerHTML = '<p class="form-error">公钥列表暂时无法读取。</p>';
+    return;
   }
+  keyList.innerHTML = arr(keys.value).map((k) =>
+    '<div class="profile-key-row"><div class="listtext"><strong>' +
+    esc(k.label) + "</strong><p>" + esc((k.public_key || "").split(" ")[0]) +
+    "</p></div>" + button("remove-key", "删除", "danger", 'data-id="' + esc(k.id) + '"') + "</div>",
+  ).join("") || '<p class="muted">尚未添加 SSH 公钥。</p>';
+
 }
 function mailStage(k) {
   return (
@@ -449,7 +422,19 @@ document.addEventListener("keydown", (e) => {
   }
 });
 document.addEventListener("click", async (e) => {
-  if (e.target.closest("#sidebar.open a")) setMenu(false, false);
+  const sidebarLink = e.target.closest("#sidebar.open a");
+  if (sidebarLink) {
+    setMenu(false, false);
+    // Following the active link does not fire a hashchange to move focus.
+    if (sidebarLink.hash === location.hash) app.querySelector("#main")?.focus();
+  }
+  const profileJump = e.target.closest("[data-profile-section]");
+  if (profileJump) {
+    const heading = document.getElementById(profileJump.dataset.profileSection);
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "start" });
+    return;
+  }
   const b = e.target.closest("[data-a]");
   if (!b || b.disabled) return;
   const a = b.dataset.a,
@@ -672,63 +657,10 @@ document.addEventListener("click", async (e) => {
           "确认撤销邀请",
         ),
       );
-    } else if (a === "app-sso") {
-      const broker = await api("/admin/sso/broker").catch(() => null);
-      if (!b.isConnected) return;
-      const d = modal(
-        "应用身份接入",
-        "<p>先为应用导出身份协议配置，再配置资源权限检查。应用端必须在认证后验证授权。</p>" +
-          form(
-            "app-sso-export",
-            hide("id", i) +
-              field("protocol", "接入协议", {
-                type: "select",
-                options: [
-                  ["oidc", "OpenID Connect（OIDC / OAuth 2.0）"],
-                  ["saml", "SAML 2.0"],
-                ],
-              }) +
-              field("callback_url", "精确回调地址", {
-                type: "url",
-                required: true,
-                placeholder: "https://app.example.edu/auth/callback",
-              }) +
-              "<div data-app-saml hidden>" +
-              field("entity_id", "SAML 实体标识", {
-                placeholder: "https://app.example.edu/saml",
-              }) +
-              field("sp_certificate", "服务提供方签名公认证书（PEM）", {
-                type: "textarea",
-                help: "只填写公认证书，不要提供私钥。",
-              }) +
-              "</div>",
-            "生成注册配置",
-          ) +
-          '<hr class="divider">' +
-          button(
-            "app-gate-confirm",
-            "生成或轮换权限检查令牌",
-            "secondary",
-            'data-id="' + esc(i) + '"',
-          ),
-      );
-      const selector = d.querySelector("[name=protocol]"),
-        saml = d.querySelector("[data-app-saml]");
-      const toggle = () => {
-        saml.hidden = selector.value !== "saml";
-        saml.querySelectorAll("input,textarea").forEach((n) => {
-          n.disabled = saml.hidden;
-          n.required = !saml.hidden;
-        });
-      };
-      selector.onchange = toggle;
-      toggle();
-      if (broker?.enabled) {
-        d.querySelector(".form-actions").insertAdjacentHTML(
-          "beforeend",
-          '<button type="submit" class="secondary" data-intent="register">直接注册到 Keycloak</button>',
-        );
-      }
+    } else if (a === "app-record" && isGlobalAdmin(user)) {
+      await editDialog("resources", i, user, true);
+    } else if (a === "app-sso" && isGlobalAdmin(user)) {
+      await openAppSetup(i, b, modal);
     } else if (a === "copy-visible-value" || a === "copy-oidc-callbacks") {
       const input =
         a === "copy-oidc-callbacks"

@@ -789,6 +789,7 @@ try {
     );
     await page.getByRole("button", { name: "关闭", exact: true }).click();
     await openSso();
+    await page.getByText("授权检查与令牌", { exact: true }).click();
     await page.getByRole("button", { name: "生成或轮换权限检查令牌" }).click();
     await snap("app-gate-confirm");
     await page.getByRole("button", { name: "确认生成令牌" }).click();

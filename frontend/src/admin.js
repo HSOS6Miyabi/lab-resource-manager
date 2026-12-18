@@ -15,6 +15,7 @@ import {
   levels,
 } from "./ui.js";
 import { histItem } from "./pages.js";
+import { appsPage } from "./apps-console.js";
 import { grantPicker } from "./grant-picker.js";
 import { homeTemplateControl, wireHomeTemplate } from "./linux-home.js";
 import { isGlobalAdmin } from "./roles.js";
@@ -36,6 +37,7 @@ export const flatten = (a) => ({
 const dataid = (v) => 'data-id="' + esc(v) + '"';
 export async function adminPage(p, u, tab = "general") {
   const k = p.split("/")[1];
+  if (k === "apps" && isGlobalAdmin(u)) return appsPage(u);
   if (
     [
       "users",
@@ -228,7 +230,7 @@ export function rejectDialog(n) {
 }
 const hide = (name, v) =>
   '<input type="hidden" name="' + esc(name) + '" value="' + esc(v) + '">';
-export async function editDialog(k, n, actor) {
+export async function editDialog(k, n, actor, applicationOnly = false) {
   const o = n
     ? k === "users"
       ? await api("/admin/users/" + id(n))
@@ -237,7 +239,16 @@ export async function editDialog(k, n, actor) {
           (await allItems("/admin/" + k))
         ).find((o) => String(o.id) === String(n))
     : {};
+  if (!o) throw Error("记录已变化，请刷新列表后重试。");
   const v = o.user || o;
+  if (
+    applicationOnly &&
+    (k !== "resources" ||
+      !isGlobalAdmin(actor) ||
+      (n && v.kind !== "application"))
+  )
+    throw Error("没有管理此应用的权限。");
+  const itemName = applicationOnly ? "应用" : nms[k];
   let out = hide("_id", n || "") + hide("_type", k);
   let labsForUser = [];
   if (k === "users") {
@@ -325,18 +336,20 @@ export async function editDialog(k, n, actor) {
         value: v.expires_on,
       });
   } else {
-    out += field("name", nms[k] + "名称", { required: true, value: v.name });
+    out += field("name", itemName + "名称", { required: true, value: v.name });
     if (k === "resources")
       out +=
-        field("kind", "资源类型", {
-          type: "select",
-          value: v.kind,
-          attrs: n ? "disabled" : "",
-          options: [
-            ["server", "服务器"],
-            ["application", "应用程序"],
-          ],
-        }) +
+        (applicationOnly
+          ? hide("kind", "application")
+          : field("kind", "资源类型", {
+              type: "select",
+              value: v.kind,
+              attrs: n ? "disabled" : "",
+              options: [
+                ["server", "服务器"],
+                ["application", "应用程序"],
+              ],
+            })) +
         field("url", "访问地址", {
           value: v.url,
           placeholder: "例如 https://app.example.edu",
@@ -383,7 +396,9 @@ export async function editDialog(k, n, actor) {
   if (k === "resources" && isGlobalAdmin(actor)) {
     const [deps, linuxPolicy] = await Promise.all([
       allItems("/admin/departments"),
-      !n || v.kind === "server" ? api("/admin/settings") : null,
+      !applicationOnly && (!n || v.kind === "server")
+        ? api("/admin/settings")
+        : null,
     ]);
     if (linuxPolicy)
       out += homeTemplateControl(v.linux_home_template, {
@@ -397,15 +412,15 @@ export async function editDialog(k, n, actor) {
       picks(deps, "department_ids", v.department_ids || []) +
       "</fieldset>";
   }
-  const div = form("entity", out, "保存" + nms[k]);
+  const div = form("entity", out, "保存" + itemName);
   const d = modal(
-    (n ? "编辑" : "新增") + nms[k],
+    (n ? "编辑" : "新增") + itemName,
     div +
       (n
         ? '<hr class="divider">' +
           button(
             "delete-confirm",
-            "删除" + nms[k],
+            "删除" + itemName,
             "danger",
             'data-id="' + esc(n) + '" data-type="' + esc(k) + '"',
           )

@@ -222,8 +222,11 @@ def main():
   print('PASS real Keycloak OIDC login + PKCE + same-browser binding + replay rejection + explicit linked subject',flush=True)
   # Pure OAuth2 authorization code + S256 PKCE: do not use OAuth as an authentication assertion.
   oid=resource('Synthetic OAuth API');oauth_cb=spbase+'/independent/oauth/callback'
+  def status(i): return checked(a.get(base+f'/admin/sso/apps/{i}/status'),200).json()
+  assert status(oid)=={'gate_issued':False,'registration_receipts':[]}
   creation={'protocol':'oauth2','callback_url':oauth_cb}
   result=managed(oid,creation);assert result['status']=='created'
+  assert status(oid)=={'gate_issued':False,'registration_receipts':[{'protocol':'oauth2','registered':True}]}
   oauth={'clientId':result['client_id'],'secret':result['client_secret']}
   again=managed(oid,creation);assert again=={'status':'already_registered','client_id':oauth['clientId']}
   managed(oid,{**creation,'callback_url':spbase+'/another/callback'},409)

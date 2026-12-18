@@ -1,0 +1,229 @@
+.app-library + .app-library {
+  margin-block-start: 1.25rem;
+}
+.app-library h2,
+.app-guide h3 {
+  margin: 0 0 0.5rem;
+}
+.app-section-title {
+  margin-block-end: 1.25rem;
+}
+.app-library p,
+.app-section-title p {
+  margin: 0.5rem 0;
+}
+.app-protocols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.75rem 1rem;
+  margin: 1rem 0;
+}
+.app-protocols div,
+.app-guide {
+  padding: 0.9rem 1rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+.app-protocols dt {
+  font-weight: 650;
+}
+.app-protocols dd,
+.app-endpoint span {
+  margin: 0.15rem 0 0;
+  color: var(--muted);
+}
+.app-setup {
+  display: grid;
+  gap: 1rem;
+}
+.app-setup :is(.app-progress, .app-grant) {
+  border-top: 1px solid var(--line);
+  padding-block-start: 0.65rem;
+}
+.app-setup summary {
+  cursor: pointer;
+  font-weight: 650;
+  padding: 0.5rem 0;
+}
+.app-setup p {
+  margin: 0.55rem 0;
+}
+.app-guide {
+  margin: 0.7rem 0 1rem;
+}
+.app-guide ol {
+  padding-inline-start: 1.4rem;
+  margin: 0;
+}
+.app-guide li + li {
+  margin-top: 0.45rem;
+}
+.app-endpoint {
+  display: grid;
+  gap: 0.15rem;
+  margin-top: 0.75rem;
+  overflow-wrap: anywhere;
+}
+.app-endpoint span {
+  font-size: 0.82rem;
+}
+.app-setup [hidden] {
+  display: none !important;
+}
+.app-setup .form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+.app-library .table-actions {
+  gap: 0.65rem;
+}
+.app-library .table-actions :is(button, .muted) {
+  overflow-wrap: anywhere;
+}
+
+/* Keep long app names from pushing Close onto a line of its own on phones. */
+dialog:has(.app-setup) > .row:first-child,
+dialog:has(form[data-f="entity"] input[name="kind"][value="application"])
+  > .row:first-child {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.75rem;
+}
+dialog:has(.app-setup) > .row:first-child h2,
+dialog:has(form[data-f="entity"] input[name="kind"][value="application"])
+  > .row:first-child
+  h2 {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Place label, control, and the optional “default view” action on separate shared
+   tracks, so a third row in one filter cannot pull the other input out of line. */
+.app-library {
+  container-type: inline-size;
+}
+@container (min-width: 42rem) {
+  .app-library .grid-tools {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) auto auto;
+    column-gap: 0.8rem;
+    row-gap: 0.5rem;
+    align-items: start;
+  }
+  .app-library .grid-tools > .field {
+    min-width: 0;
+    max-width: none;
+    grid-row: 1 / span 3;
+    display: grid;
+    grid-template-rows: subgrid;
+    row-gap: inherit;
+  }
+  .app-library .grid-tools > .field:first-child {
+    grid-column: 1;
+  }
+  .app-library .grid-tools > .field:nth-child(2) {
+    grid-column: 2;
+  }
+  .app-library .grid-tools > .field > button {
+    justify-self: start;
+  }
+  .app-library .grid-tools > :is(.clear-grid, .refresh-grid) {
+    grid-row: 2;
+    align-self: center;
+  }
+  .app-library .grid-tools > .clear-grid {
+    grid-column: 3;
+  }
+  .app-library .grid-tools > .refresh-grid {
+    grid-column: 4;
+  }
+  .app-library .grid-tools > .filters {
+    grid-row: 4;
+    grid-column: 1 / -1;
+  }
+}
+
+.app-setup > .app-guide {
+  margin: 0;
+}
+
+/* On the smallest phones each application keeps its name, status, description
+   and actions in one card; header buttons continue to sort all three columns. */
+@media (max-width: 350px) {
+  .app-library .table-wrap {
+    width: 100%;
+    max-width: 100%;
+    border: 0;
+  }
+  .app-library .table-wrap :is(table, thead, tbody) {
+    display: block;
+    width: 100%;
+  }
+  .app-library thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .app-library thead th {
+    min-width: 0;
+    padding: 0 0.25rem;
+    border: 0;
+    border-radius: 0.4rem;
+    background: var(--bg);
+    color: var(--ink);
+  }
+  .app-library thead th:last-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .app-library tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 0.5rem 0.7rem;
+    padding: 0.75rem;
+    margin-top: 0.6rem;
+    border: 1px solid var(--line);
+    border-radius: 0.65rem;
+  }
+  .app-library tbody td {
+    display: block;
+    min-width: 0;
+    max-width: none;
+    border: 0;
+    padding: 0;
+    overflow-wrap: anywhere;
+  }
+  .app-library tbody td:first-child {
+    font-weight: 650;
+  }
+  .app-library tbody td:nth-child(2) {
+    font-size: 0.82rem;
+    color: var(--muted);
+  }
+  .app-library tbody :is(td:nth-child(n + 3), td[colspan]) {
+    grid-column: 1/-1;
+  }
+  .app-library tbody td:nth-child(3) {
+    color: var(--muted);
+  }
+  .app-library .table-actions {
+    min-width: 0;
+    gap: 0.6rem;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .app-library .table-actions .muted {
+    flex-basis: 100%;
+  }
+}

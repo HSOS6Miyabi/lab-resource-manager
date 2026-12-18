@@ -15,7 +15,7 @@ import {
   levels,
   id,
 } from "./ui.js";
-import { avatarControls } from "./avatar.js";
+import { accountProfileLink, profileSettings } from "./profile-settings.js";
 import { displayGrid, allItems } from "./grid.js";
 import {
   adminRoutes,
@@ -40,6 +40,7 @@ export const names = {
   "admin/users": "用户管理",
   "admin/groups": "用户组",
   "admin/resources": "资源管理",
+  "admin/apps": "应用管理",
   "admin/labs": "课题组",
   "admin/departments": "部门管理",
   "admin/settings": "系统设置",
@@ -84,13 +85,8 @@ export function shell(u, path, body) {
         "</div>" +
         nav(visibleRoutes)
       : "") +
-    '</nav><div class="rail-foot"><div class="identity"><span class="monogram">' +
-    esc((u?.real_name || u?.username || "U").slice(0, 1)) +
-    "</span><div><strong>" +
-    esc(u.real_name || u.username) +
-    "</strong><small>" +
-    esc(u.username) +
-    "</small></div></div>" +
+    '</nav><div class="rail-foot">' +
+    accountProfileLink(u, path === "profile") +
     button("logout", icon("logout", 16) + "退出登录", "ghost") +
     '</div></aside><button class="scrim" aria-label="关闭导航" data-a="close-menu"></button><div class="workmain"><header class="subbar"><div class="row">' +
     button(
@@ -388,70 +384,7 @@ export async function memberPage(path, u) {
       displayGrid("history") +
       "</section>"
     );
-  if (path === "profile") {
-    return (
-      heading("PREFERENCES", "个人设置", "修改个人资料、登录方式和头像。") +
-      '<div class="twocol"><div class="stack"><section class="card"><h2 class="card-head">个人资料</h2><dl class="profile-facts">' +
-      [
-        ["用户名", u.username],
-        ["学号", u.student_number],
-        ["入学年份", u.enrollment_year],
-        ["数字 UID", u.uid_number],
-        [
-          "所属部门",
-          u.department_name ||
-            (u.department_id ? "部门 " + u.department_id : "未分配"),
-        ],
-      ]
-        .map(
-          ([k, v]) =>
-            "<div><dt>" +
-            esc(k) +
-            "</dt><dd>" +
-            esc(v ?? "未填写") +
-            "</dd></div>",
-        )
-        .join("") +
-      "</dl>" +
-      form(
-        "profile",
-        field("real_name", "真实姓名", { required: true, value: u.real_name }) +
-          field("shell", "登录 Shell", {
-            value: u.shell || u.login_shell,
-            help: "未设置时使用管理员的全局默认 Shell。",
-            placeholder: "使用默认设置",
-          }) +
-          "",
-        "保存资料",
-      ) +
-      '</section><section class="card"><h2 class="card-head">登录密码</h2>' +
-      form(
-        "password",
-        field("current_password", "当前密码", {
-          required: true,
-          type: "password",
-          attrs: 'autocomplete="current-password"',
-        }) +
-          field("new_password", "新密码", {
-            required: true,
-            type: "password",
-            attrs: 'autocomplete="new-password" minlength="12"',
-          }),
-        "更新密码",
-      ) +
-      '</section></div><div class="stack"><section class="card"><h2 class="card-head">头像</h2>' +
-      avatarControls +
-      '</section><section class="card"><h2 class="card-head">邮箱</h2><p class="muted">当前：' +
-      esc(u.email) +
-      "</p>" +
-      form(
-        "change-email",
-        field("new_email", "新邮箱", { required: true, type: "email" }),
-        "发送验证邮件",
-      ) +
-      "</section></div></div>"
-    );
-  }
+  if (path === "profile") return profileSettings(u);
   return (
     portalLanding(false, link("renew", "申请延期", "secondary") + '<span class="portal-expiry">账号有效至 <strong>' + esc(u.expires_on || "未指定") + '</strong></span>') +
     (u.suggest_password_change

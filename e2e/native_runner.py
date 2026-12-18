@@ -50,7 +50,7 @@ def pam_tls_fixture(t):
     return {"LAB_PAM_HTTPS_BIND":f"127.0.0.1:{port}","LAB_PAM_TLS_CERT_FILE":str(cert),"LAB_PAM_TLS_KEY_FILE":str(key)},(f"https://127.0.0.1:{port}",ca,other)
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--width',type=int,choices=[360,390,1440],required=True);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--departments',action='store_true');ap.add_argument('--transfer-only',action='store_true');ap.add_argument('--home-only',action='store_true');ap.add_argument('--pam-tls',action='store_true');a=ap.parse_args();assert not a.pam_tls or a.home_only
+    ap=argparse.ArgumentParser();ap.add_argument('--width',type=int,choices=[320,360,390,1440],required=True);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--departments',action='store_true');ap.add_argument('--transfer-only',action='store_true');ap.add_argument('--apps-only',action='store_true');ap.add_argument('--home-only',action='store_true');ap.add_argument('--pam-tls',action='store_true');a=ap.parse_args();assert not a.pam_tls or a.home_only
     assert os.getenv("LAB_E2E_EPHEMERAL")=="1" and "127.0.0.1:" in os.environ["DATABASE_URL"]
     dist=ROOT/"frontend/dist"; assert (dist/'index.html').exists(),"bundle missing"
     binary=Path(os.environ.get("LAB_API_BIN",ROOT/'backend/target/debug/lab-resource-manager'))
@@ -95,9 +95,9 @@ def main():
                 if os.getenv("LAB_TEST_SERVICES")=="1":
                     from mailfixture import Sink
                     with Sink() as inbox:run(base,a.out,a.width,inbox,lambda: proxy.avatar_digest,a.departments)
-                else:run(base,a.out,a.width,departments=a.departments,transfer_only=a.transfer_only,home_only=a.home_only,pam_tls=tls)
+                else:run(base,a.out,a.width,departments=a.departments,transfer_only=a.transfer_only,home_only=a.home_only,pam_tls=tls,apps_only=a.apps_only)
                 bench=ROOT/'performance/bench_http.py'
-                if bench.exists() and not (a.departments or a.transfer_only or a.home_only):
+                if bench.exists() and not (a.departments or a.transfer_only or a.home_only or a.apps_only):
                     with (a.out/'public-benchmark.json').open('w') as dest:
                         subprocess.run([sys.executable,str(bench),'--base',f'http://127.0.0.1:{apiport}','--requests','300','--concurrency','8'],stdout=dest,check=True)
                 (a.out/'build.json').write_text(json.dumps({"binary_sha256":hashlib.file_digest(binary.open("rb"),"sha256").hexdigest(),"static_index_sha256":hashlib.sha256((dist/'index.html').read_bytes()).hexdigest(),"fixture":"PostgreSQL17; Rust binary; compiled frontend; "+http_stamp}))

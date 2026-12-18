@@ -68,6 +68,22 @@ try{
       if(width===390||width===1440)await page.screenshot({path:out+'/'+width+'-'+scene+'-'+mode+'.png'});
       results.push({width,scene,mode,headingContrast:Number(contrast.toFixed(2)),motion:g.motion,noOverflow:true});
     }
+    if(scene==='login') {
+      // Verify coordinates actually change, not just that CSS names a keyframe.
+      // The form's position must remain stable during the decorative motion.
+      const sample = await page.evaluate(async narrow => {
+        const satellite = document.querySelector(narrow ? '.mobile-satellite' : '[data-login-satellite]');
+        const form = document.querySelector('form[data-f="login"]');
+        const xy = (el) => {const r=el.getBoundingClientRect();return [r.x,r.y];};
+        const snapshots=[];const start=performance.now();
+        await new Promise(resolve => {
+          const tick = () => {snapshots.push({dot:xy(satellite),form:xy(form)});if(performance.now()-start<310)requestAnimationFrame(tick);else resolve();};
+          requestAnimationFrame(tick);
+        });
+        return {step:Math.max(...snapshots.map(s=>Math.hypot(s.dot[0]-snapshots[0].dot[0],s.dot[1]-snapshots[0].dot[1]))),stable:snapshots.every(s=>JSON.stringify(s.form)===JSON.stringify(snapshots[0].form))};
+      },width<=1000);
+      assert.ok(sample.step>2,JSON.stringify(sample));assert.ok(sample.stable);
+    }
   }
   assert.deepEqual(errors,[]);await page.close();
  }
