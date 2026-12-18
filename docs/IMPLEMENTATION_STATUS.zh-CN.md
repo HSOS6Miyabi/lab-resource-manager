@@ -79,3 +79,9 @@
 - POSIX 补充组的 GID 与用户的主 GID 分开。Linux HTTPS/NSS 主机清单只发本机授权范围内的补充组；另有可选的真实 LDAP 写回。PostgreSQL 队列验过撤权、到期、改号与重试；真实 OpenLDAP/LDAPS 验过事务、版本保护、外部冲突拒绝和组条目读回；glibc 实测了高位 GID 改号和补充组撤销。当前沙箱禁止 Unix socket 绑定，整条部署态私有 IPC 与现场 SSH 仍需单独实测。见 [LDAP 同步台账](ldap-posix-reconciliation.zh-CN.md)。
 - 课题组管理员沿用本部门的资源和运营管理规则，只能看到并直接管理本课题组普通成员，不能编辑更高级账号。首次审批必须匹配申请所选课题组；延期还须匹配成员当前归属，不得自批。受其签发的链接锁定本组；编辑组成员仅更新可见成员切片，保留其他课题组成员。隔离 PG/HTTP 权限矩阵与 Chromium 桌面/手机通过。见[课题组管理员权限说明](LAB_ADMIN_SCOPE.zh-CN.md)。
 - 使用真实 OpenLDAP 与 Samba schema 再次读回旧用户 SID、组 SID、主组 SID 引用、POSIX GID 及组成员；缺失的原 SID 不凭 GID 补造。Windows 本地 RDP 使用本机分配的 SID；不能据此继承旧 SMB 文件 ACL。没有实测目标群晖共享、Windows NLA 或生产账号。
+
+## 2026-12-18：全局 Samba SID 前缀
+
+- 默认由系统随机生成一次并写入 PostgreSQL；全局管理员可在认证设置页查看、保存合法的域 SID 前缀。保存须经过权限校验并写审计。现有目录身份及共享 ACL 不变。
+- PostgreSQL 中预留按预期值原子锁定的入口，供未来受验证的 Samba 签发流程使用；本次没有启用或发行 SID，也不改 Windows SAM。群晖迁移和 SMB 实机验收见[说明](SYNOLOGY_SMB_ACL.zh-CN.md)。
+- 隔离 PostgreSQL 验过旧库升级、重启保留、修改/锁定并发与锁定后的写保护。Chromium 320 px 深色与 1440 px 浅色经真实 Rust/PG 验证默认值、保存和回读，确认带 RID 的整条 SID 不会被截成合法前缀提交，未授权账户无法读写。真实 LDAPS 另验旧域 SID、RID 计数、用户和组 SID 原样保留。可复跑 `e2e/samba_sid_browser_e2e.py` 和 `backend/tests/samba_sid_e2e.py`，不视为 DSM/SMB 或 RDP 验收。

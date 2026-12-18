@@ -60,4 +60,4 @@ Rust 控制面通过 PostgreSQL 保存用户、部门、审批、资源、授权
 
 ## 9. SMB 与操作系统权限边界
 
-群晖风格的文件权限保留在 SMB 服务器原生 ACL，不由门户资源授权重写。完整 ID 迁移和继承、显式拒绝、文件所有者、RDP 本机 SID 的对照见[群晖兼容的 SMB 权限边界](SYNOLOGY_SMB_ACL.zh-CN.md)。
+群晖风格的文件权限保留在 SMB 服务器原生 ACL，不由门户资源授权重写。 门户在 PostgreSQL 中保存一份全局 Samba SID 前缀，初始由系统生成。它不改写原有完整 SID，也不登记 Samba 域；未来启用本系统签发前必须先核对域并锁定前缀。完整 ID 迁移和继承、显式拒绝、文件所有者、RDP 本机 SID 的对照见[群晖兼容的 SMB 权限边界](SYNOLOGY_SMB_ACL.zh-CN.md)。

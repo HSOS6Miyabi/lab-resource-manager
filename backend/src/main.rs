@@ -14,6 +14,7 @@ mod listing;
 mod management;
 mod pam;
 mod sites;
+mod samba_sid;
 mod group_directory;
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
@@ -113,6 +114,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::raw_sql(include_str!("../../sso/schema.sql"))
         .execute(&mut *tx)
         .await?;
+    samba_sid::migrate(&mut tx).await?;
     tx.commit().await?;
     let secret = env::var("LAB_BOOTSTRAP_TOKEN_FILE")
         .ok()
@@ -288,6 +290,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/admin/settings",
             get(admin::settings).patch(admin::patch_settings),
         )
+        .route("/admin/system/samba-sid", get(samba_sid::read).put(samba_sid::edit))
         .route("/admin/audit", get(listing::audit_events))
         .route("/me/options", get(admin::member_options))
         .route("/admin/directory/preflight", post(directory::preflight))

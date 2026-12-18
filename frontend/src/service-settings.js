@@ -1,4 +1,6 @@
 import { api, esc, field, form, button, arr } from "./ui.js";
+import { sambaSidPanel } from "./samba-sid.js";
+
 const mailLabels = {
   new_application: "收到新账号申请",
   approval: "账号审批通过",
@@ -132,6 +134,16 @@ export async function settingsForm(tab) {
   );
 }
 export async function identityForm() {
+  const [samba, oidc] = await Promise.all([
+    sambaSidPanel(),
+    oidcSettings().catch((error) =>
+      '<p class="form-error" role="alert">未取得统一登录配置：' +
+      esc(error.message) + "</p>"
+    ),
+  ]);
+  return '<div class="stack">' + samba + '<hr class="divider">' + oidc + "</div>";
+}
+async function oidcSettings() {
   const [s, map, broker] = await Promise.all([
     api("/admin/sso/config"),
     api("/admin/sso/links"),

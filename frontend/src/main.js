@@ -1,5 +1,6 @@
 import "./style.css";
 import "./account-term.css";
+import { sambaSidEndpoint, sambaSidPrefix } from "./samba-sid.js";
 import { readTerm, toggleTerm } from "./account-term.js";
 import { appendPrefill, parsePrefill } from "./invitation-prefill.js";
 import { invitationBuilder, wireInviteBuilders, readSuggestions } from "./invitation-builder.js";
@@ -1084,6 +1085,11 @@ document.addEventListener("submit", async (e) => {
         summaryCounts(r.summary) +
         "</div>";
       return;
+    }
+    if (a === "samba-sid") {
+      await put(sambaSidEndpoint, { prefix: sambaSidPrefix(o.prefix) });
+      flash("Samba SID 前缀已保存");
+      return render();
     }
     if (a === "broker-config") {
       const fields = norm(o, "service_client_id", "service_client_secret");

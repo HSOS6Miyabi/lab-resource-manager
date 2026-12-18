@@ -70,6 +70,9 @@ def main():
   import re
   raw=re.sub(rb'userPassword: [^\n]+',b'userPassword: '+verifier(uidpw),raw)
   raw+=b'userPassword: '+verifier(uidpw)+b'\nobjectClass: sambaSamAccount\nsambaSID: S-1-5-21-111-222-333-1802\nsambaNTPassword: 003C81DE3211828725533BEDC5086451\n'
+  # Include the authoritative domain object, not a guessed SID derived from
+  # account names or POSIX IDs. The destination initially has no such record.
+  raw+=b'\ndn: sambaDomainName=LABFIXTURE,'+SFX.encode()+b'\nobjectClass: sambaDomain\nsambaDomainName: LABFIXTURE\nsambaSID: S-1-5-21-111-222-333\nsambaNextRid: 3001\n'
   # A real target directory is initialized with suffix and people/groups containers.
   # The migrator only grants add permissions beneath these known parents.
   bootstrap=raw.split(b'\ndn: cn=research,')[0]+b'\n\ndn: '+prov_dn.encode()+b'\nobjectClass: organizationalRole\nobjectClass: simpleSecurityObject\ncn: provisioner\nuserPassword: '+verifier(provisionpw)+b'\n'
@@ -114,7 +117,7 @@ def main():
   # retry uncertain writes, and verifies each identity after atomic commit.
   bad=raw.replace(b'cn: Bo Example\nsn: Example\n',b'cn: Bo Example\n')
   private(tmp/'stage/bad.ldif',bad);expect(preview('bad'),422,'rejected_incomplete_schema')
-  done=expect(apply(pre['plan_id']),200,'atomic_real_import');assert done['summary']['adds']==3
+  done=expect(apply(pre['plan_id']),200,'atomic_real_import');assert done['summary']['adds']==4
   expect(apply(pre['plan_id']),409,'one_shot')
   if a.bind_test_bin:
    filename=tmp/'only-local-synthetic.json';private(filename,json.dumps({'uri':uri,'ca':str(crt),'old':uidpw,'new':newpw,'recovered':secrets.token_urlsafe(25),'keys':pubkeys}).encode())
@@ -152,5 +155,10 @@ def main():
   assert bo[b'uidnumber']==[b'14002'] and bo[b'gidnumber']==research[b'gidnumber']
   assert bo[b'sambasid']==[b'S-1-5-21-111-222-333-1802']
   assert b'sambaprimarygroupsid' not in bo,'no primary group SID should be invented from gidNumber'
-  print(json.dumps({'ok':True,'slapd':'real-loopback-LDAPS','schema':'Debian OpenLDAP POSIX + upstream Samba','added_entries':3,'identities':2,'preserved':['uid','uidNumber','gidNumber','primaryGroup','memberUid','Samba account sambaSID','Samba group sambaSID / sambaGroupType','sambaPrimaryGroupSID matches Samba group','missing sambaPrimaryGroupSID stays missing','opaque_sambaNTPassword'],'credential_transport':('direct-handler-only; UDS not exercised' if a.bind_test_bin else 'UDS end-to-end'),'passed':['bearerAuth','boundedSourceID','sourceSealMismatch','preflightSchemaFailure','transactionAndReadback','oneShotPlan','unixOnlyPasswordEndpoint','originalPasswordBind','uniformInvalidCredentials','ownerPasswordModify','invalidatedOldPassword','delegatedPOSIXProvision','idempotentNoReset','unrelatedIdConflict']+(['profileReadback','keyBaselineMismatchPreservesKeys','wrongUidRejected','dedicatedRecoveryBearer','mailRecoveryLDAPRebind','nativeRfc5805Txn','nativeLiveDnAndUidConflict'] if a.bind_test_bin else []),'not_exercised':['Synology DSM','SMB logon','Windows RDP','Linux sshd session']},separators=(',',':')))
+  domain=attributes('sambaDomainName=LABFIXTURE,'+SFX,'objectClass','sambaDomainName','sambaSID','sambaNextRid')
+  assert b'sambaDomain' in domain[b'objectclass'] and domain[b'sambadomainname']==[b'LABFIXTURE']
+  assert domain[b'sambasid']==[b'S-1-5-21-111-222-333'] and domain[b'sambanextrid']==[b'3001']
+  assert {full[0].rsplit(b'-',1)[0] for full in (alice[b'sambasid'],bo[b'sambasid'], research[b'sambasid'])}==set(domain[b'sambasid'])
+
+  print(json.dumps({'ok':True,'slapd':'real-loopback-LDAPS','schema':'Debian OpenLDAP POSIX + upstream Samba','added_entries':4,'identities':2,'preserved':['uid','uidNumber','gidNumber','primaryGroup','memberUid','sambaDomain name, SID and next RID provenance','Samba account sambaSID','Samba group sambaSID / sambaGroupType','sambaPrimaryGroupSID matches Samba group','missing sambaPrimaryGroupSID stays missing','opaque_sambaNTPassword'],'credential_transport':('direct-handler-only; UDS not exercised' if a.bind_test_bin else 'UDS end-to-end'),'passed':['bearerAuth','boundedSourceID','sourceSealMismatch','preflightSchemaFailure','transactionAndReadback','oneShotPlan','unixOnlyPasswordEndpoint','originalPasswordBind','uniformInvalidCredentials','ownerPasswordModify','invalidatedOldPassword','delegatedPOSIXProvision','idempotentNoReset','unrelatedIdConflict']+(['profileReadback','keyBaselineMismatchPreservesKeys','wrongUidRejected','dedicatedRecoveryBearer','mailRecoveryLDAPRebind','nativeRfc5805Txn','nativeLiveDnAndUidConflict'] if a.bind_test_bin else []),'not_exercised':['Synology DSM','SMB logon','Windows RDP','Linux sshd session']},separators=(',',':')))
 if __name__=='__main__':main()

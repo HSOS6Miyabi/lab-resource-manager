@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Upgrade a snapshot of this project's previous working PostgreSQL schema (synthetic records only)."""
-import hashlib, os, pathlib, secrets, shutil, subprocess, urllib.parse
+import hashlib, os, pathlib, re, secrets, shutil, subprocess, urllib.parse
 import core_e2e as check
 def main():
     assert os.environ.get("LAB_E2E_EPHEMERAL")=="1"
@@ -30,10 +30,16 @@ INSERT INTO sessions VALUES(decode('{salt}','hex'),1,now()+interval '1 day');
         assert get("/admin/groups")["items"][0]["resource_ids"]==[1]
         assert get("/admin/applications")["items"][0]["snapshot"]["student_number"]=="A0007"
         assert get("/admin/resources")["items"][0]["department_ids"]==[]
+        samba=get("/admin/system/samba-sid")
+        assert re.fullmatch(r"S-1-5-21-(?:[1-9][0-9]{0,9}-){2}[1-9][0-9]{0,9}", samba["prefix"]), samba
+        assert all(0 < int(x) <= 2**32 - 1 for x in samba["prefix"].split("-")[4:])
+        assert samba["locked"] is False
+        assert get("/admin/system/samba-sid")==samba
+        assert get("/admin/users/2")["uid_number"]==1000031
         q=subprocess.run([pg,"-X","-qAt","-v","ON_ERROR_STOP=1","-c","SELECT count(*) FROM effective_grants WHERE user_id=2 AND resource_id=1"],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True)
         assert q.stdout.strip()==b"1"
         q=subprocess.run([pg,"-X","-qAt","-v","ON_ERROR_STOP=1","-c","SELECT gid_number||':'||name||':'||provenance FROM directory_groups ORDER BY gid_number"],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True)
         assert q.stdout.decode().strip().splitlines()==["1000031:lab-u-1000031:portal","1000044:lab-u-1000033:imported"]
-        print("PASS: previous-working-schema SQL upgrade preserves existing account/session, unassigned group grant edge, resource, and original immutable application.")
+        print("PASS: previous-working-schema SQL upgrade preserves existing account/session, unassigned group grant edge, resource, original immutable application, and initializes a stable Samba SID prefix.")
     check.run=verify;check.main()
 if __name__=="__main__":main()
