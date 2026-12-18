@@ -15,6 +15,7 @@ mod management;
 mod pam;
 mod sites;
 mod samba_sid;
+mod resource_login;
 mod group_directory;
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
@@ -115,6 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .execute(&mut *tx)
         .await?;
     samba_sid::migrate(&mut tx).await?;
+    sqlx::raw_sql(include_str!("resource_login.sql")).execute(&mut *tx).await?;
     tx.commit().await?;
     let secret = env::var("LAB_BOOTSTRAP_TOKEN_FILE")
         .ok()
@@ -202,6 +204,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     group_directory::start(s.clone());
+    resource_login::start(s.pool.clone());
     let api = Router::new()
         .route("/setup", get(accounts::setup_status).post(accounts::setup))
         .route("/auth/login", post(accounts::login))
@@ -292,6 +295,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/admin/system/samba-sid", get(samba_sid::read).put(samba_sid::edit))
         .route("/admin/audit", get(listing::audit_events))
+        .route("/me/resource-login-logs",get(resource_login::mine))
+        .route("/admin/resource-login-logs",get(resource_login::manage))
+        .route("/admin/settings/resource-login-retention",get(resource_login::retention_get).put(resource_login::retention_put))
         .route("/me/options", get(admin::member_options))
         .route("/admin/directory/preflight", post(directory::preflight))
         .route("/admin/directory/apply", post(directory::apply))

@@ -21,6 +21,7 @@ export const adminRoutes = [
   ["admin/departments", "users"],
   ["admin/directory", "key"],
   ["admin/settings", "settings"],
+  ["admin/resource-login-logs", "clock"],
   ["admin/audit", "file"],
 ];
 // Department routes are explicitly opted in after their server-side scope is integrated.
@@ -31,6 +32,7 @@ const departmentRoutes = new Set([
   "admin/groups",
   "admin/resources",
   "admin/labs",
+  "admin/resource-login-logs",
   "admin/audit",
 ]);
 export const canVisitAdmin = (u, path) =>

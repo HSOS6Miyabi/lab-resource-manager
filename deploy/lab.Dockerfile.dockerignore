@@ -17,6 +17,8 @@
 !identity/Cargo.*
 !identity/src/
 !identity/src/**
+!identity/host/
+!identity/host/lab-login-forwarder.service
 !ldap-ha/
 !ldap-ha/Cargo.*
 !ldap-ha/src/

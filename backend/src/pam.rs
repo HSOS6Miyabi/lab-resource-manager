@@ -37,22 +37,6 @@ fn offline() -> Error {
         "暂时无法验证，请稍后重试",
     )
 }
-async fn record(s: &App, actor: Option<i64>, rid: i64, ok: bool) -> Result<(), Error> {
-    let mut tx = s.pool.begin().await.map_err(|_| offline())?;
-    audit(
-        &mut tx,
-        actor,
-        if ok {
-            "host.pam.allowed"
-        } else {
-            "host.pam.denied"
-        },
-        rid,
-    )
-    .await
-    .map_err(|_| offline())?;
-    tx.commit().await.map_err(|_| offline())
-}
 async fn auth(
     State(s): State<App>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -96,6 +80,7 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
         if auth { 20 } else { 100 },
         60,
     )?;
+    let phase=if auth {crate::resource_login::CheckKind::PamAuth}else{crate::resource_login::CheckKind::PamAccount};
     let p = Zeroizing::new(q.password.take().unwrap_or_default());
     if auth && (p.is_empty() || p.len() > 1024 || p.contains('\0')) || !auth && !p.is_empty() {
         return Err(denied());
@@ -105,7 +90,7 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
         if auth {
             let _ = verify(s, p.to_string(), (*s.dummy_hash).clone()).await?;
         }
-        record(s, None, rid, false).await?;
+        crate::resource_login::record_check(s,phase,None,rid,false);
         return Err(denied());
     };
     if auth {
@@ -124,13 +109,13 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
                 && exists
         };
         if !ok {
-            record(s, None, rid, false).await?;
+            crate::resource_login::record_check(s,phase,Some(id),rid,false);
             return Err(denied());
         }
     }
     // A grant, host credential or password may have changed during the asynchronous verify.
     let still:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users u JOIN effective_grants g ON g.user_id=u.id JOIN resources r ON r.id=g.resource_id JOIN host_keys k ON k.resource_id=r.id WHERE u.id=$1 AND u.auth_epoch=$2 AND r.id=$3 AND r.active AND r.kind='server' AND k.token_digest=$4 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date) AND u.username=$5 AND u.uid_number=$6 AND u.gid_number=$7)").bind(id).bind(epoch).bind(rid).bind(&hd).bind(&q.username).bind(q.uid_number).bind(q.gid_number).fetch_one(&s.pool).await.map_err(|_|offline())?;
-    record(s, if still { Some(id) } else { None }, rid, still).await?;
+    crate::resource_login::record_check(s,phase,Some(id),rid,still);
     if !still {
         return Err(denied());
     }
@@ -169,6 +154,7 @@ pub async fn start(s: App) -> Result<(), Box<dyn std::error::Error>> {
     let api = Router::new()
         .route("/api/v1/host/pam/auth", post(auth))
         .route("/api/v1/host/pam/account", post(account))
+        .route("/api/v1/host/pam/login-events", post(crate::resource_login::host_event))
         .route("/api/v1/host/grants", get(crate::admin::host_grants))
         .fallback(|| async { Error::missing() })
         .layer(DefaultBodyLimit::max(8192))

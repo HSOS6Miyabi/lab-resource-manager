@@ -1,0 +1,194 @@
+"""CI-only: the portal, PG, sshd, host policy, NSS, PAM and relay are real. All identities are synthetic."""
+import http.cookiejar
+import json
+from pathlib import Path
+import secrets
+import subprocess as sp
+import sys
+import time
+import urllib.error
+import urllib.request
+
+origin = 'http://127.0.0.1:18091'
+work=Path(sys.argv[1])
+assert work.is_dir() and work.name.startswith('lab-ssh-qa.') and sys.argv[2].startswith('lab-ssh-qa-')
+compose=['docker','compose','--project-directory',str(work),'-p',sys.argv[2],
+         '-f',str(work/'compose.yaml'),'-f',str(work/'compose.qa.yaml')]
+def client():
+    op=urllib.request.build_opener(urllib.request.ProxyHandler({}),
+          urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    def call(method,path,form=None):
+        data=None if form is None else json.dumps(form).encode()
+        req=urllib.request.Request(origin+'/api/v1'+path,data=data,method=method,
+                headers={'Content-Type':'application/json','Origin':origin})
+        try:
+            with op.open(req,timeout=12) as res: return json.load(res)
+        except urllib.error.HTTPError as err:
+            raise RuntimeError(f'{method} {path.split("?")[0]}: {err.code}') from None
+    return call
+
+def exe(*args,stdin=None,ok=True,user=None,seconds=12):
+    cmd=[*compose,'exec','-T',*(['-u',user] if user else []),'sshclient',*args]
+    res=sp.run(cmd,input=stdin,text=True,capture_output=True,timeout=seconds)
+    if ok and res.returncode:
+        # Do not log private payloads, keys, application credentials or process environments.
+        detail=''
+        if args[0] in {'ssh','sshpass'}:
+            trace=sp.run([*compose,'exec','-T','sshclient','cat','/run/lab-test/openssh.log'],
+                         text=True,capture_output=True,timeout=5)
+            # Emit only named states, not log text; useful for diagnosing a CI failure after teardown.
+            samples=(trace.stdout+' '+res.stderr).lower()
+            names={'connection refused':'sshd not ready','host key verification failed':'host key verification',
+                   'not allowed because account is locked':'local lock','invalid user':'NSS not resolved',
+                   'authorizedkeyscommand':'AuthorizedKeysCommand','pam: authentication failure':'PAM authentication',
+                   'pam account configuration':'PAM account policy','pam_open_session':'PAM session',
+                   'permission denied':'access denied','connection closed':'connection closed',
+                   'accepted publickey':'public-key accepted','accepted password':'password accepted'}
+            detail='; observed: '+(', '.join(v for k,v in names.items() if k in samples) or 'no known marker')
+        raise AssertionError(f'fixture {args[0]} exited {res.returncode}{detail}')
+    return res
+
+def background(name, program):
+    # Fixed internal commands, no user inputs. Runtime dir accessible only inside container.
+    exe('sh','-ec',f'{program} >/run/lab-test/{name}.log 2>&1 </dev/null & echo $! >/run/lab-test/{name}.pid')
+def wait(fn, why, secs=18):
+    until=time.monotonic()+secs
+    while time.monotonic()<until:
+        if fn(): return
+        time.sleep(.25)
+    raise AssertionError(why)
+def pass_case(title):
+    print('PASS:',title,flush=True)
+
+admin=client(); member=client(); stranger=client()
+adminpw='Qa!'+secrets.token_urlsafe(18)
+pw='Q2!'+secrets.token_urlsafe(18)
+assert admin('GET','/setup')['initialized'] is False
+admin('POST','/setup',dict(bootstrap_token=(work/'.secrets/bootstrap-token').read_text().strip(),
+          username='qaowner',real_name='QA Owner',email='qaowner@example.invalid',password=adminpw))
+admin('POST','/auth/login',dict(username='qaowner',password=adminpw))
+dep=admin('POST','/admin/departments',{'name':'Synthetic SSH Lab'})['id']
+host=admin('POST','/admin/resources',dict(name='Synthetic SSH Host',kind='server',department_ids=[dep],
+        linux_home_template='/srv/qa-homes/{username}'))['id']
+def user(name):
+    return admin('POST','/admin/users',dict(username=name,real_name=name,email=name+'@example.invalid',
+            password=pw,department_id=dep))
+name='qasshmember'
+u=user(name); outsider=user('qasshother'); uid,gid=u['uid_number'],u['gid_number']
+group=admin('POST','/admin/groups',dict(name='FixtureUnixTeam',department_ids=[dep],posix_gid=43124))['id']
+def grant(yes):
+    admin('PUT',f'/admin/groups/{group}/grants',
+          {'resource_ids':[host],'user_ids':[u['id']] if yes else []})
+grant(True)
+member('POST','/auth/login',dict(username=name,password=pw))
+stranger('POST','/auth/login',dict(username=outsider['username'],password=pw))
+token=admin('POST',f'/admin/resources/{host}/host-token',{})['token']
+public=exe('python3','/opt/qa/host-setup.py',stdin=json.dumps({'token':token,'password':pw,'resource_id':host})).stdout.strip()
+assert public.startswith('ssh-ed25519 ')
+member('POST','/me/ssh-keys',dict(label='disposable CI only',public_key=public))
+def refresh():exe('/usr/libexec/lab-host-policy','refresh',user='10992:10992')
+refresh()
+home='/srv/qa-homes/'+name
+passwd=exe('getent','passwd',name).stdout.rstrip().split(':')
+assert passwd[0]==name and passwd[2:4]==list(map(str,[uid,gid])) and passwd[5]==home
+assert not any(row.startswith(name+':') for row in exe('cat','/etc/passwd').stdout.splitlines())
+assert set(map(int,exe('id','-G',name).stdout.split())) >= {gid,43124}
+assert exe('test','!','-e',home).returncode==0
+pass_case('ordinary NSS lookup on isolated host gives portal UID, primary and supplementary GIDs, server-specific home; no local account or home yet')
+
+background('relay','/usr/local/bin/lab-login-forwarder')
+wait(lambda:exe('test','-S','/run/lab-login-logs/events.sock',ok=False).returncode==0,'relay not ready')
+exe('/usr/sbin/sshd','-t','-f','/run/lab-test/sshd_config')
+background('openssh','/usr/sbin/sshd -D -e -f /run/lab-test/sshd_config')
+wait(lambda:exe('test','-s','/run/lab-test/sshd.pid',ok=False).returncode==0,'isolated sshd not ready')
+def ssh(method,command,ok=True,who=name):
+    iskey=method=='publickey'
+    args=[] if iskey else ['sshpass','-f','/run/lab-test/password']
+    args+=['ssh','-F','/dev/null','-T','-o','ConnectTimeout=4','-o','IdentitiesOnly=yes','-o','IdentityAgent=none',
+           '-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile=/run/lab-test/known_hosts',
+           '-o','NumberOfPasswordPrompts=1','-o','GlobalKnownHostsFile=/dev/null','-o','LogLevel=ERROR',
+           '-o','PreferredAuthentications='+method,'-o','BatchMode='+('yes' if iskey else 'no'),
+           '-i','/run/lab-test/client','-p','22222',who+'@127.0.0.1',command]
+    return exe(*args,ok=ok,seconds=14)
+details=ssh('publickey','id -u; id -g; id -G; pwd; stat -c "%u:%g:%a" "$HOME"; printf "kept" > "$HOME/qa-marker"').stdout.splitlines()
+assert details[0:2]==list(map(str,[uid,gid])) and {gid,43124}<=set(map(int,details[2].split()))
+assert details[3:]==[home,f'{uid}:{gid}:700']
+pass_case('real key-authenticated sshd session traverses central PAM account check, creates the first home with correct ownership/mode')
+assert ssh('password','cat "$HOME/qa-marker"').stdout=='kept'
+pass_case('real password-authenticated SSH session traverses HTTPS PAM; previously initialized home persists')
+
+def events(who, path):
+    items=who('GET',path+'?filter.kind=session')['items']
+    return [x for x in items if x['kind']=='session' and x['source']=='pam' and x['result']=='success'
+            and x['resource_id']==host and x['user_id']==u['id'] and x['service']=='sshd'
+            and x['source_ip']=='127.0.0.1' and x['resource_kind']=='server']
+mine='/me/resource-login-logs'; management='/admin/resource-login-logs'
+wait(lambda:len(events(member,mine))==2,'did not receive exactly two confirmed opened SSH sessions from relay',30)
+assert {x['id'] for x in events(admin,management)}=={x['id'] for x in events(member,mine)}
+assert stranger('GET',mine+'?filter.kind=session')['total']==0
+pass_case('two actual session-open receipts visible to self and scoped admin, absent for other member')
+
+def session_ids():
+    return {event['id'] for event in events(member,mine)}
+
+# Replace the home module, retaining its real stack control flag. If someone
+# changes 'requisite' back to 'required', PAM still refuses the SSH session
+# but executes the logger, and this case will catch the resulting false success.
+refresh()
+first_receipts=session_ids()
+pam_policy='/etc/pam.d/sshd'
+original_policy=exe('cat',pam_policy).stdout
+policy_lines=original_policy.splitlines(keepends=True)
+home_module=[i for i,line in enumerate(policy_lines) if line.split()[:1]==['session']
+             and line.split()[2:3]==['pam_mkhomedir.so']]
+assert len(home_module)==1
+home_line=home_module[0]
+control=policy_lines[home_line].split()[1]
+policy_lines[home_line]=f'session {control} pam_deny.so\n'
+def set_pam_policy(text):
+    # Only inside the disposable SSH VM/container; the ephemeral shell policy is not host-mounted.
+    exe('sh','-ec','umask 022; cat > /etc/pam.d/.lab-qa-next; mv -f /etc/pam.d/.lab-qa-next /etc/pam.d/sshd',stdin=text)
+openssh_log='/run/lab-test/openssh.log'
+offset=int(exe('stat','-c','%s',openssh_log).stdout)
+try:
+    set_pam_policy(''.join(policy_lines))
+    denied=ssh('publickey','printf SHOULD_NOT_OPEN_SESSION',ok=False)
+    assert denied.returncode!=0 and 'SHOULD_NOT_OPEN_SESSION' not in denied.stdout
+    def confirmed_session_deny():
+        recent=exe('tail','-c',f'+{offset+1}',openssh_log).stdout
+        return 'Accepted publickey for '+name+' ' in recent and 'pam_open_session' in recent
+    wait(confirmed_session_deny,'no evidence that the public key succeeded and PAM then refused session opening',5)
+    # Relay retries every five seconds. Give a false-positive event at least
+    # two full polls to appear, while leaving our SSH daemon and relay active.
+    quiet_until=time.monotonic()+12
+    while time.monotonic()<quiet_until:
+        assert session_ids()==first_receipts, 'PAM logged a success after session setup actually failed'
+        time.sleep(.5)
+    assert session_ids()==first_receipts, 'PAM logged a delayed false success'
+finally:
+    set_pam_policy(original_policy)
+assert ssh('publickey','printf RECOVERED').stdout=='RECOVERED'
+wait(lambda:len(session_ids()-first_receipts)==1,'relay did not report the first good session after PAM policy restoration',20)
+assert len(session_ids())==3, 'unexpected session receipts from the failed session'
+pass_case('failed PAM session after valid key executed no remote command and wrote no success receipt; restored policy recorded the next successful session')
+
+refresh()
+exe('sh','-ec','kill "$(cat /run/lab-test/relay.pid)"')
+wait(lambda:exe('sh','-c','! kill -0 "$(cat /run/lab-test/relay.pid)" 2>/dev/null',ok=False).returncode==0,
+     'relay did not stop')
+t0=time.monotonic()
+assert ssh('publickey','printf ok').stdout=='ok'
+elapsed=time.monotonic()-t0
+assert elapsed<10, f'optional telemetry outage delayed login {elapsed:.2f}s'
+pass_case(f'authorized SSH continues without telemetry listener ({elapsed:.2f}s); central authorization remains required')
+
+# Do not refresh NSS lease yet: auth/account must deny even while the same UID is locally resolvable.
+grant(False)
+assert exe('getent','passwd',name,ok=False).returncode==0,'cached identity expired before revoke case'
+for method in ('publickey','password'):
+    denied=ssh(method,'printf SHOULD_NOT_RUN',ok=False)
+    assert denied.returncode!=0 and 'SHOULD_NOT_RUN' not in denied.stdout, f'{method} wrongly admitted revoked member'
+refresh()
+assert exe('getent','passwd',name,ok=False).returncode==2
+assert exe('getent','passwd',outsider['username'],ok=False).returncode==2
+pass_case('revoked SSH key and password denied despite still-cached identity; refresh removes identity and outsider never resolves')

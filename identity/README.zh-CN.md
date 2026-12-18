@@ -76,3 +76,13 @@ Windows 正式对接候选代码见 [Rust 原生 Windows 客户端](../windows-r
 对旧版 Samba LDAP 账号和组，Linux 的 `gidNumber` 与 SMB 的 `sambaSID`是两套标识。迁移保持已有组的 `sambaGroupMapping`、`sambaSID`、`sambaGroupType`，也保留用户的 `sambaSID` 和已有的 `sambaPrimaryGroupSID` 引用。没有该引用时不根据 GID 补造。新建的门户 POSIX 授权组不自动成为 Samba 组，不生成群晖、域、SAM 或 AD SID；Windows 本地用户/组的 SID 由该主机分配。
 
 `tests/live_directory.py` 从合成 LDIF 执行真实事务后，用证书验证的 LDAPS 分别读回用户与组，检查 Samba 主组 SID 与实际组 SID 对应、POSIX 主组编号及成员不变、缺少引用不补造。该项证明 LDAP 条目保真，不证明 DSM 上的 SMB 身份映射或共享 ACL，亦不证明 Windows 远程桌面登录。
+
+### HTTPS 主备和超时
+
+参阅[主备与故障切换](docs/https-failover.zh-CN.md)；NSS 查询不在登录路径内访问网络。
+
+### 可选：SSH/PAM 资源登录日志
+
+仅在托管主机的专用 PAM 栈启用。安装本架构的 `lab-login-forwarder` 和 `host/lab-login-forwarder.service`，先在隔离 VM 测试；启用服务后，在全部必需的 session 检查及 `pam_mkhomedir` **之后**追加 `session optional pam_lab_https.so`。要把观察事件当作会话成功证据，前面的关键 session 项须使用失败立即终止的控制项（例如 `requisite`）；`required` 失败后仍可执行后续模块，不能让它触发成功日志。其他发行版栈需先检查语义，并将观察模块放到最后。标准 LDAP/SSSD 与 HTTPS PAM 方式均可加此会话观察项；不要把 LDAP 绑定成功当作成功登录。
+
+PAM 会话观察器只向本机 root 专用 socket 非阻塞送出用户名、服务名、发生时间和可解析的来访 IP；不读口令，不解析 NSS，不等网络返回。中继在登录路径之外查 UID/GID，最多保留 1,024 条本地待送记录及 24 小时，按注册主机凭据使用专用 TLS 入口；上传不经过网页反代。发送失败保留有界队列并重试，主机端只记录通用错误，不打印事件内容或令牌。队列满、监听未启动或崩溃极短窗口允许丢遥测：这不会阻断用户登录，日志空缺也不代表无登录。只有事件进入这个 PAM 会话阶段才会显示「PAM 会话建立」；未部署采集器的 Windows RDP、DSM/SMB 或第三方应用不能由目录验证日志代证。

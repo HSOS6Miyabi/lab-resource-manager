@@ -1,0 +1,488 @@
+import { api, esc, field, form, heading } from "./ui.js";
+
+const memberPath = "/me/resource-login-logs";
+const adminPath = "/admin/resource-login-logs";
+export const loginRetentionEndpoint =
+  "/admin/settings/resource-login-retention";
+
+const kinds = {
+  session: "会话已打开",
+  authentication: "身份认证",
+  authorization: "访问授权检查",
+};
+const sources = { pam: "Linux PAM", sso_gate: "应用授权网关" };
+const results = { success: "成功", allowed: "已允许", denied: "已拒绝" };
+const resourceKinds = { server: "服务器", application: "应用程序" };
+const services = {
+  sshd: "SSH（sshd）",
+  login: "系统登录",
+  pam: "其他 PAM 服务",
+  sso_gate: "应用授权网关",
+};
+const empty = "未记录";
+const pamServiceCode = /^[A-Za-z0-9._-]{1,48}$/;
+const columns = [
+  ["occurred_at", "时间"],
+  ["username", "账号"],
+  ["resource_name", "资源"],
+  ["kind", "事件"],
+  ["result", "结果"],
+  ["source", "来源"],
+  ["source_ip", "来源 IP"],
+];
+
+const lookup = (labels, key) =>
+  Object.hasOwn(labels, key) ? labels[key] : empty;
+const filterList = {
+  from: "起始时间",
+  to: "截止时间",
+  id: "记录编号",
+  user_id: "账号编号",
+  username: "用户名",
+  resource_id: "资源编号",
+  resource_name: "资源名称",
+  resource_kind: "资源类型",
+  source: "记录来源",
+  kind: "事件类型",
+  result: "结果",
+  service: "服务",
+  source_ip: "来源 IP",
+};
+
+const filtersFor = (admin) =>
+  Object.keys(filterList).filter(
+    (k) => admin || !["username", "user_id"].includes(k),
+  );
+const zone =
+  Intl.DateTimeFormat().resolvedOptions().timeZone || "浏览器本地时间";
+const timeFormat = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+export function localLogTime(value) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d))?$/.exec(value);
+  if (!m) throw Error("请输入有效的日期和时间。");
+  const [y, mo, d, h, min, sec] = m.slice(1).map((x) => Number(x || "0"));
+  const date = new Date(value.length === 16 ? value + ":00" : value);
+  if (
+    y < 1 ||
+    !Number.isFinite(+date) ||
+    date.getFullYear() !== y ||
+    date.getMonth() + 1 !== mo ||
+    date.getDate() !== d ||
+    date.getHours() !== h ||
+    date.getMinutes() !== min ||
+    date.getSeconds() !== sec
+  ) {
+    throw Error("请输入有效的本地日期和时间。");
+  }
+  return date.toISOString();
+}
+
+export function logFilterParams(data, admin, state) {
+  const p = new URLSearchParams({
+    page: String(state.page),
+    page_size: String(state.size),
+    sort: state.sort,
+    order: state.order,
+  });
+  const search = String(data.get("q") ?? "").trim();
+  if (search) p.set("q", search);
+  for (const key of filtersFor(admin)) {
+    let value = String(data.get(key) ?? "").trim();
+    if (!value) continue;
+    if (key === "from" || key === "to") value = localLogTime(value);
+    if (key === "service" && !pamServiceCode.test(value)) {
+      throw Error(
+        "服务名只允许英文、数字、点、短横线和下划线，最多 48 个字符。",
+      );
+    }
+    if (
+      ["id", "user_id", "resource_id"].includes(key) &&
+      !/^[1-9][0-9]{0,18}$/.test(value)
+    ) {
+      throw Error(filterList[key] + "须为正整数。");
+    }
+    p.set("filter." + key, value);
+  }
+  if (
+    p.has("filter.from") &&
+    p.has("filter.to") &&
+    Date.parse(p.get("filter.from")) > Date.parse(p.get("filter.to"))
+  ) {
+    throw Error("起始时间不能晚于截止时间。");
+  }
+  return p;
+}
+
+export function retentionDays(value) {
+  if (!/^[1-9][0-9]{0,3}$/.test(String(value)) || Number(value) > 3650) {
+    throw Error("请输入 1 至 3650 天的整数。");
+  }
+  return Number(value);
+}
+
+export async function loginRetentionPanel() {
+  const response = await api(loginRetentionEndpoint);
+  const days = retentionDays(response?.days);
+  return (
+    '<section class="stack login-retention-panel" aria-labelledby="login-retention-title">' +
+    '<header><h3 id="login-retention-title">资源登录日志保留</h3>' +
+    '<p class="muted">登录与访问日志只读。到期记录由系统定期清理，不提供手动删除。</p></header>' +
+    form(
+      "resource-login-retention",
+      field("days", "保留天数", {
+        value: days,
+        required: true,
+        attrs: 'inputmode="numeric" maxlength="4" autocomplete="off"',
+        help: "可设 1 到 3650 天。缩短期限会让旧记录在之后的清理中到期。",
+      }),
+      "保存保留期限",
+    ) +
+    "</section>"
+  );
+}
+
+export function resourceLoginLogsPage(admin) {
+  const title = admin ? "资源登录日志" : "我的登录日志";
+  const sub = admin
+    ? "查看当前管理范围内成员的记录，无法查看未授权范围或手动删除。"
+    : "这里只显示与你的账号相关的记录，无法手动删除。";
+  return (
+    heading("ACCESS HISTORY", title, sub) +
+    '<section class="card resource-login-explainer" aria-labelledby="resource-login-evidence">' +
+    '<h2 id="resource-login-evidence">这些记录代表什么？</h2>' +
+    '<p class="muted">只有「会话已打开」表示主机报告创建了会话。身份认证通过不代表已登录；应用授权检查也不代表用户打开了应用。</p>' +
+    '<p class="muted">来源 IP 为记录侧提供的地址，可能是代理地址；没有数据时显示「未记录」。时间按本地时区显示。</p></section>' +
+    '<section class="card resource-login-card" aria-label="' +
+    esc(title) +
+    '列表">' +
+    "<lab-resource-login-logs" +
+    (admin ? ' data-admin="true"' : "") +
+    "></lab-resource-login-logs></section>"
+  );
+}
+
+function searchControls(admin) {
+  const select = (key, opts) =>
+    field(key, filterList[key], {
+      type: "select",
+      options: [["", "不限"], ...Object.entries(opts)],
+    });
+  const search = (key, placeholder) =>
+    field(key, filterList[key], {
+      type: "search",
+      placeholder,
+      attrs: 'maxlength="100" autocomplete="off"',
+    });
+  const ident = (key) =>
+    field(key, filterList[key], {
+      attrs: 'inputmode="numeric" maxlength="19" autocomplete="off"',
+    });
+  return (
+    '<form class="login-log-filter-form"><div class="login-log-filter-fields">' +
+    field("q", "搜索日志", {
+      type: "search",
+      placeholder: admin ? "用户名或资源名称" : "资源名称",
+      attrs: 'maxlength="100" autocomplete="off"',
+    }) +
+    field("from", "起始时间", {
+      type: "datetime-local",
+      attrs: 'step="1"',
+      help: "本地时区：" + zone,
+    }) +
+    field("to", "截止时间", { type: "datetime-local", attrs: 'step="1"' }) +
+    '</div><details class="login-log-more"><summary>组合筛选</summary>' +
+    '<p class="muted">只显示同时满足所有条件的记录。</p><div class="login-log-filter-fields">' +
+    (admin ? search("username", "按用户名查找") + ident("user_id") : "") +
+    search("resource_name", "按资源名称查找") +
+    select("resource_kind", resourceKinds) +
+    select("source", sources) +
+    select("kind", kinds) +
+    select("result", results) +
+    field("service", "服务", {
+      type: "search",
+      placeholder: "输入完整服务名",
+      attrs:
+        'list="resource-login-service-options" maxlength="48" autocomplete="off"',
+      help: "精确匹配，例如 sshd 或 sshd-lab。",
+    }) +
+    '<datalist id="resource-login-service-options">' +
+    Object.entries(services)
+      .map(
+        ([code, label]) =>
+          '<option value="' +
+          esc(code) +
+          '" label="' +
+          esc(label) +
+          '"></option>',
+      )
+      .join("") +
+    "</datalist>" +
+    search("source_ip", "例如 203.0.113.10") +
+    ident("resource_id") +
+    ident("id") +
+    '</div></details><div class="form-actions">' +
+    '<button type="submit" class="primary">应用筛选</button>' +
+    '<button type="button" class="ghost" data-log-reset>清除筛选</button>' +
+    '</div><p class="form-error" role="alert" tabindex="-1" hidden></p></form>'
+  );
+}
+
+function timestamp(value) {
+  const date = new Date(typeof value === "string" ? value : NaN);
+  return isNaN(+date)
+    ? empty
+    : '<time datetime="' +
+        esc(date.toISOString()) +
+        '" title="' +
+        esc(date.toISOString()) +
+        '">' +
+        esc(timeFormat.format(date)) +
+        "</time>";
+}
+
+function cell(key, row) {
+  switch (key) {
+    case "occurred_at":
+      return timestamp(row.occurred_at);
+    case "resource_name":
+      return (
+        esc(row.resource_name || empty) +
+        (Object.hasOwn(resourceKinds, row.resource_kind)
+          ? "<small>" + esc(resourceKinds[row.resource_kind]) + "</small>"
+          : "")
+      );
+    case "kind":
+      return esc(
+        row.kind === "session" && row.result !== "success"
+          ? "会话事件（未确认已打开）"
+          : lookup(kinds, row.kind),
+      );
+    case "result": {
+      const t =
+        row.result === "denied"
+          ? "red"
+          : ["success", "allowed"].includes(row.result)
+            ? "green"
+            : "gray";
+      return (
+        '<span class="badge ' +
+        t +
+        '">' +
+        esc(lookup(results, row.result)) +
+        "</span>"
+      );
+    }
+    case "source":
+      return (
+        esc(lookup(sources, row.source)) +
+        (row.service && row.source !== "sso_gate"
+          ? "<small>" +
+            esc(
+              Object.hasOwn(services, row.service)
+                ? services[row.service]
+                : pamServiceCode.test(row.service)
+                  ? row.service
+                  : empty,
+            ) +
+            "</small>"
+          : "")
+      );
+    default:
+      return esc(row[key] ?? empty);
+  }
+}
+
+export function registerResourceLoginLogs() {
+  if (customElements.get("lab-resource-login-logs")) return;
+  customElements.define(
+    "lab-resource-login-logs",
+    class extends HTMLElement {
+      connectedCallback() {
+        this.admin = this.hasAttribute("data-admin");
+        this.columns = columns.filter(
+          ([key]) => this.admin || key !== "username",
+        );
+        this.generation = 0;
+        this.state = { page: 1, size: 25, sort: "occurred_at", order: "desc" };
+        this.filters = new FormData();
+        this.innerHTML =
+          searchControls(this.admin) +
+          '<div class="login-log-toolbar"><p data-log-count class="muted" role="status"></p>' +
+          '<button class="secondary" type="button" data-log-refresh>刷新日志</button></div>' +
+          '<p class="form-error" role="alert" data-log-error hidden></p>' +
+          '<p class="notice" data-log-empty hidden>没有符合条件的日志。</p>' +
+          '<div class="login-log-table">' +
+          '<table role="table"><caption class="screen-reader">资源登录与访问记录</caption>' +
+          '<thead role="rowgroup"><tr role="row">' +
+          this.columns
+            .map(
+              ([key, name]) =>
+                '<th role="columnheader" scope="col" data-log-sort-header="' +
+                key +
+                '"><button class="secondary" type="button" data-log-sort="' +
+                key +
+                '">' +
+                esc(name) +
+                '<span aria-hidden="true"></span></button></th>',
+            )
+            .join("") +
+          '</tr></thead><tbody role="rowgroup"></tbody></table></div>' +
+          '<nav class="login-log-pager" aria-label="日志分页">' +
+          '<button type="button" class="secondary" data-log-step="-1" disabled>上一页</button>' +
+          '<span data-log-page></span><button type="button" class="secondary" data-log-step="1" disabled>下一页</button></nav>';
+        const f = this.querySelector("form");
+        f.onsubmit = (event) => {
+          event.preventDefault();
+          const filters = new FormData(f);
+          const alert = f.querySelector('[role="alert"]');
+          alert.hidden = true;
+          try {
+            logFilterParams(filters, this.admin, this.state);
+            this.filters = filters;
+            this.state.page = 1;
+            this.refresh();
+          } catch (e) {
+            alert.textContent = e.message;
+            alert.hidden = false;
+            alert.focus();
+          }
+        };
+        this.onclick = (event) => {
+          const b = event.target.closest("button");
+          if (!b || b.disabled) return;
+          if (b.hasAttribute("data-log-reset")) {
+            f.reset();
+            f.querySelector('[role="alert"]').hidden = true;
+            this.filters = new FormData();
+            this.state = {
+              page: 1,
+              size: 25,
+              sort: "occurred_at",
+              order: "desc",
+            };
+            this.refresh();
+          } else if (b.hasAttribute("data-log-refresh")) {
+            this.refresh();
+          } else if (b.dataset.logSort) {
+            const key = b.dataset.logSort;
+            this.state.order =
+              this.state.sort === key && this.state.order === "asc"
+                ? "desc"
+                : "asc";
+            this.state.sort = key;
+            this.state.page = 1;
+            this.refresh();
+          } else if (b.dataset.logStep) {
+            this.state.page += Number(b.dataset.logStep);
+            this.refresh();
+          }
+        };
+        this.refresh();
+      }
+
+      disconnectedCallback() {
+        this.generation++;
+      }
+
+      async refresh() {
+        const token = ++this.generation;
+        const find = (selector) => this.querySelector(selector);
+        const error = find("[data-log-error]"),
+          count = find("[data-log-count]");
+        const table = find(".login-log-table"),
+          rows = find("tbody");
+        this.setAttribute("aria-busy", "true");
+        error.hidden = true;
+        find("[data-log-empty]").hidden = true;
+        count.textContent = "正在加载日志…";
+        rows.replaceChildren();
+        find('[data-log-step="-1"]').disabled = true;
+        find('[data-log-step="1"]').disabled = true;
+        find("[data-log-page]").textContent = "";
+        this.querySelectorAll("[data-log-sort-header]").forEach((th) => {
+          const sorted = th.dataset.logSortHeader === this.state.sort;
+          if (sorted)
+            th.setAttribute(
+              "aria-sort",
+              this.state.order === "asc" ? "ascending" : "descending",
+            );
+          else th.removeAttribute("aria-sort");
+          th.querySelector("span").textContent = sorted
+            ? this.state.order === "asc"
+              ? " ↑"
+              : " ↓"
+            : " ↕";
+        });
+        try {
+          const filters = logFilterParams(this.filters, this.admin, this.state);
+          const response = await api(
+            (this.admin ? adminPath : memberPath) + "?" + filters,
+          );
+          if (!this.isConnected || token !== this.generation) return;
+          const { items, total, page, page_size: limit } = response || {};
+          if (
+            !Array.isArray(items) ||
+            !Number.isSafeInteger(total) ||
+            total < 0 ||
+            !Number.isSafeInteger(page) ||
+            page < 1 ||
+            !Number.isSafeInteger(limit) ||
+            limit < 1
+          ) {
+            throw Error("未取得有效的日志数据。");
+          }
+          const pages = Math.max(1, Math.ceil(total / limit));
+          if (page > pages && this.state.page > pages) {
+            this.state.page = pages;
+            return this.refresh();
+          }
+          this.state.page = Math.min(page, pages);
+          rows.innerHTML = items
+            .map(
+              (row) =>
+                '<tr role="row">' +
+                this.columns
+                  .map(
+                    ([key, name]) =>
+                      '<td role="cell"><span aria-hidden="true" class="log-mobile-label">' +
+                      esc(name) +
+                      "</span><span>" +
+                      cell(key, row) +
+                      "</span></td>",
+                  )
+                  .join("") +
+                "</tr>",
+            )
+            .join("");
+          find("[data-log-empty]").hidden = items.length > 0;
+          count.textContent = "共 " + total + " 条记录";
+          find("[data-log-page]").textContent = this.state.page + " / " + pages;
+          find('[data-log-step="-1"]').disabled = this.state.page <= 1;
+          find('[data-log-step="1"]').disabled = this.state.page >= pages;
+          table.hidden = false;
+        } catch (e) {
+          if (!this.isConnected || token !== this.generation) return;
+          count.textContent = "";
+          error.textContent =
+            {
+              401: "登录已失效，请重新登录。",
+              403: "没有查看这些日志的权限。",
+            }[e.status] || "暂时无法读取日志，请刷新重试。";
+          error.hidden = false;
+          table.hidden = true;
+        } finally {
+          if (token === this.generation && this.isConnected)
+            this.removeAttribute("aria-busy");
+        }
+      }
+    },
+  );
+}

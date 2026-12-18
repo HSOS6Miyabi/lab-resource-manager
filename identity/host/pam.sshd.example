@@ -5,4 +5,7 @@ account requisite pam_exec.so quiet /usr/libexec/lab-host-policy pam-account
 # this order; close_session is a no-op in the policy helper.
 session requisite pam_exec.so quiet /usr/libexec/lab-host-policy pam-session
 # Run in session phase only after policy success. Use a root-owned skeleton.
-session required pam_mkhomedir.so skel=/etc/skel umask=0077
+session requisite pam_mkhomedir.so skel=/etc/skel umask=0077
+# Optional session telemetry also works for standard LDAP/SSSD SSH accounts.
+# Enable lab-login-forwarder.service and uncomment only after required checks.
+# session optional pam_lab_https.so

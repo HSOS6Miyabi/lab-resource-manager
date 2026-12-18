@@ -77,3 +77,10 @@ LAB_COOKIE_SECURE=true
 - 可信网关按真实访问的域名和路径匹配后，剥去前缀再转发后端，并覆盖 `Host` 为配置中的外部 authority、覆盖 `X-Lab-Public-Base-Path` 为规范 `/lab` 或根 `/`。不要直接暴露后端端口，也不要透传用户发来的入站标记。这些配置不是从 `Forwarded` 或任意 `X-Forwarded-*` 请求头解析的。网关必须先校验主机名及路径；错误组合或者多个标记在 API 返回 421。仅当单入口且在根时兼容省略标记。健康检查 `/healthz` 不需要门户标记。
 - 所有门户写请求，如有浏览器 `Origin`，须和已匹配入口完全相同。每个入口独立设置 host-only Cookie，Cookie 路径和清除路径相同。不同非根前缀使用不同 Cookie 名；数据库会话另绑定入口身份，修改 Cookie 名复制会话也不能跨入口。旧版无入口会话仅在单入口根模式保持读取兼容；多入口或子路径上线后需重新登录。通过 HTTPS 的入口强制发 Secure Cookie；开发用 HTTP 必须单独设置 `LAB_COOKIE_SECURE=false`。
 - 邀请链接用创建请求的有效入口，如在 B 站生成就链接到 B。出站 SMTP 邮件的登录、验证和重置链接统一用主入口（含前缀），与触发请求的域名无关。OIDC 为每个入口注册独立回调，详见 SSO 管理配置。主机 PAM 专用 TLS 服务始终使用自己原来的根路径，不读门户上下文/用户会话。
+
+## 资源登录记录
+- `GET /me/resource-login-logs` 只显示本人。 `GET /admin/resource-login-logs` 仅全局、部门和课题组管理员可访问：全局管理员可看全部；其余范围绑定真实部门／课题组，而非显示偏好。用户须在事件时和查询时均处于可见范围，资源须在该部门连续关联。对转移前后范围无法可靠判断的延迟回执，仅全局管理员和本人可看；未知主体的失败记录仅全局可看。
+- 列表返回 `{items,total,page,page_size}`。字段：`id,occurred_at,user_id,username,resource_id,resource_name,resource_kind,source,kind,result,service,source_ip`。支持按这些字段排序，默认 `occurred_at desc`，相同时 id 降序；`page_size` 上限 200。`filter.from`／`filter.to` 为 RFC3339 时间，含边界；其他字段除 `occurred_at` 支持相应 `filter.<字段>`，用户名和资源名为不区分大小写包含，IP 按地址精确匹配。 `q` 可同时搜索用户名和资源名称，组合条件按 AND 叠加。
+- 仅专用主机 HTTPS 的 `POST /api/v1/host/pam/login-events` 接受经主机认证证实打开的本地 Linux 会话。请求提交 `event_id,username,uid_number,gid_number,service,occurred_at,source_ip?`。`event_id` 是 32 个小写十六进制字符或标准带连字符 UUID 格式，可重复提交同一事件；`service` 须为 1–48 位 ASCII 字母、数字、连字符、下划线或点（例如 `sshd`、`sshd-lab`、`login`；不允许主机提交内部保留名 `pam`／`sso_gate`）。事件时间最多落后 24 小时、超前 60 秒；可选 IP 必须是 IPv4/IPv6。返回 `{ok:true,duplicate:boolean}`，无 Cookie。普通网站入口不可用。根据本机 Bearer 推导资源，用户名+UID+GID 必须对应实际账号；主机回执不等于授权，不补授已撤销的权限。源 IP 是可信主机报告值，允许未知，不使用 HTTP 代理头替代。
+- 成功打开的 PAM 会话记录为 `pam/session/success`；口令和账号检查分别记录为 `pam/authentication`、`pam/authorization` 的 `allowed/denied`，应用接入检查记录为 `sso_gate/authorization/allowed|denied`，不冒充第三方应用或 Windows 已登录。口令、令牌、未知用户名原文、OAuth subject 和原始请求内容均不入表。验证记录异步按容量写入，不把日志失败变成认证失败。
+- `GET/PUT /admin/settings/resource-login-retention` 仅全局管理员可操作；请求 `{days:90}`，1–3650 天，默认 90；响应同时提供 `days` 和 `retention_days`（兼容）。后台分批自动清除过期资源登录记录和旧版两类 PAM 审计记录，不清除其他审计。没有手工删除入口。

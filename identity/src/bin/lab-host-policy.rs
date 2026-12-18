@@ -3,7 +3,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::{DateTime, Utc};
 use rand::{rngs::OsRng, RngCore};
-use reqwest::{Client, Url};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 use tokio::{process::Command, time::timeout};
+#[path = "../endpoint_failover.rs"]
+mod endpoint_failover;
 #[path = "../nss_wire.rs"]
 mod nss_wire;
 const CFG: &str = "/etc/lab-resource-manager/host.json";
@@ -25,6 +27,8 @@ const MAX_TTL: i64 = 300;
 #[derive(Debug, Deserialize)]
 struct Config {
     endpoint: String,
+    #[serde(default)]
+    fallback_endpoints: Vec<String>,
     resource_id: Value,
     token_file: PathBuf,
     ca_file: Option<PathBuf>,
@@ -151,17 +155,8 @@ fn validate(g: &Grants, resource: &Value, now: i64) -> Result<(), Any> {
     Ok(())
 }
 async fn fetch(c: &Config) -> Result<Grants, Any> {
-    let u = Url::parse(&c.endpoint)?;
-    if u.scheme() != "https"
-        || !u.username().is_empty()
-        || u.password().is_some()
-        || u.host_str().is_none()
-        || u.path() != "/api/v1/host/grants"
-        || u.query().is_some()
-        || u.fragment().is_some()
-    {
-        return Err("invalid URL".into());
-    }
+    let endpoints =
+        endpoint_failover::urls(&c.endpoint, &c.fallback_endpoints, "/api/v1/host/grants")?;
     let tok = String::from_utf8(read(&c.token_file, 2048, true)?)?;
     if !(16..=512).contains(&tok.trim().len())
         || !tok
@@ -174,18 +169,20 @@ async fn fetch(c: &Config) -> Result<Grants, Any> {
     let mut builder = Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(8))
+        .dns_resolver(std::sync::Arc::new(endpoint_failover::Resolver))
+        .connect_timeout(endpoint_failover::CONNECT)
+        .retry(reqwest::retry::never())
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .no_proxy();
     if let Some(p) = &c.ca_file {
         builder =
             builder.add_root_certificate(reqwest::Certificate::from_pem(&read(p, 65536, false)?)?)
     }
-    let mut r = builder
-        .build()?
-        .get(u)
-        .bearer_auth(tok.trim())
-        .send()
-        .await?;
+    let client = builder.build()?;
+    let mut r = endpoint_failover::send(&endpoints, |u| {
+        client.get(u.clone()).bearer_auth(tok.trim())
+    })
+    .await?;
     if r.status() != 200
         || r.headers()
             .get("content-type")
@@ -484,6 +481,41 @@ mod tests {
                 }],
             },
         }
+    }
+    // Deliberately separate from offline-only unit runs. No host config or cache
+    // gets installed; exercises the deployed roster client's fetch and lease validator.
+    #[tokio::test]
+    #[ignore = "requires loopback HTTPS, python3 and openssl"]
+    async fn two_actual_tls_roster_replicas() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command as ChildCmd, Stdio};
+        let mut fixture = ChildCmd::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/grants_replica.py"
+            ))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut commands = fixture.stdin.take().unwrap();
+        let mut stream = BufReader::new(fixture.stdout.take().unwrap()).lines();
+        let config: Config = serde_json::from_str(&stream.next().unwrap().unwrap()).unwrap();
+        let mut configure = |command: &str| -> [u32; 2] {
+            writeln!(commands, "{command}").unwrap();
+            serde_json::from_str(&stream.next().unwrap().unwrap()).unwrap()
+        };
+        assert_eq!(configure("502 200 60"), [0, 0]);
+        assert!(fetch(&config).await.is_ok());
+        assert_eq!(configure("403 200 60"), [1, 1]);
+        assert!(fetch(&config).await.is_err());
+        assert_eq!(configure("502 200 -1"), [2, 1]); // denial was not retried
+        assert!(fetch(&config).await.is_err());
+        assert_eq!(configure("502 503 60"), [3, 2]); // stale lease was never usable
+        assert!(fetch(&config).await.is_err());
+        assert_eq!(configure("200 200 60"), [4, 3]);
+        drop(commands);
+        assert!(fixture.wait().unwrap().success());
     }
     #[test]
     fn enforcement() {

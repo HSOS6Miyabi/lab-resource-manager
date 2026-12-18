@@ -1,0 +1,22 @@
+[Unit]
+Description=Lab resource login event relay
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/lab-login-forwarder
+User=root
+Group=root
+RuntimeDirectory=lab-login-logs
+RuntimeDirectoryMode=0700
+StateDirectory=lab-login-logs
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

@@ -5,5 +5,8 @@ auth requisite pam_lab_https.so
 account requisite pam_exec.so quiet /usr/libexec/lab-host-policy pam-account
 account requisite pam_lab_https.so
 session requisite pam_exec.so quiet /usr/libexec/lab-host-policy pam-session
-session required pam_mkhomedir.so skel=/etc/skel umask=0077
+session requisite pam_mkhomedir.so skel=/etc/skel umask=0077
 # Preserve the distro's session limits, audit, systemd/logind and security modules.
+# After all required session checks (including home directory creation):
+# enable lab-login-forwarder.service, then opt in by uncommenting this line.
+# session optional pam_lab_https.so

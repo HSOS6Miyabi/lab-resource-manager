@@ -9,6 +9,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use zeroize::Zeroizing;
+#[path = "../endpoint_failover.rs"]
+mod endpoint_failover;
 const CACHE_CONFIG: &str = "/etc/lab-resource-manager/host.json";
 const PAM_SUCCESS: c_int = 0;
 const PAM_AUTH_ERR: c_int = 7;
@@ -49,6 +51,8 @@ impl PamLibrary {
 #[derive(Deserialize)]
 struct PamConfig {
     endpoint: String,
+    #[serde(default)]
+    fallback_endpoints: Vec<String>,
     token_file: PathBuf,
     pam_token_file: Option<PathBuf>,
     ca_file: Option<PathBuf>,
@@ -57,7 +61,7 @@ struct PamConfig {
     pam_https_enabled: bool,
 }
 struct Ready {
-    endpoint: Url,
+    endpoints: Vec<Url>,
     token: Zeroizing<String>,
     client: Client,
     pam_service: String,
@@ -151,23 +155,19 @@ impl Ready {
     fn load(path: &Path, owner: u32, authenticate: bool) -> Result<Self, c_int> {
         let c: PamConfig = serde_json::from_slice(&file(path, 16384, owner, false)?)
             .map_err(|_| PAM_AUTHINFO_UNAVAIL)?;
-        let mut u = Url::parse(&c.endpoint).map_err(|_| PAM_AUTHINFO_UNAVAIL)?;
-        if !c.pam_https_enabled
-            || u.scheme() != "https"
-            || u.host_str().is_none()
-            || !u.username().is_empty()
-            || u.password().is_some()
-            || u.path() != "/api/v1/host/grants"
-            || u.query().is_some()
-            || u.fragment().is_some()
-        {
+        if !c.pam_https_enabled {
             return Err(PAM_AUTHINFO_UNAVAIL);
         }
-        u.set_path(if authenticate {
-            "/api/v1/host/pam/auth"
-        } else {
-            "/api/v1/host/pam/account"
-        });
+        let endpoints = endpoint_failover::urls(
+            &c.endpoint,
+            &c.fallback_endpoints,
+            if authenticate {
+                "/api/v1/host/pam/auth"
+            } else {
+                "/api/v1/host/pam/account"
+            },
+        )
+        .map_err(|_| PAM_AUTHINFO_UNAVAIL)?;
         let token = Zeroizing::new(
             String::from_utf8(file(
                 c.pam_token_file.as_deref().unwrap_or(&c.token_file),
@@ -189,8 +189,9 @@ impl Ready {
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(6))
+            .dns_resolver(std::sync::Arc::new(endpoint_failover::Resolver))
+            .connect_timeout(endpoint_failover::CONNECT)
+            .retry(reqwest::retry::never())
             .min_tls_version(reqwest::tls::Version::TLS_1_2);
         if let Some(ca) = c.ca_file {
             let cert = reqwest::Certificate::from_pem(&file(&ca, 65536, owner, false)?)
@@ -198,33 +199,21 @@ impl Ready {
             builder = builder.add_root_certificate(cert);
         }
         Ok(Self {
-            endpoint: u,
+            endpoints,
             token,
             client: builder.build().map_err(|_| PAM_AUTHINFO_UNAVAIL)?,
             pam_service: c.pam_service.unwrap_or_else(|| "sshd".into()),
         })
     }
     async fn check(&self, pr: &Proof<'_>) -> Result<(), c_int> {
-        let mut res = self
-            .client
-            .post(self.endpoint.clone())
-            .bearer_auth(self.token.trim())
-            .json(pr)
-            .send()
-            .await
-            .map_err(|e| {
-                #[cfg(feature = "pam-fixture")]
-                {
-                    use std::error::Error;
-                    let mut ce = e.source();
-                    while let Some(x) = ce {
-                        eprintln!("fixture network stage: {x}");
-                        ce = x.source();
-                    }
-                }
-                let _ = e;
-                PAM_AUTHINFO_UNAVAIL
-            })?;
+        let mut res = endpoint_failover::send(&self.endpoints, |u| {
+            self.client
+                .post(u.clone())
+                .bearer_auth(self.token.trim())
+                .json(pr)
+        })
+        .await
+        .map_err(|_| PAM_AUTHINFO_UNAVAIL)?;
         if res.status().as_u16() == 401 || res.status().as_u16() == 403 {
             return Err(PAM_AUTH_ERR);
         }
@@ -400,3 +389,5 @@ pub extern "C" fn lab_pam_fixture_result() -> c_int {
 }
 
 mod nss;
+
+mod session;

@@ -1,4 +1,5 @@
 import { termControl } from "./account-term.js";
+import { resourceLoginLogsPage, loginRetentionPanel } from "./resource-login-logs.js";
 import { invitationBuilder } from "./invitation-builder.js";
 import { portalLanding } from "./portal-design.js";
 import {
@@ -45,6 +46,7 @@ const dataid = (v) => 'data-id="' + esc(v) + '"';
 export async function adminPage(p, u, tab = "general") {
   const k = p.split("/")[1];
   if (k === "apps" && isGlobalAdmin(u)) return appsPage(u);
+  if (k === "resource-login-logs") return resourceLoginLogsPage(true);
   if (
     [
       "users",
@@ -592,6 +594,7 @@ const tabs = {
   mail: "邮件通知",
   storage: "附件存储",
   identity: "认证接入",
+  "login-retention": "日志保留",
 };
 async function settingsPage(tab) {
   const lead =
@@ -614,7 +617,9 @@ async function settingsPage(tab) {
     "</nav>";
   let c;
   try {
-    if (tab === "general") {
+    if (tab === "login-retention") {
+      c = await loginRetentionPanel();
+    } else if (tab === "general") {
       const s = await api("/admin/settings");
       c = form(
         "general",

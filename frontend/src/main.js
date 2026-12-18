@@ -1,7 +1,13 @@
 import "./style.css";
 import "./account-term.css";
+import "./resource-login-logs.css";
 import { sambaSidEndpoint, sambaSidPrefix } from "./samba-sid.js";
 import { readTerm, toggleTerm } from "./account-term.js";
+import {
+  registerResourceLoginLogs,
+  loginRetentionEndpoint,
+  retentionDays,
+} from "./resource-login-logs.js";
 import { appendPrefill, parsePrefill } from "./invitation-prefill.js";
 import { invitationBuilder, wireInviteBuilders, readSuggestions } from "./invitation-builder.js";
 import "./grid.css";
@@ -74,6 +80,7 @@ function close() {
   if (dialog.open) dialog.close();
   dialog.replaceChildren();
 }
+registerResourceLoginLogs();
 wireInviteBuilders(document);
 document.addEventListener("change", ({target}) => {
   if (target.matches?.("[data-term-unlimited]")) toggleTerm(target);
@@ -1085,6 +1092,13 @@ document.addEventListener("submit", async (e) => {
         summaryCounts(r.summary) +
         "</div>";
       return;
+    }
+    if (a === "resource-login-retention" && isGlobalAdmin(user)) {
+      const days = retentionDays(o.days);
+      const stored = await put(loginRetentionEndpoint, { days });
+      if (stored?.days !== days) throw Error("未确认保留期限已保存，请刷新后重试。");
+      flash("保留期限已保存，到期日志由系统定期清理");
+      return render();
     }
     if (a === "samba-sid") {
       await put(sambaSidEndpoint, { prefix: sambaSidPrefix(o.prefix) });

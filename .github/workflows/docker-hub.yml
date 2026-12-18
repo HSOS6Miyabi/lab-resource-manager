@@ -47,6 +47,10 @@ jobs:
         shell: bash
         run: bash e2e/docker_smoke.sh
 
+      - name: Verify isolated Linux SSH, PAM, NSS and first home
+        shell: bash
+        run: bash e2e/linux-ssh/run.sh
+
       - name: Publish and verify the tested image
         if: >-
           github.repository == 'HSOS6Miyabi/lab-resource-manager' &&

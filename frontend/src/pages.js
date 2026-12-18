@@ -1,4 +1,5 @@
 import { termControl, termLabel } from "./account-term.js";
+import { resourceLoginLogsPage } from "./resource-login-logs.js";
 import { allowedPrefill } from "./invitation-prefill.js";
 import { portalAuthShell, portalLanding } from "./portal-design.js";
 import {
@@ -36,6 +37,7 @@ export const names = {
   "verify-email": "验证邮箱",
   resources: "我的资源",
   history: "申请记录",
+  "resource-login-logs": "我的登录日志",
   renew: "申请延期",
   profile: "个人设置",
   "admin/applications": "申请审批",
@@ -48,11 +50,13 @@ export const names = {
   "admin/departments": "部门管理",
   "admin/settings": "系统设置",
   "admin/audit": "审计日志",
+  "admin/resource-login-logs": "资源登录日志",
   "admin/directory": "目录迁移",
 };
 export const navs = [
   ["resources", "grid"],
   ["history", "clock"],
+  ["resource-login-logs", "clock"],
   ["renew", "file"],
   ["profile", "user"],
 ];
@@ -351,6 +355,7 @@ export function histItem(h) {
   );
 }
 export async function memberPage(path, u) {
+  if (path === "resource-login-logs") return resourceLoginLogsPage(false);
   if (path === "renew") {
     const [labs, h, latest] = await Promise.all([
       allItems("/me/labs"),

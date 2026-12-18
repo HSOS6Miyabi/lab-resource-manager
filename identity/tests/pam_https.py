@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Actual Linux-PAM conversation and verified HTTPS, synthetic localhost only."""
-import argparse,ctypes as c,http.server,json,os,pathlib,pwd,secrets,ssl,subprocess,tempfile,threading
+import argparse,ctypes as c,http.server,json,os,pathlib,pwd,secrets,socket,ssl,subprocess,tempfile,threading,time
 def main():
  ap=argparse.ArgumentParser();ap.add_argument('pam_module',type=pathlib.Path);a=ap.parse_args()
  m=a.pam_module.resolve(strict=True)
@@ -19,11 +19,17 @@ def main():
    valid=valid and (auth or account) and body.get('username')==u.pw_name and body.get('uid_number')==u.pw_uid and body.get('gid_number')==u.pw_gid and (not auth or body.get('password')==password)
    ok=bool(valid and authorized and state['grant'] and state['id_correct'])
    state['calls'].append(('auth' if auth else 'account',ok, len(body)))
-   code={'ok':200 if ok else 401,'down':503,'redirect':302}[state['mode']]
+   mode=self.server.mode if self.server.mode is not None else state['mode']
+   self.server.count+=1
+   if mode=='stall': time.sleep(2.5);return
+   code={'ok':200 if ok else 401,'down':503,'502':502,'504':504,'forbidden':403,'redirect':302,'bad':200,'denied_body':200,'stall_body':200,'500':500}[mode]
    payload=json.dumps({'ok':ok,**({'user_id':123,'credential_epoch':2,'resource_id':456} if auth and ok else {})}).encode()
+   if mode=="bad":payload=b"html"
+   if mode=="denied_body":payload=b'{"ok":false}'
    self.send_response(code)
    if code==302:self.send_header('Location','https://127.0.0.1:'+str(self.server.server_port)+'/wrong-target')
    self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(payload)));self.end_headers()
+   if mode=='stall_body':time.sleep(2.5);return
    self.wfile.write(payload)
  with tempfile.TemporaryDirectory(prefix='lab-pam-https-',dir='/tmp') as td:
   d=pathlib.Path(td);cert=d/'cert.pem';key=d/'key.pem';tok=d/'token';config=d/'host.json';policy=d/'pam';policy.mkdir()
@@ -38,8 +44,12 @@ def main():
   tok.write_text(token);tok.chmod(0o600)
   (policy/'fixture').write_text(f'auth requisite {m} fixture-config={config}\naccount requisite {m} fixture-config={config}\n')
   server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+  backup=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+  server.mode=None;backup.mode='ok';server.count=backup.count=0
   ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
   server.socket=ctx.wrap_socket(server.socket,server_side=True)
+  backup.socket=ctx.wrap_socket(backup.socket,server_side=True)
+  worker=threading.Thread(target=backup.serve_forever,daemon=True);worker.start()
   thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
   def write_ca(ca,alter=None):
    cfg={'endpoint':f'https://127.0.0.1:{server.server_port}/api/v1/host/grants','token_file':str(tok),'ca_file':str(ca),'pam_service':'fixture','pam_https_enabled':True}
@@ -99,6 +109,36 @@ def main():
    proof('pam_authenticate',password,9,1);assert len(state['calls'])==before
    write_ca(ca,{'pam_https_enabled':False})
    proof('pam_authenticate',password,9,0);assert len(state['calls'])==before
+   uri=lambda port:f'https://127.0.0.1:{port}/api/v1/host/grants'
+   failover={'fallback_endpoints':[uri(backup.server_port)]};write_ca(ca,failover)
+   times={}
+   def timed(name,func,p,expected,prompts):
+    start=time.monotonic();proof(func,p,expected,prompts);ms=round(1000*(time.monotonic()-start));times[name]=ms;assert ms<2500,(name,ms)
+   for mode in ('502','down','504','stall'):
+    server.mode=mode
+    for fn,pr in [('pam_authenticate',1),('pam_acct_mgmt',0)]:
+     n=backup.count;timed(mode+'_'+fn,fn,password,0,pr);assert backup.count==n+1
+   for mode,expected in [('forbidden',7),('redirect',9),('500',9),('bad',9),('denied_body',7)]:
+    n=backup.count;server.mode=mode;proof('pam_authenticate',password,expected,1);assert backup.count==n
+   n=backup.count;server.mode='stall_body';timed('stall_after_ok_headers','pam_authenticate',password,9,1);assert backup.count==n
+   server.mode='ok';n=backup.count;proof('pam_authenticate','invalid',7,1);assert backup.count==n
+   # Both the primary and cert-valid backup would permit access; hostname mismatch must still be final.
+   bad_name=uri(server.server_port).replace('127.0.0.1','localhost');write_ca(ca,dict(failover,endpoint=bad_name))
+   n=backup.count;proof('pam_authenticate',password,9,1);assert backup.count==n
+   with socket.socket() as refused: # reserve a non-listening port
+    refused.bind(('127.0.0.1',0));write_ca(ca,dict(failover,endpoint=uri(refused.getsockname()[1])))
+    n=backup.count;timed('refused','pam_authenticate',password,0,1);assert backup.count==n+1
+   # Three exclusive addresses for the three attempts: the serialized deadline, not 3x timeout, wins.
+   server.mode=backup.mode='stall';third=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler);third.count=0;third.mode='stall'
+   third.socket=ctx.wrap_socket(third.socket,server_side=True)
+   last=threading.Thread(target=third.serve_forever,daemon=True);last.start()
+   try:
+    write_ca(ca,{'fallback_endpoints':[uri(backup.server_port),uri(third.server_port)]})
+    timed('all_stall','pam_authenticate',password,9,1);assert third.count==1
+   finally:third.shutdown();third.server_close();last.join()
+   before=(server.count,backup.count);write_ca(ca,{'fallback_endpoints':['http://untrusted.invalid/api/v1/host/grants']})
+   proof('pam_authenticate',password,9,0);assert before==(server.count,backup.count)
+   print(json.dumps({'gateway_failover':'pass','milliseconds':times,'negative_checks':['explicit denial including 200 ok:false and wrong password','redirect','500','invalid payload','cert hostname mismatch','insecure config before sending','no open access if all stall']}))
    print(json.dumps({'module_hooks':'PASS','pam_top_level':('pass' if positive_control==0 else 'system error 4 also with distro pam_permit positive control'),'entrypoint':'actual libpam pam_start_confdir', 'backend':'localhost HTTPS synthetic response fixture', 'verified':['PAM echo-off conversation','exact real NSS username/UID/GID','scoped host token','authorized success','wrong password denial','explicit revoke denial','account phase without password','UID/GID mismatch denial','503 and redirect fail closed','invalid CA never receives HTTP','module disabled by default'],'not_verified':['portal API->LDAP UDS', 'sshd login', 'real hosts']}))
-  finally:server.shutdown();server.server_close();thread.join()
+  finally:server.shutdown();server.server_close();thread.join();backup.shutdown();backup.server_close();worker.join()
 if __name__=='__main__':main()

@@ -273,7 +273,17 @@ async fn app_check(
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 255)
         .ok_or_else(Error::forbidden)?;
-    let granted:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sso_app_gate k JOIN resources r ON r.id=k.resource_id AND r.kind='application' AND r.active JOIN effective_grants g ON g.resource_id=r.id JOIN users u ON u.id=g.user_id AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) JOIN oidc_subject_link l ON l.user_id=u.id JOIN oidc_provider p ON p.id=1 AND p.enabled AND p.issuer=l.issuer WHERE k.token_hash=$1 AND l.issuer=$2 AND l.subject=$3)").bind(digest(t)).bind(issuer).bind(sub).fetch_one(&s.pool).await?;
+    let decision:Option<(i64,Option<i64>,bool)>=sqlx::query_as(
+        "SELECT r.id,l.user_id,EXISTS(SELECT 1 FROM effective_grants g JOIN users u ON u.id=g.user_id
+           WHERE g.resource_id=r.id AND u.id=l.user_id AND u.state='active'
+            AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date))
+         FROM sso_app_gate k JOIN resources r ON r.id=k.resource_id AND r.kind='application' AND r.active
+         LEFT JOIN oidc_subject_link l ON l.issuer=$2 AND l.subject=$3
+           AND EXISTS(SELECT 1 FROM oidc_provider p WHERE p.id=1 AND p.enabled AND p.issuer=l.issuer)
+         WHERE k.token_hash=$1")
+        .bind(digest(t)).bind(issuer).bind(sub).fetch_optional(&s.pool).await?;
+    let Some((resource,user,granted))=decision else {return Err(Error::forbidden());};
+    crate::resource_login::record_check(&s,crate::resource_login::CheckKind::SsoGate,user,resource,granted);
     if !granted {
         return Err(Error::forbidden());
     }
