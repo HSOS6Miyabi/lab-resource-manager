@@ -1,0 +1,10 @@
+[Unit]
+Description=Check lab SSO account status every five minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

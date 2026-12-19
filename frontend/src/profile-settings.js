@@ -22,7 +22,7 @@ export function accountProfileLink(u, selected) {
   return `<a class="identity profile-entry" href="#/profile" aria-label="${esc(name)}，打开个人设置" title="${esc(name)} · ${esc(u.username)}"${selected ? ' aria-current="page"' : ""}>
 <span class="monogram" aria-hidden="true">${esc(name.slice(0, 1))}</span>
 <div><strong>${esc(name)}</strong><small>${esc(u.username)}</small></div>
-<span class="profile-entry-arrow">${icon("right", 16)}</span></a>`;
+</a>`;
 }
 
 export function profileSettings(u) {

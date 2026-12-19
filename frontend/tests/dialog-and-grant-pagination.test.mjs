@@ -25,7 +25,8 @@ const response = (data) =>
 function fakePage() {
   const dialog = {
     open: false, innerHTML: "",
-    querySelector: () => null,
+    classList: { remove() {}, contains: () => false },
+    querySelector: selector => selector === ".dialog-head" ? { append() {}, lastElementChild: {} } : null,
     showModal() { this.open = true; },
   };
   const rows = [11, 12].map((id) => ({
@@ -33,6 +34,7 @@ function fakePage() {
   }));
   globalThis.location = new URL("http://127.0.0.1/#/admin/applications");
   globalThis.document = {
+    createElement: () => ({ append() {}, setAttribute() {} }),
     querySelector(selector) {
       if (selector === "#modal") return dialog;
       if (selector === "lab-data-grid") return { rows };

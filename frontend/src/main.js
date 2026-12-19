@@ -1,3 +1,5 @@
+import { directoryDialog } from "./directory-editor.js";
+import { auditDetails } from "./audit.js";
 import "./style.css";
 import "./account-term.css";
 import "./resource-login-logs.css";
@@ -83,6 +85,20 @@ function close() {
   if (dialog.open) dialog.close();
   dialog.replaceChildren();
 }
+function onBackdrop(event) {
+  if (event.target !== dialog) return false;
+  const { left, top, right, bottom } = dialog.getBoundingClientRect();
+  return event.clientX < left || event.clientX >= right ||
+    event.clientY < top || event.clientY >= bottom;
+}
+let backdropPress = false;
+dialog.addEventListener("pointerdown", (event) => {
+  backdropPress = event.button === 0 && onBackdrop(event);
+});
+dialog.addEventListener("click", (event) => {
+  if (backdropPress && onBackdrop(event)) close();
+  backdropPress = false;
+});
 dialog.addEventListener("cancel", (event) => {
   event.preventDefault();
   close();
@@ -120,6 +136,15 @@ const authPaths = [
   "reset",
   "verify-email",
 ];
+function mountPage(markup) {
+  const previous = app.querySelector("#sidebar nav")?.scrollTop;
+  app.innerHTML = markup;
+  const nav = app.querySelector("#sidebar nav");
+  if (!nav) return;
+  if (previous !== undefined) nav.scrollTop = previous;
+  else nav.querySelector("[aria-current=page]")?.scrollIntoView({ block: "nearest" });
+}
+
 async function render() {
   let now = ++seq;
   cleanAvatar();
@@ -189,7 +214,7 @@ async function render() {
       out = shell(user, path, await memberPage(path, user));
     }
     if (now !== seq) return;
-    app.innerHTML = out;
+    mountPage(out);
     document.title = (names[path] || "工作台") + " · 实验室资源中心";
     wireStorage(app);
     wireHomeTemplate(app);
@@ -223,7 +248,7 @@ async function render() {
       wireProfile(now);
       wireCapabilities(now);
     }
-    if (path === "resources") wireDownloads(now);
+    if (path === "resources" || path === "apps") wireDownloads(now);
     if (path === "login") {
       wireCapabilities(now);
       wireOidc(now);
@@ -242,7 +267,7 @@ async function render() {
       '</p><div class="form-actions">' +
       button("reload", "重新加载", "primary") +
       "</div>";
-    app.innerHTML = user ? shell(user, path, body) : authShell(body);
+    mountPage(user ? shell(user, path, body) : authShell(body));
   }
 }
 window.addEventListener("hashchange", render);
@@ -434,7 +459,7 @@ function setMenu(open, focus = true) {
   main.inert = open;
   toggle?.setAttribute("aria-expanded", String(open));
   if (focus) {
-    if (open) side.querySelector("a[aria-current=page], a")?.focus();
+    if (open) (side.querySelector("nav [aria-current=page]") || side.querySelector("nav a"))?.focus();
     else toggle?.focus();
   }
 }
@@ -498,6 +523,11 @@ document.addEventListener("click", async (e) => {
           body: { preferred_department_id: value ? Number(value) : null },
         }),
       );
+      const grid = b.closest("lab-data-grid");
+      if (grid?.isConnected) {
+        grid.departmentScope.defaultId = value;
+        grid.updateToolbar();
+      }
       flash("默认管理视图已保存");
       return;
     }
@@ -505,6 +535,15 @@ document.addEventListener("click", async (e) => {
       await api("/auth/logout", { method: "POST", body: {} });
       user = null;
       go("login");
+      return;
+    }
+    if (["directory-user","directory-reset","directory-list","directory-group"].includes(a)) {
+      await directoryDialog(a, i);
+      return;
+    }
+    if (a === "audit-detail") {
+      const record = b.closest("lab-data-grid")?.rows?.find(row => String(row.id) === i);
+      if (record) modal("审计详情", auditDetails(record));
       return;
     }
     if (a === "lab-administrator") {
@@ -1216,6 +1255,12 @@ document.addEventListener("submit", async (e) => {
     if (a === "app-sso-export") {
       if (/PRIVATE KEY/.test(o.sp_certificate || ""))
         throw Error("请使用公认证书，不接受私钥。");
+      if (intent === "managed") {
+        await post("/admin/sso/apps/" + id(o.id) + "/client",
+          norm(o, "protocol", "callback_url", "entity_id", "sp_certificate"));
+        if (current()) await openAppSetup(o.id, f, modal);
+        return;
+      }
       const register = intent === "register";
       const v = await post(
         "/admin/sso/apps/" +

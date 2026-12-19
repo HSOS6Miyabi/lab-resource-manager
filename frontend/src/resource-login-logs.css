@@ -1,13 +1,21 @@
 .resource-login-explainer {
-  display: grid;
-  gap: 10px;
+  color: var(--muted);
+  font-size: 14px;
+  margin-block: 0 16px;
 }
-.resource-login-explainer + .resource-login-card {
-  margin-block-start: 22px;
+.resource-login-explainer summary {
+  color: var(--accent-ink);
+  cursor: pointer;
+  font-weight: 600;
 }
-.resource-login-card lab-resource-login-logs {
-  display: grid;
-  gap: 20px;
+lab-resource-login-logs {
+  display: block;
+  container-type: inline-size;
+  min-width: 0;
+}
+.login-log-filter-form .grid-tools > .field {
+  flex: 1 1 min(100%, 230px);
+  max-width: 310px;
 }
 .login-log-filter-fields {
   display: grid;
@@ -21,64 +29,19 @@
   min-width: 0;
   max-width: 100%;
 }
-.login-log-more {
-  margin-block: 4px 14px;
-  padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface-soft);
-}
-.login-log-more summary {
-  min-height: 44px;
-  align-content: center;
-  cursor: pointer;
-  font-weight: 650;
-}
-.login-log-more > p {
-  margin-block: 3px 13px;
-}
-.login-log-toolbar,
-.login-log-pager {
+.login-log-toolbar {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px 14px;
-  align-items: center;
-  justify-content: space-between;
+  gap: 8px 18px;
+  color: var(--muted);
+  font-size: 13px;
+  margin-block: 12px;
 }
-.login-log-pager {
-  justify-content: flex-end;
-  font-variant-numeric: tabular-nums;
-}
-.login-log-table {
-  min-width: 0;
-}
-.login-log-table table {
-  width: 100%;
-  table-layout: fixed;
-  border-collapse: collapse;
-}
-.login-log-table thead th {
-  text-align: start;
-  padding: 0 6px 8px 0;
-}
-.login-log-table thead button {
-  text-align: start;
-  white-space: normal;
-  justify-content: start;
-}
-.login-log-table td {
-  padding: 12px 8px 12px 0;
-  border-top: 1px solid var(--line);
-  vertical-align: top;
-  overflow-wrap: anywhere;
-}
+.login-log-table td { overflow-wrap: anywhere; }
 .login-log-table td small {
   display: block;
   margin-top: 4px;
   color: var(--muted);
-}
-.log-mobile-label {
-  display: none;
 }
 .login-retention-panel header {
   display: grid;
@@ -86,39 +49,4 @@
 }
 .login-retention-panel .field {
   max-width: 350px;
-}
-@media (max-width: 1050px) {
-  .login-log-table :is(table, thead, tbody) {
-    display: block;
-  }
-  .login-log-table thead tr {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .login-log-table thead th {
-    padding: 0;
-  }
-  .login-log-table tbody tr {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
-    gap: 12px 14px;
-    margin-block: 12px;
-    padding: 14px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-  }
-  .login-log-table td {
-    padding: 0;
-    border: 0;
-    min-width: 0;
-    display: grid;
-    gap: 4px;
-    align-content: start;
-  }
-  .log-mobile-label {
-    display: block;
-    font-size: 0.84rem;
-    color: var(--muted);
-  }
 }

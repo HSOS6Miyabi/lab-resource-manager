@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { readFile, mkdir } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { chromium } from "playwright";
-const dist = resolve("dist"),
+const dist = resolve(process.env.APP_DIST || "dist"),
   out = resolve(process.env.SCREENSHOT_DIR || "test-output/lab-admin");
 await mkdir(out, { recursive: true });
 const server = createServer(async (req, res) => {
@@ -65,13 +65,16 @@ try {
       role: "member",
       state: "active",
       email: "member@example.test",
+      expires_on: "2027-11-30",
     };
     const depAdmin = { ...actor, role: "department_admin" };
     const restored = {
       ...member,
       id: 22,
+      username: "existing_lab_manager",
       role: "lab_admin",
       real_name: "现课题组管理员",
+      expires_on: null,
     };
     const labs = [
       { id: 11, department_id: 2, name: "显微成像组", active: true },
@@ -158,6 +161,7 @@ try {
     await dialog.getByText("课题组与学籍资料", { exact: true }).click();
     await dialog.getByText("所属课题组固定为 显微成像组。").waitFor();
     assert.equal(await dialog.locator("select[name=lab_id]").count(), 0);
+    assert.equal(await dialog.getByRole("button", { name: /课题组管理员/ }).count(), 0);
     await page.goto(base + "/#/admin/apps");
     await page.waitForURL("**/#/admin/applications");
     await page.goto(base + "/#apply=" + "a".repeat(64));
@@ -166,7 +170,12 @@ try {
     active = depAdmin;
     await page.goto(base + "/#/admin/users");
     await page.reload();
-    await page.getByRole("button", { name: "设为课题组管理员" }).click();
+    const memberRow = page.locator("tr").filter({ hasText: "本组成员" });
+    const managerRow = page.locator("tr").filter({ hasText: "现课题组管理员" });
+    assert.equal(await memberRow.locator('td[data-label="过期日期"]').textContent(), "2027-11-30");
+    assert.equal(await managerRow.locator('td[data-label="过期日期"]').textContent(), "不限期");
+    await memberRow.getByRole("button", { name: "编辑", exact: true }).click();
+    await dialog.getByRole("button", { name: "设为课题组管理员" }).click();
     await dialog.getByRole("button", { name: "确认授予" }).click();
     await page
       .getByRole("status")

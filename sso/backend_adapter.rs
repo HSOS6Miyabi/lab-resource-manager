@@ -1,6 +1,8 @@
 //! Axum adapter included by the control plane; never exposes provider client secrets to browsers.
 #[path = "broker_adapter.rs"]
 mod managed;
+#[path = "client_admin.rs"]
+mod client_admin;
 use crate::{core::*, sites::Site};
 use axum::{
     extract::{ConnectInfo, Path, Query, State},
@@ -292,15 +294,22 @@ async fn app_check(
 /// Receipts from this database, not a live assertion by the application or IdP.
 async fn integration_status(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
     administrator(&s, &h).await?;
-    let status: serde_json::Value = sqlx::query_scalar(
+    let mut status: serde_json::Value = sqlx::query_scalar(
         "SELECT jsonb_build_object(
           'gate_issued',EXISTS(SELECT 1 FROM sso_app_gate g WHERE g.resource_id=r.id),
+          'imported_client',(
+            SELECT jsonb_build_object('protocol',c.protocol,'client_id',c.client_id,
+                   'callback_url',c.callback_url,'secret_verified',c.secret_verified,
+                   'verified_at',c.verified_at,'issuer',c.issuer,'imported',c.imported)
+            FROM sso_imported_client c JOIN oidc_provider p ON p.id=1 AND p.issuer=c.issuer
+            WHERE c.resource_id=r.id),
           'registration_receipts',COALESCE((
             SELECT jsonb_agg(jsonb_build_object('protocol',b.protocol,'registered',b.registered) ORDER BY b.protocol)
             FROM sso_broker_registration b JOIN oidc_provider p ON p.id=1 AND p.issuer=b.issuer
             WHERE b.resource_id=r.id),'[]'::jsonb))
          FROM resources r WHERE r.id=$1 AND r.kind='application'",
     ).bind(id).fetch_optional(&s.pool).await?.ok_or_else(Error::missing)?;
+    status["client_management"] = json!(std::env::var_os("LAB_CLIENT_ISSUER").is_some());
     Ok(Json(status))
 }
 async fn export_client(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
@@ -374,6 +383,8 @@ pub fn routes() -> Router<App> {
             "/admin/sso/broker",
             get(managed::settings).put(managed::save_settings),
         )
+        .route("/admin/sso/apps/{id}/client", get(client_admin::read).put(client_admin::save).post(client_admin::create))
+        .route("/admin/sso/apps/{id}/client/secret", post(client_admin::copy))
         .route("/admin/sso/apps/{id}/status", get(integration_status))
         .route("/admin/sso/apps/{id}/register", post(managed::register))
         .route(

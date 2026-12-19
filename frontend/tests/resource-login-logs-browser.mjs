@@ -6,7 +6,7 @@ import { readFile, mkdir } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { chromium } from "playwright";
 
-const dist = resolve("dist");
+const dist = resolve(process.env.APP_DIST || "dist");
 const out = resolve(
   process.env.SCREENSHOT_DIR || "test-output/resource-login-logs",
 );
@@ -206,7 +206,11 @@ try {
     let waiting = waitLog();
     await logs.getByRole("button", { name: "下一页" }).click();
     await waiting;
-    await logs.getByText("2 / 2", { exact: true }).waitFor();
+    if (width < 600) {
+      await logs.locator(".page-n").filter({ hasText: /^2 \/ 2$/ }).waitFor();
+    } else {
+      await logs.locator('[data-page="2"][aria-current="page"]').waitFor();
+    }
     assert.equal(locator().params.page, "2");
     const form = logs.locator("form");
     await form.locator("[name=from]").fill("2026-12-18T18:30");
@@ -259,7 +263,7 @@ try {
       !Object.keys(locator().params).some((k) => k.startsWith("filter")),
     );
     await logs.locator("tbody tr").first().waitFor();
-    await form.locator("details[open] summary").click();
+    await form.locator('[data-log-more][aria-expanded="true"]').click();
     await logs.screenshot({
       style: ".skip:not(:focus){visibility:hidden!important}",
       path: `${out}/${role}-${width}.png`,

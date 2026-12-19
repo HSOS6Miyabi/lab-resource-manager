@@ -170,6 +170,7 @@ async function oidcSettings() {
         field("client_secret", "客户端密钥", {
           type: "password",
           attrs: 'autocomplete="new-password"',
+          placeholder: s.client_secret_set ? "已配置，留空保留原密钥" : "尚未配置",
           help: "留空保留已配置的密钥。",
         }) +
         '<label class="switch"><input type="checkbox" name="enabled" ' +

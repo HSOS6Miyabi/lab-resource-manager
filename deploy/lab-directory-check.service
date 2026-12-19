@@ -1,0 +1,17 @@
+[Unit]
+Description=Reconcile directory account restrictions in the lab SSO realm
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/services/lab-resource-manager
+EnvironmentFile=/home/services/lab-resource-manager/.env
+ExecStart=/usr/bin/python3 -B synology_sso.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=read-only
+PrivateTmp=true
+ProtectSystem=strict
+TimeoutStartSec=90
+Nice=19

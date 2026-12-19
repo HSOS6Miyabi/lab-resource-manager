@@ -9,6 +9,10 @@ export const esc = (v) =>
   );
 export const id = (v) => encodeURIComponent(String(v));
 export const icons = {
+  favorite: '<path d="m12 3 2.85 5.8 6.4.93-4.63 4.51 1.09 6.36L12 17.59 6.29 20.6l1.09-6.36-4.63-4.51 6.4-.93z"/>',
+  filter: '<path d="M3 5h18l-7 8v5l-4 2v-7z"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/>',
+  search: '<circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/>',
   lab: '<path d="M9 3h6m-5 0v6l-5.5 8.5A2 2 0 0 0 6 21h12a2 2 0 0 0 1.6-3.3L14 9V3"/><path d="M7.5 15h9"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
   server:
@@ -63,6 +67,7 @@ export function field(
   name,
   label,
   {
+    fieldId = name,
     type = "text",
     value = "",
     required = false,
@@ -74,13 +79,13 @@ export function field(
 ) {
   const t =
     'id="f-' +
-    esc(name) +
+    esc(fieldId) +
     '" name="' +
     esc(name) +
     '" ' +
     (required ? "required " : "") +
     (placeholder ? 'placeholder="' + esc(placeholder) + '" ' : "") +
-    (help ? 'aria-describedby="help-' + esc(name) + '" ' : "") +
+    (help ? 'aria-describedby="help-' + esc(fieldId) + '" ' : "") +
     attrs;
   const inp =
     type === "select"
@@ -111,14 +116,14 @@ export function field(
           '">';
   return (
     '<div class="field"><label for="f-' +
-    esc(name) +
+    esc(fieldId) +
     '">' +
     esc(label) +
     (required ? ' <span aria-hidden="true" class="star">*</span>' : "") +
     "</label>" +
     inp +
     (help
-      ? '<small id="help-' + esc(name) + '">' + esc(help) + "</small>"
+      ? '<small id="help-' + esc(fieldId) + '">' + esc(help) + "</small>"
       : "") +
     "</div>"
   );

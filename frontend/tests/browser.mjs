@@ -7,7 +7,7 @@ const fixturePassword = "aA!9" + randomBytes(6).toString("hex"),
   fixtureToken = randomBytes(24).toString("hex");
 import { createServer } from "node:http";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { join, resolve, extname } from "node:path";
+import { join, resolve, extname, sep } from "node:path";
 import assert from "node:assert/strict";
 const mount = process.env.APP_MOUNT || "/";
 assert.match(mount, /^\/(?:[a-z0-9_-]+\/)*$/);
@@ -25,7 +25,7 @@ const server = createServer(async (req, res) => {
     if (!u.pathname.startsWith(mount)) throw Error();
     const p = u.pathname.slice(mount.length),
       loc = join(root, p || "index.html");
-    if (!loc.startsWith(root + "/")) throw Error();
+    if (!loc.startsWith(root + sep)) throw Error();
     res.setHeader(
       "content-type",
       {
@@ -53,11 +53,18 @@ const rec = [],
   errors = [];
 let page;
 try {
-  for (const width of process.env.CONTROL_GEOMETRY_ONLY
+  for (const width of process.env.WORKSPACE_LAYOUT_ONLY
+    ? [1920, 1366, 390]
+    : process.env.CONTROL_GEOMETRY_ONLY
     ? [1440, 320, 360, 390, 880, 881]
     : [1366, 390, 360]) {
     const cv = await browser.newContext({
-      viewport: { width, height: width > 1000 ? 900 : 844 },
+      viewport: {
+        width,
+        height: process.env.WORKSPACE_LAYOUT_ONLY && width === 1366
+          ? 600
+          : width > 1000 ? 900 : 844,
+      },
       isMobile: width < 1000,
       hasTouch: width < 1000,
     });
@@ -454,6 +461,124 @@ try {
       await page.locator("[data-testid=submit-login]").click();
       await page.waitForFunction(() => document.querySelector(".frame"));
     };
+    if (process.env.WORKSPACE_LAYOUT_ONLY) {
+      const checkOverflow = async (label) => {
+        const dims = await page.evaluate(() => ({
+          document: document.documentElement.scrollWidth,
+          body: document.body.scrollWidth,
+        }));
+        assert(dims.document <= width + 1 && dims.body <= width + 1,
+          label + " overflow " + JSON.stringify(dims));
+      };
+      const checkHeader = async (selector, label) => {
+        const bounds = await page.evaluate((selector) => {
+          const rect = (element) => {
+            const { left, right, width } = element.getBoundingClientRect();
+            return { left, right, width };
+          };
+          const main = document.querySelector(".mainpage");
+          return {
+            workspace: rect(document.querySelector(".workmain")),
+            header: rect(main.querySelector(selector)),
+            content: rect(main.querySelector(":scope > .card, :scope > .profile-settings")),
+          };
+        }, selector);
+        assert(Math.abs(bounds.header.left - bounds.content.left) <= 2 &&
+          Math.abs(bounds.header.right - bounds.content.right) <= 2,
+          label + " header bounds " + JSON.stringify(bounds));
+        assert(bounds.content.width / bounds.workspace.width >= 0.88,
+          label + " workspace width usage " + JSON.stringify(bounds));
+      };
+      const capture = async (label, fullPage = true) => {
+        const file = "workspace-" + width + "-" + label + ".png";
+        await page.screenshot({ path: join(dir, file), fullPage });
+        rec.push({ width, label, file });
+      };
+      await login("test_admin");
+      for (const [route, title, label] of [
+        ["admin/applications", "申请审批", "applications"],
+        ["admin/apps", "应用管理", "apps"],
+      ]) {
+        await href(route);
+        await page.getByRole("heading", { name: title, level: 1 }).waitFor();
+        const grid = page.locator("lab-data-grid");
+        await grid.locator(".grid-tools").waitFor();
+        await checkOverflow(label);
+        if (width > 1000) {
+          await checkHeader(route === "admin/applications" ? ".portal-landing" : ".page-head", label);
+          const controls = await grid.evaluate((element) => {
+            const rect = (selector) => {
+              const { top, bottom, left, right, width } = element.querySelector(selector).getBoundingClientRect();
+              return { top, bottom, left, right, width };
+            };
+            return {
+              department: rect("#grid-department"),
+              search: rect("#grid-search"),
+              toolbar: rect(".grid-tools"),
+            };
+          });
+          assert(Math.abs(controls.department.top - controls.search.top) <= 2 &&
+            Math.abs(controls.department.bottom - controls.search.bottom) <= 2,
+            label + " input alignment " + JSON.stringify(controls));
+          assert(controls.department.left >= controls.toolbar.left - 1 &&
+            controls.search.right <= controls.toolbar.right + 1 && controls.search.width > 0,
+            label + " toolbar bounds " + JSON.stringify(controls));
+        }
+        const toggle = grid.locator(".toggle-filters");
+        const filters = grid.locator(".filters");
+        assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+        await toggle.click();
+        assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+        assert(await filters.isVisible());
+        await checkOverflow(label + " filters");
+        await capture(label);
+        await toggle.click();
+        assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+        assert(!(await filters.isVisible()));
+      }
+      await href("admin/resources");
+      await page.locator('tbody [data-a="edit-resources"]').last().click();
+      const modal = page.locator("dialog[open]");
+      await modal.locator('[name="url"]').waitFor();
+      const layout = await modal.evaluate(d => ({
+        width: d.clientWidth, overflow: d.scrollWidth - d.clientWidth,
+        columns: getComputedStyle(d.querySelector("form")).gridTemplateColumns,
+      }));
+      assert(layout.overflow < 2, JSON.stringify(layout));
+      if (width > 1000) {
+        assert(layout.width > 850, JSON.stringify(layout));
+        assert.equal(layout.columns.split(" ").length, 2);
+      }
+      await capture("resource-dialog", false);
+      await page.mouse.click(3, 3);
+      await modal.waitFor({state: "hidden", timeout: 2500});
+      await href("profile");
+      await page.getByRole("heading", { name: "个人设置", level: 1 }).waitFor();
+      await checkOverflow("profile");
+      if (width > 1000) {
+        await checkHeader(".page-head", "profile");
+        await capture("profile");
+      }
+      if (width === 1366) {
+        await href("admin/applications");
+        await page.getByRole("heading", { name: "申请审批", level: 1 }).waitFor();
+        const nav = page.locator("#sidebar nav");
+        const before = await nav.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+          return element.scrollTop;
+        });
+        assert(before > 0, "short desktop navigation should scroll");
+        await nav.locator('a[href="#/admin/audit"]').click();
+        await page.getByRole("heading", { name: "审计日志", level: 1 }).waitFor();
+        const after = await nav.evaluate((element) => element.scrollTop);
+        assert(after > 0 && Math.abs(after - before) <= 2,
+          "navigation scroll position changed " + JSON.stringify({ before, after }));
+        await checkOverflow("sidebar bottom");
+        await capture("sidebar-bottom", false);
+      }
+      await cv.close();
+      continue;
+    }
     if (process.env.CONTROL_GEOMETRY_ONLY) {
       items.push({
         id: 1,
@@ -738,9 +863,13 @@ try {
     await page.locator("dialog[open]").waitFor({ state: "hidden" });
     assert.equal(resources[0].linux_home_template, null);
     await page
-      .getByRole("button", { name: "＋ 新增资源", exact: true })
+      .getByRole("button", { name: "＋ 新增服务器", exact: true })
       .click();
-    await page.getByLabel("资源类型").selectOption("application");
+    assert.equal(await page.locator('dialog [name="kind"]').inputValue(), "server");
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
+    await href("admin/apps");
+    await page.getByRole("button", { name: "＋ 新建应用", exact: true }).click();
+    assert.equal(await page.locator('dialog [name="kind"]').inputValue(), "application");
     await page
       .locator("dialog [data-home-policy]")
       .waitFor({ state: "hidden" });
@@ -756,7 +885,7 @@ try {
       await page
         .locator("tr")
         .filter({ hasText: "实验记录簿" })
-        .getByRole("button", { name: "编辑", exact: true })
+        .getByRole("button", { name: "编辑应用", exact: true })
         .click();
       assert.equal(await page.locator("dialog [data-home-policy]").count(), 0);
       await page.getByRole("button", { name: "设置应用身份接入" }).click();
@@ -859,7 +988,7 @@ try {
     await cv.close();
   }
   assert.deepEqual(errors, []);
-  if (!process.env.CONTROL_GEOMETRY_ONLY)
+  if (!process.env.CONTROL_GEOMETRY_ONLY && !process.env.WORKSPACE_LAYOUT_ONLY)
     await writeFile(
       join(dir, "ui-smoke.json"),
       JSON.stringify(

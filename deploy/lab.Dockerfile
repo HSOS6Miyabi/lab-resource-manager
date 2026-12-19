@@ -25,7 +25,7 @@ FROM debian:trixie-slim
 RUN echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections \
  && apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl ffmpeg jq ldap-utils libssl3t64 nginx slapd \
+      ca-certificates curl ffmpeg jq ldap-utils libssl3t64 nginx slapd slapd-contrib python3-ldap \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 lab \
  && useradd -u 10001 -g lab -M -s /usr/sbin/nologin lab \
@@ -36,6 +36,9 @@ COPY --from=native /out/release/lab-host-policy /usr/local/share/lab/lab-host-po
 COPY --from=native /out/release/libpam_lab_https.so /usr/local/share/lab/pam_lab_https.so
 COPY --from=native /out/release/libpam_lab_https.so /usr/local/share/lab/libnss_lab.so.2
 COPY --from=frontend /src/dist/ /usr/share/nginx/html/
+COPY --chmod=0644 deploy/directory_editor.py /usr/local/lib/directory_editor.py
+RUN python3 -IB -c "import runpy; runpy.run_path('/usr/local/lib/directory_editor.py')" \
+ && test -r /usr/lib/ldap/smbk5pwd.so && test -r /usr/lib/ldap/argon2.so
 COPY --chmod=0755 deploy/api-entrypoint.sh /usr/local/bin/lab-entrypoint
 COPY --chmod=0755 deploy/render-ingress.sh /usr/local/bin/lab-render-ingress
 COPY --chmod=0755 deploy/web-entrypoint.sh /usr/local/bin/lab-web-entrypoint

@@ -1,3 +1,4 @@
+import { pageSize, pager, updatePager } from "./pagination.js";
 import { api, arr, esc } from "./ui.js";
 import "./approval-group-picker.css";
 const kinds = {
@@ -42,6 +43,7 @@ export class GrantPicker extends HTMLElement {
       (this.dataset.ids || "").split(",").filter(Boolean).map(String),
     );
     this.seq = 0;
+    this.size = pageSize();
     this.page = 1;
     this.term = "";
     this.visible = new Set();
@@ -49,7 +51,8 @@ export class GrantPicker extends HTMLElement {
     this.approvalGroups =
       this.nameKey === "group_ids" && !!this.closest('form[data-f="approve"]');
     this.groupGrant = this.hasAttribute("data-department-list");
-    this.reviewSelection = this.approvalGroups || this.groupGrant;
+    this.manage = !!this.closest('form[data-f="grants"]');
+    this.reviewSelection = this.approvalGroups;
     if (this.reviewSelection) {
       this.classList.add("approval-groups");
       this.selectedNames = new Map(
@@ -69,31 +72,27 @@ export class GrantPicker extends HTMLElement {
       '" aria-label="查找' +
       label +
       '"></label>' +
+      (this.manage ? '<div class="grant-tabs"><button type="button" class="ghost" data-view="all" aria-pressed="true">全部</button><button type="button" class="ghost" data-view="selected" aria-pressed="false">已选</button></div>' : "") +
       (this.reviewSelection
         ? '<p class="approval-groups-hint">可多选。搜索和翻页不会清除已选项。</p><div data-picked class="approval-groups-picked" hidden></div>'
         : "") +
-      '<div class="picks" data-options aria-live="polite">正在读取…</div><div data-hidden hidden></div><div class="row grant-picker-foot"><small role="status" data-count></small><div class="row"><button type="button" class="ghost" data-prev>上一页</button><button type="button" class="ghost" data-next>下一页</button></div></div><p role="alert" class="form-error" hidden></p></div>';
+      '<div class="picks" data-options aria-live="polite">正在读取…</div><div data-hidden hidden></div><div class="row grant-picker-foot"><small role="status" data-count></small></div>' + pager("授权选项分页") + '<p role="alert" class="form-error" hidden></p></div>';
+    this.querySelectorAll("[data-view]").forEach(button => {
+      button.onclick = () => {
+        this.onlySelected = button.dataset.view === "selected";
+        this.querySelectorAll("[data-view]").forEach(item => item.setAttribute("aria-pressed", String(item === button)));
+        this.page = 1;
+        this.reload();
+      };
+    });
     this.querySelector("[type=search]").oninput = (e) => {
       clearTimeout(this.delay);
       // Invalidate a slow reply before debounce, not when the next request starts.
       this.seq++;
-      this.querySelector("[data-next]").disabled = true;
-      this.querySelector("[data-prev]").disabled = true;
+      this.querySelector(".grid-pager").inert = true;
       this.term = e.target.value.trim();
       this.page = 1;
       this.delay = setTimeout(() => this.reload(), 170);
-    };
-    this.querySelector("[data-prev]").onclick = () => {
-      if (this.page > 1) {
-        this.page--;
-        this.reload();
-      }
-    };
-    this.querySelector("[data-next]").onclick = () => {
-      if (this.page < this.pages) {
-        this.page++;
-        this.reload();
-      }
     };
     this.querySelector("[data-options]").onchange = (e) => {
       const b = e.target;
@@ -107,6 +106,7 @@ export class GrantPicker extends HTMLElement {
         this.selectedNames?.delete(b.value);
       }
       this.sync();
+      if (this.onlySelected && !b.checked) this.reload();
     };
     if (this.reviewSelection) {
       const picked = this.querySelector("[data-picked]");
@@ -139,6 +139,7 @@ export class GrantPicker extends HTMLElement {
     this.seq++;
   }
   sync() {
+    if (this.manage) this.querySelector('[data-view="selected"]').textContent = "已选 " + this.selected.size;
     if (this.reviewSelection) {
       const picked = this.querySelector("[data-picked]");
       picked.hidden = !this.selectedNames.size;
@@ -180,10 +181,12 @@ export class GrantPicker extends HTMLElement {
   async reload() {
     clearTimeout(this.delay);
     const n = ++this.seq;
-    if (this.groupGrant && !this.dataset.departmentList) {
+    if (!this.onlySelected && this.groupGrant && !this.dataset.departmentList) {
+      this.visible.clear();
+      this.sync();
       this.querySelector("[data-options]").textContent =
         "历史未分配部门用户组不能新增授权。先设置所属部门。";
-      this.querySelector("[data-prev]").parentElement.hidden = true;
+      this.querySelector(".grid-pager").hidden = true;
       return;
     }
     const err = this.querySelector(".form-error");
@@ -191,7 +194,7 @@ export class GrantPicker extends HTMLElement {
     this.setAttribute("aria-busy", "true");
     const qs = new URLSearchParams({
       page: String(this.page),
-      page_size: "25",
+      page_size: String(this.size ?? pageSize()),
       sort: this.kind[2],
       order: "asc",
     });
@@ -203,16 +206,35 @@ export class GrantPicker extends HTMLElement {
     if (this.dataset.departmentId)
       qs.set("filter.department_id", this.dataset.departmentId);
     try {
-      const r = await api("/admin/" + this.kind[0] + "?" + qs);
+      const endpoint = "/admin/" + this.kind[0] + "?";
+      let r;
+      if (this.onlySelected) {
+        const ids = [...this.selected];
+        const items = [];
+        const size = this.size;
+        const page = this.page;
+        qs.delete("filter.department_ids");
+        qs.delete("filter.department_id");
+        qs.delete("filter.active");
+        qs.set("page", "1");
+        qs.set("page_size", "200");
+        for (let start = 0; start < ids.length; start += 200) {
+          qs.set("filter.ids", ids.slice(start, start + 200).join(","));
+          const reply = await api(endpoint + qs);
+          if (!this.isConnected || n !== this.seq) return;
+          items.push(...arr(reply).filter(item => this.selected.has(String(item.id))));
+        }
+        r = { items: items.slice((page-1)*size, page*size), total: items.length, page_size:size };
+      } else r = await api(endpoint + qs);
       if (!this.isConnected || n !== this.seq) return;
       const all = arr(r);
       const rows =
-        this.nameKey === "resource_ids"
+        !this.onlySelected && this.nameKey === "resource_ids"
           ? all.filter((o) => o.active !== false)
           : all;
       this.pages = Math.max(
         1,
-        Math.ceil(Number(r.total ?? all.length) / Number(r.page_size || 25)),
+        Math.ceil(Number(r.total ?? all.length) / Number(r.page_size || this.size || pageSize())),
       );
       if (this.page > this.pages) {
         this.page = this.pages;
@@ -220,7 +242,7 @@ export class GrantPicker extends HTMLElement {
       }
       this.visible = new Set(rows.map((o) => String(o.id)));
       const labelFor = (o) =>
-        (o.name || o.username) +
+        (o.real_name && o.username ? o.real_name + " · " + o.username : o.name || o.username) +
         (this.nameKey === "group_ids" && o.department_ids?.length > 1
           ? "（跨部门）"
           : "");
@@ -243,13 +265,20 @@ export class GrantPicker extends HTMLElement {
               "</label>",
           )
           .join("") ||
-        (this.groupGrant && this.nameKey === "resource_ids"
+        (this.onlySelected ? "<small>没有符合条件的已选项</small>" : this.groupGrant && this.nameKey === "resource_ids"
           ? "<small>没有符合的资源。请核对资源是否已启用，并分配给该组所有部门。</small>"
           : "<small>没有符合的选项</small>");
       this.querySelector("[data-options]").scrollTop = 0;
       this.querySelector("[data-prev]").disabled = this.page <= 1;
       this.querySelector("[data-next]").disabled = this.page >= this.pages;
-      this.querySelector("[data-prev]").parentElement.hidden = this.pages <= 1;
+      if (Number(r.total ?? all.length) > 10) {
+        this.querySelector(".grid-pager").inert = false;
+        updatePager(this, this.page, this.pages, this.size, (page, size) => {
+          this.page = page;
+          this.size = size;
+          this.reload();
+        });
+      } else this.querySelector(".grid-pager").hidden = true;
       this.sync();
     } catch (e) {
       if (n === this.seq && this.isConnected) {

@@ -108,6 +108,9 @@ async fn posix_gid(
     if gid == old {
         return Ok(());
     }
+    if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM directory_group_imports WHERE group_id=$1)").bind(id).fetch_one(&mut **tx).await? {
+        return Err(Error::conflict("请在 LDAP 属性中修改目录组编号"));
+    }
     if gid.is_some() && current_departments(tx, id).await?.is_empty() {
         return Err(Error::bad("设置 POSIX GID 前须指定权限组所属部门"));
     }

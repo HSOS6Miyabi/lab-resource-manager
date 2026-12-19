@@ -53,9 +53,6 @@
   flex-basis: 100%;
   order: 2;
 }
-.user-invite > .ghost {
-  margin-top: 8px;
-}
 .profile-facts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -510,9 +507,35 @@ dialog {
   border-radius: 18px;
   padding: 24px;
   box-shadow: 0 16px 90px #122e3030;
-  max-height: 85dvh;
+  max-height: calc(100dvh - 48px);
+  overscroll-behavior: contain;
   overflow: auto;
   color: var(--ink);
+}
+html:has(dialog[open]) { overflow: hidden; }
+dialog:has(form:is([data-f="entity"], [data-f="grants"], [data-f="approve"]), .app-setup) {
+  width: min(980px, calc(100% - 32px));
+}
+@media (min-width: 800px) {
+  dialog form:is([data-f="entity"], [data-f="grants"], [data-f="approve"]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 16px 22px;
+    & > * { min-width: 0; margin-block: 0; }
+    & > :not(.field, fieldset),
+    & > .field:has([name="url"]),
+    & > [data-home-policy],
+    & > .account-term:only-of-type {
+      grid-column: 1 / -1;
+    }
+    & > .form-actions { justify-content: flex-end; }
+    & > .cols .field { margin-bottom: 0; }
+  }
+  dialog form[data-f="approve"] > .account-term { grid-column: 1 / -1; }
+}
+@media (max-width: 600px) {
+  dialog { padding: 16px; max-height: calc(100dvh - 24px); }
 }
 dialog::backdrop {
   background: #102d2a70;

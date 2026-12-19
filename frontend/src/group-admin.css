@@ -113,3 +113,50 @@
   margin: 0 0 16px;
   font-size: 13px;
 }
+
+dialog#modal:has([data-f="grants"]) { width: min(1160px, calc(100% - 28px)); }
+@media (min-width: 1024px) {
+  dialog#modal form[data-f="grants"]:has(lab-grant-picker[data-name="user_ids"]) {
+    grid-template-columns: minmax(350px, 2fr) minmax(0, 3fr);
+  }
+  dialog [data-f="grants"] lab-grant-picker[data-name="resource_ids"] .picks {
+    grid-template-columns:repeat(auto-fit,minmax(120px,1fr));
+  }
+}
+dialog:has([data-f="grants"]) .dialog-head,
+dialog [data-f="grants"] .form-actions {
+  position: sticky;
+  z-index: 2;
+  background: var(--card);
+}
+dialog:has([data-f="grants"]) .dialog-head { top: -24px; padding-block: 8px; margin-bottom: 12px; }
+dialog [data-f="grants"] .form-actions { bottom: -24px; padding-block: 12px; border-top: 1px solid var(--line); }
+dialog [data-f="grants"] fieldset { border: 0; padding: 0; min-width: 0; }
+dialog [data-f="grants"] .field { margin: 0; font-size: 0; gap: 0; }
+dialog [data-f="grants"] .field input { font-size: 14px; }
+.grant-tabs { display:flex; align-items:center; gap:8px; }
+.grant-tabs button { font-size: 13px; min-height: 36px; padding: 5px 14px; }
+.grant-tabs [aria-pressed="true"] { background: var(--active); }
+dialog [data-f="grants"] .picks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,205px),1fr));
+  gap: 4px 6px;
+  align-content: start;
+  max-height: clamp(150px, 39dvh, 450px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+}
+dialog [data-f="grants"] .picks label {
+  min-width: 0; margin: 0; padding: 7px 9px; font-size: 13px; background: transparent;
+  border-color: transparent; overflow-wrap: anywhere; justify-content: start;
+}
+dialog [data-f="grants"] .picks label:hover { background: var(--hover); }
+dialog [data-f="grants"] .picks label:has(:checked) { background: var(--surface-soft); border-color: var(--line); }
+dialog [data-f="grants"] .picks input { flex: none; }
+dialog [data-f="grants"] .grant-picker-foot { display: none; }
+dialog [data-f="grants"] .grid-pager { margin-top: 0; }
+@media (max-width: 600px) {
+  dialog [data-f="grants"] .form-actions { bottom: -16px; }
+  dialog:has([data-f="grants"]) .dialog-head { top: -16px; }
+}

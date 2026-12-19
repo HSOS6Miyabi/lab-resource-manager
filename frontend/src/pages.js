@@ -36,6 +36,7 @@ export const names = {
   reset: "重置密码",
   "verify-email": "验证邮箱",
   resources: "我的资源",
+  apps: "我的应用",
   history: "申请记录",
   "resource-login-logs": "我的登录日志",
   renew: "申请延期",
@@ -54,7 +55,8 @@ export const names = {
   "admin/directory": "目录迁移",
 };
 export const navs = [
-  ["resources", "grid"],
+  ["resources", "server"],
+  ["apps", "grid"],
   ["history", "clock"],
   ["resource-login-logs", "clock"],
   ["renew", "file"],
@@ -94,7 +96,7 @@ export function shell(u, path, body) {
       : "") +
     '</nav><div class="rail-foot">' +
     accountProfileLink(u, path === "profile") +
-    button("logout", icon("logout", 16) + "退出登录", "ghost") +
+    button("logout", icon("logout", 18), "ghost", 'aria-label="退出登录" title="退出登录"') +
     '</div></aside><button class="scrim" aria-label="关闭导航" data-a="close-menu"></button><div class="workmain"><header class="subbar"><div class="row">' +
     button(
       "menu",
@@ -407,6 +409,13 @@ export async function memberPage(path, u) {
       "</section>"
     );
   if (path === "profile") return profileSettings(u);
+  if (path === "apps")
+    return (
+      heading("APPLICATIONS", "我的应用", "查看你获准使用的应用和登录说明。") +
+      '<section class="card" aria-label="我的应用">' +
+      displayGrid("memberApps") +
+      "</section>"
+    );
   return (
     portalLanding(false, link("renew", "申请延期", "secondary") + '<span class="portal-expiry">账号期限：<strong>' + esc(termLabel(u.expires_on)) + '</strong></span>') +
     (u.suggest_password_change

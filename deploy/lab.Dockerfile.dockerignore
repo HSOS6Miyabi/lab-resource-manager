@@ -11,6 +11,7 @@
 !sso/Cargo.*
 !sso/schema.sql
 !sso/*_adapter.rs
+!sso/client_admin.rs
 !sso/src/
 !sso/src/**
 !identity/
@@ -35,6 +36,7 @@
 !frontend/public/**
 !deploy/
 !deploy/api-entrypoint.sh
+!deploy/directory_editor.py
 !deploy/render-ingress.sh
 !deploy/web-entrypoint.sh
 # Block accidental nested deployment materials even under an allowed source directory.

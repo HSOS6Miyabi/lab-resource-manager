@@ -31,3 +31,14 @@ CREATE TABLE IF NOT EXISTS sso_broker_registration (
  request_hash bytea NOT NULL, owner_marker text NOT NULL, pending_cipher bytea,
  registered boolean NOT NULL DEFAULT false, PRIMARY KEY(resource_id,issuer,protocol)
 );
+CREATE TABLE IF NOT EXISTS sso_imported_client (
+ resource_id bigint NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+ issuer text NOT NULL, protocol text NOT NULL CHECK(protocol IN ('oidc','saml')),
+ client_id text NOT NULL, callback_url text NOT NULL,
+ secret_verified boolean NOT NULL CHECK(secret_verified=(protocol='oidc')),
+ verified_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(resource_id,issuer), UNIQUE(issuer,client_id)
+);
+ALTER TABLE sso_imported_client ADD COLUMN IF NOT EXISTS provider_uuid text;
+CREATE UNIQUE INDEX IF NOT EXISTS sso_client_provider_id ON sso_imported_client(issuer,provider_uuid);
+ALTER TABLE sso_imported_client ADD COLUMN IF NOT EXISTS imported boolean NOT NULL DEFAULT true;

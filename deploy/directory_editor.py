@@ -1,0 +1,132 @@
+"""Restricted LDAPS operations for the portal's administrator endpoints."""
+import json, os, re, sys
+from pathlib import Path
+import ldap
+from ldap.controls import AssertionControl
+from ldap.filter import escape_filter_chars as escape
+
+USER = ("uidNumber", "gidNumber", "homeDirectory", "loginShell", "gecos", "sambaSID",
+        "sambaPrimaryGroupSID", "sambaHomePath", "sshPublicKey", "displayName", "sn",
+        "givenName", "telephoneNumber", "mobile", "title", "postalAddress", "employeeNumber")
+GROUP = ("gidNumber", "sambaSID", "sambaGroupType", "description", "displayName")
+REQUIRED = {"uidNumber", "gidNumber", "homeDirectory", "sn", "loginShell", "sambaSID", "sambaGroupType"}
+
+def connect():
+    ldap.set_option(ldap.OPT_X_TLS_CACERTFILE, "/run/directory-ca.pem")
+    ldap.set_option(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_DEMAND)
+    uri = os.environ["LAB_IDENTITY_TARGET_URI"]
+    if not uri.startswith("ldaps://"):
+        raise ValueError()
+    c = ldap.initialize(uri)
+    c.protocol_version = ldap.VERSION3
+    c.set_option(ldap.OPT_REFERRALS, 0)
+    c.network_timeout = 4
+    c.timeout = 6
+    c.simple_bind_s("cn=editor,dc=directory-editor", Path("/run/secrets/directory_editor").read_text().strip())
+    return c
+
+def values(attrs, key):
+    return [v.decode() for v in attrs.get(key.lower(), [])]
+
+def first(attrs, key):
+    return next(iter(values(attrs,key)), "")
+
+class Conflict(Exception):
+    pass
+
+def execute(c, base, req):
+    group = req["kind"] == "group"
+    allowed = GROUP if group else USER
+    folder, key = ("groups","cn") if group else ("users","uid")
+    number = "gidNumber" if group else "uidNumber"
+    filt = "(&(%s=%s)(%s=%s))" % (key,escape(req["name"]),number,int(req["number"]))
+    fields = list(allowed) + ["objectClass","entryCSN","entryUUID",key]
+    scope = ldap.SCOPE_SUBTREE if group else ldap.SCOPE_ONELEVEL
+    root = base if group else "cn=users,"+base
+    matches = c.search_s(root,scope,filt,fields)
+    if len(matches)!=1:
+        raise Conflict()
+    dn, raw = matches[0]
+    attrs = {k.lower():v for k,v in raw.items()}
+    rev = first(attrs,"entryCSN")
+    if not rev or first(attrs,key)!=req["name"] or (req.get("uuid") and first(attrs,"entryUUID")!=req["uuid"]):
+        raise Conflict()
+    if req["op"]=="read":
+        result={k:first(attrs,k) for k in allowed}
+        if not group:
+            result["sshPublicKey"]=values(attrs,"sshPublicKey")
+        return dict(name=req["name"],dn=dn,revision=rev,fields=result)
+    if req.get("revision")!=rev:
+        raise Conflict()
+    if req["op"]=="password" and not group:
+        c.passwd_s(dn,None,req["password"])
+        return {"ok":True}
+    if req["op"]!="write":
+        raise ValueError()
+    mods=[]
+    changes=req["changes"]
+    classes={x.lower() for x in values(attrs,"objectClass")}
+    if not group and changes.get("sshPublicKey") and "ldappublickey" not in classes:
+        mods.append((ldap.MOD_ADD,"objectClass",[b"ldapPublicKey"]))
+    if group and "sambagroupmapping" not in classes and ("sambaSID" in changes or "sambaGroupType" in changes):
+        if not changes.get("sambaSID") or not changes.get("sambaGroupType"):
+            raise ValueError()
+        mods.append((ldap.MOD_ADD,"objectClass",[b"sambaGroupMapping"]))
+    for k,v in changes.items():
+        if k not in allowed:
+            raise ValueError()
+        old=values(attrs,k)
+        if k=="sshPublicKey":
+            if not isinstance(v,list) or len(v)>100:
+                raise ValueError()
+            new=v
+        else:
+            if not isinstance(v,str) or len(v)>1024 or any(ord(ch)<32 for ch in v) or (not v and k in REQUIRED):
+                raise ValueError()
+            if len(old)>1:
+                raise Conflict()
+            new=[v] if v else []
+        if set(new)==set(old):
+            continue
+        if k in ("uidNumber","gidNumber"):
+            if not re.fullmatch(r"[1-9][0-9]{0,9}",v) or not 1<=int(v)<=4294967294 or int(v)==65534:
+                raise ValueError()
+            if group or k=="uidNumber":
+                if int(v)<1000 or c.search_s(root,scope,f"({k}={v})",["1.1"]):
+                    raise Conflict()
+            elif len(c.search_s(base,ldap.SCOPE_SUBTREE,f"(&(objectClass=posixGroup)(gidNumber={v}))",["1.1"]))!=1:
+                raise Conflict()
+        if k=="sambaGroupType" and v not in ("2","4","5"):
+            raise ValueError()
+        if k in ("sambaSID","sambaPrimaryGroupSID") and v:
+            if not re.fullmatch(r"S-1-5-(?:21-[0-9]{1,10}-[0-9]{1,10}-[0-9]{1,10}|32)-[0-9]{1,10}",v):
+                raise ValueError()
+            if k=="sambaSID" and (int(v.rsplit("-",1)[1])<1000 or c.search_s(base,ldap.SCOPE_SUBTREE,"(sambaSID="+v+")",["1.1"])):
+                raise Conflict()
+            if k=="sambaPrimaryGroupSID" and len(c.search_s(base,ldap.SCOPE_SUBTREE,"(&(objectClass=posixGroup)(sambaSID="+v+"))",["1.1"]))!=1:
+                raise Conflict()
+        if group and k in ("gidNumber","sambaSID") and old:
+            ref="gidNumber" if k=="gidNumber" else "sambaPrimaryGroupSID"
+            if c.search_s("cn=users,"+base,ldap.SCOPE_ONELEVEL,"("+ref+"="+escape(old[0])+")",["1.1"]):
+                return {"error":"primary"}
+        if k=="homeDirectory" and (not v.startswith("/") or v=="/" or ".." in v.split("/") or ":" in v):
+            raise ValueError()
+        if k in ("loginShell","gecos") and ":" in v:
+            raise ValueError()
+        mods.append((ldap.MOD_REPLACE,k,[s.encode() for s in new] or None))
+    if mods:
+        c.modify_ext_s(dn,mods,serverctrls=[AssertionControl(True,"(entryCSN="+escape(rev)+")")])
+    return {"ok":True}
+
+if __name__=="__main__":
+    try:
+        result=execute(connect(),os.environ["LAB_IDENTITY_BASE"],json.load(sys.stdin))
+    except (Conflict,ldap.ASSERTION_FAILED,ldap.ALREADY_EXISTS):
+        result={"error":"conflict"}
+    except (ValueError,KeyError,TypeError,ldap.INVALID_SYNTAX,ldap.OBJECT_CLASS_VIOLATION):
+        result={"error":"invalid"}
+    except ldap.CONSTRAINT_VIOLATION:
+        result={"error":"policy"}
+    except ldap.LDAPError:
+        result={"error":"directory"}
+    print(json.dumps(result))

@@ -1,8 +1,8 @@
-// External applications belong to the resource catalog. This is not the portal's own login provider page.
 import { api, button, esc, field, form, heading, id } from "./ui.js";
 import { allItems, displayGrid } from "./grid.js";
 import { apiUrl } from "./app-location.js";
 import "./apps-console.css";
+import { clientEditor } from "./client-editor.js";
 
 const protocols = [
   ["oidc", "OpenID Connect（OIDC）", "让用户登录应用"],
@@ -24,7 +24,7 @@ export async function appsPage(user) {
       button("app-record", "＋ 新建应用", "primary"),
     ) +
     '<section class="card app-library" aria-label="应用目录">' +
-    '<div class="app-section-title"><h2>应用目录</h2><p class="muted">选择「接入配置」开始。这里的启用状态指资源是否开放，不代表应用已联通。</p></div>' +
+    '<div class="app-section-title"><h2>应用目录</h2><p class="muted">选择“接入配置”查看或设置应用的登录方式。</p></div>' +
     displayGrid("apps", scope) +
     "</section>" +
     '<section class="card app-library"><h2>我该选哪种协议？</h2><dl class="app-protocols">' +
@@ -51,6 +51,7 @@ function receipts(status) {
       ? [p[1] + (r.registered ? " 已代建" : " 代建待确认")]
       : [];
   });
+  if (status.imported_client) records.unshift(status.imported_client.imported === false ? "已注册到 Keycloak" : "已从群晖 SSO Server 导入");
   return (
     (records.length
       ? records.join("；")
@@ -136,8 +137,8 @@ export async function openAppSetup(resourceId, originButton, modal) {
   // The writable outputs still require backend-level, per-resource authorisation.
   const d = modal(
     row?.name ? row.name + " · 接入配置" : "应用身份接入",
-    '<div class="app-setup"><details class="app-progress"><summary>查看接入记录</summary><p data-app-receipts>正在查询…</p>' +
-      "<p>代建记录不等于应用可用。请分别用获授权和未授权账号实测应用。</p></details>" +
+    '<div class="app-setup"><section class="app-guide" data-imported-client hidden></section><details class="app-progress"><summary>查看接入记录</summary><p data-app-receipts>正在查询…</p>' +
+      "<p>可在应用端分别验证已授权和未授权账号的访问权限。</p></details>" +
       form(
         "app-sso-export",
         '<input type="hidden" name="id" value="' +
@@ -221,7 +222,25 @@ export async function openAppSetup(resourceId, originButton, modal) {
   if (!f.isConnected || !d.open) return;
   broker = settings;
   d.querySelector("[data-app-receipts]").textContent = receipts(status);
-  if (broker?.enabled)
+  const client = status?.imported_client;
+  if (client) {
+    const info = d.querySelector("[data-imported-client]");
+    void clientEditor(info, resourceId, client, updated => {
+      cb.value = updated.callbacks[0];
+      if (updated.protocol === "saml") f.elements.entity_id.value = updated.client_id;
+    });
+    p.value = client.protocol;
+    cb.value = client.callback_url;
+    if (client.protocol === "saml") f.elements.entity_id.value = client.client_id;
+    const create = document.createElement("details");
+    create.innerHTML = "<summary>另建客户端配置</summary>";
+    f.before(create);
+    create.append(f, d.querySelector("[data-guide]"));
+  }
+  if (!client && status?.client_management && row?.active !== false)
+    actions.insertAdjacentHTML("beforeend",
+      '<button type="submit" class="secondary" data-intent="managed">创建并管理客户端</button>');
+  else if (broker?.enabled && !status?.client_management)
     actions.insertAdjacentHTML(
       "beforeend",
       '<button type="submit" class="secondary" data-intent="register">直接注册到 Keycloak</button>',

@@ -1,3 +1,4 @@
+import { sizeDialog } from "./dialog-size.js";
 import { termControl } from "./account-term.js";
 import { resourceLoginLogsPage, loginRetentionPanel } from "./resource-login-logs.js";
 import { invitationBuilder } from "./invitation-builder.js";
@@ -37,7 +38,7 @@ export const invalidateDialogIntent = dialogIntent.invalidate;
 const nms = {
   users: "用户",
   groups: "用户组",
-  resources: "资源",
+  resources: "服务器",
   labs: "课题组",
   departments: "部门",
 };
@@ -79,8 +80,8 @@ export async function adminPage(p, u, tab = "general") {
       groups:
         "对组批量授权。跨部门组由全局管理员管理，只能授予所有所属部门共有的资源。",
       resources: isGlobalAdmin(u)
-        ? "管理服务器、应用及其所属部门。"
-        : "此处仅查看已分配给本部门的资源。给成员或用户组授权，请使用对应管理页。",
+        ? "管理服务器、连接信息和所属部门。"
+        : "查看分配给本部门的服务器。可在成员或用户组管理中授予访问权限。",
       labs: "维护申请表里的课题组选项。",
       departments: "维护组织部门。部门不同于课题组和授权用户组。",
       invitations: "初次申请仅通过邀请链接。请复制链接，再自行发给申请人。",
@@ -102,7 +103,8 @@ export async function adminPage(p, u, tab = "general") {
         k === "invitations"
           ? button("invite-create", "＋ 新建邀请", "primary")
           : nms[k] && (k !== "resources" || isGlobalAdmin(u))
-            ? button("edit-" + k, "＋ 新增" + nms[k], "primary")
+            ? (k === "groups" && isGlobalAdmin(u) ? button("directory-list", "LDAP 目录组") : "") +
+              button("edit-" + k, "＋ 新增" + nms[k], "primary")
             : "",
       )) +
       (k === "users"
@@ -123,8 +125,10 @@ export async function adminPage(p, u, tab = "general") {
                   esc(u.department_name || "本部门") +
                   "</p></div>") + invitationBuilder(isGlobalAdmin(u) ? "" : u.department_id, false, isLabAdmin(u) ? u.lab_id : ""),
             "复制申请链接",
+            "",
+            '<a class="ghost" href="#/admin/invitations">管理已发链接</a>',
           ) +
-          '<a class="ghost" href="#/admin/invitations">管理已发链接</a></section>'
+          '</section>'
         : "") +
       '<div class="card">' +
       displayGrid(k, scope, !isGlobalAdmin(u), isLabAdmin(u)) +
@@ -164,7 +168,9 @@ export function modal(title, body) {
     button("dismiss", icon("close", 16), "ghost", 'aria-label="关闭"') +
     "</div>" +
     body;
+  sizeDialog(d,d.querySelector(".dialog-head"));
   if (!d.open) d.showModal();
+  d.scrollTop = 0;
   const focus = d.querySelector(
     "input:not([type=hidden]),select,textarea,[type=submit]",
   );
@@ -273,6 +279,21 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
   let out = hide("_id", n || "") + hide("_type", k);
   let labsForUser = [];
   if (k === "users") {
+    const canManageRole = n && !isLabAdmin(actor) && (
+      v.role === "lab_admin" ||
+      (v.role === "member" && v.lab_id && v.department_id && v.state === "active")
+    );
+    const roleAction = canManageRole ? button(
+      "lab-administrator",
+      v.role === "lab_admin" ? "撤销课题组管理员" : "设为课题组管理员",
+      "secondary",
+      dataid(n) + ' data-enabled="' + (v.role !== "lab_admin") + '"',
+    ) : "";
+    if (n && !isGlobalAdmin(actor) && v.role !== "member") {
+      if (!roleAction) throw Error("没有编辑此用户的权限。");
+      return modal("编辑用户", "<p>" + esc(v.real_name) + "（" +
+        esc(v.username) + "）</p>" + roleAction);
+    }
     const [labs, departments] = await Promise.all([
       allItems("/admin/labs"),
       isGlobalAdmin(actor) ? allItems("/admin/departments") : [],
@@ -336,7 +357,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
               ["admin", "全局管理员"],
               ...(v.role === "lab_admin" ? [["lab_admin", "课题组管理员"]] : []),
             ],
-            help: "课题组管理员在用户操作中授予；更换所属部门或课题组会撤销此角色。",
+            help: "更换所属部门或课题组后，原有的课题组管理员权限将被撤销。",
           }) +
           field("department_id", "所属部门", {
             type: "select",
@@ -357,25 +378,16 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
           ["disabled", "已停用"],
         ],
       }) +
-      termControl(n ? v.expires_on : null);
+      termControl(n ? v.expires_on : null) +
+      (roleAction ? '<div class="row">' + roleAction + '</div>' : "");
   } else {
     out += field("name", itemName + "名称", { required: true, value: v.name });
     if (k === "resources")
       out +=
-        (applicationOnly
-          ? hide("kind", "application")
-          : field("kind", "资源类型", {
-              type: "select",
-              value: v.kind,
-              attrs: n ? "disabled" : "",
-              options: [
-                ["server", "服务器"],
-                ["application", "应用程序"],
-              ],
-            })) +
+        hide("kind", applicationOnly ? "application" : "server") +
         field("url", "访问地址", {
           value: v.url,
-          placeholder: "例如 https://app.example.edu",
+          placeholder: applicationOnly ? "例如 https://app.example.edu" : "可选的网页入口，SSH 连接信息请填入使用说明",
         }) +
         field("instructions", "使用说明", {
           type: "textarea",
@@ -452,7 +464,15 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       picks(deps, "department_ids", v.department_ids || []) +
       "</fieldset>";
   }
-  const div = form("entity", out, "保存" + itemName);
+  let tools = "";
+  if (n && isGlobalAdmin(actor)) {
+    const attrs = 'data-id="' + esc(n) + '"';
+    if (k === "users") tools = button("directory-user", v.migrated || v.directory_managed ? "LDAP 属性与 SSH 公钥" : "SSH 公钥", "secondary", attrs) +
+      button("directory-reset", "重置密码", "secondary", attrs);
+    if (k === "groups" && v.directory_gid != null)
+      tools = button("directory-group", "编辑 LDAP 属性", "secondary", 'data-id="' + esc(v.directory_gid) + '"');
+  }
+  const div = (tools ? '<div class="directory-actions">' + tools + '</div>' : "") + form("entity", out, "保存" + itemName);
   if (!current()) return;
   const d = modal(
     (n ? "编辑" : "新增") + itemName,

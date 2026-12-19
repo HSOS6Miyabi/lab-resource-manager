@@ -198,6 +198,25 @@ INSERT INTO group_departments(group_id,department_id)
 ALTER TABLE resource_groups ADD COLUMN IF NOT EXISTS posix_gid BIGINT UNIQUE REFERENCES directory_groups(gid_number)
  CHECK(posix_gid BETWEEN 1000 AND 4294967294 AND posix_gid<>65534);
 
+CREATE TABLE IF NOT EXISTS directory_group_imports (
+    gid_number bigint PRIMARY KEY REFERENCES directory_groups(gid_number) ON UPDATE CASCADE,
+    group_id bigint NOT NULL UNIQUE REFERENCES resource_groups(id) ON DELETE CASCADE,
+    source_name text NOT NULL,
+    imported_at timestamptz NOT NULL DEFAULT now()
+);
+
+DO $$ BEGIN
+ IF EXISTS (SELECT FROM pg_constraint WHERE conrelid='directory_group_imports'::regclass AND conname='directory_group_imports_gid_number_fkey' AND confupdtype='a') THEN
+ ALTER TABLE directory_group_imports DROP CONSTRAINT directory_group_imports_gid_number_fkey,
+ ADD FOREIGN KEY (gid_number) REFERENCES directory_groups(gid_number) ON UPDATE CASCADE;
+ END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS directory_source_profiles (
+    user_id bigint PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    dn text NOT NULL UNIQUE,
+    attributes jsonb NOT NULL CHECK (jsonb_typeof(attributes)='object')
+);
+
 CREATE OR REPLACE FUNCTION resource_available_to_group(r bigint,g bigint) RETURNS boolean LANGUAGE sql STABLE AS $$
  SELECT CASE WHEN EXISTS(SELECT 1 FROM group_departments gd WHERE gd.group_id=g)
  THEN NOT EXISTS(SELECT 1 FROM group_departments gd WHERE gd.group_id=g AND NOT resource_in_department(r,gd.department_id))

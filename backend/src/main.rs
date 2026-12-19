@@ -3,6 +3,7 @@ mod session_cleanup;
 mod admin;
 mod core;
 mod directory;
+mod directory_editor;
 mod extensions;
 mod groups;
 #[cfg(feature = "sso")]
@@ -236,6 +237,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/admin/applications/{id}/defaults", get(admin::defaults))
         .route("/admin/applications/{id}/approve", post(admin::approve))
         .route("/admin/applications/{id}/reject", post(admin::reject))
+        .route("/admin/users/{id}/directory", get(directory_editor::user).put(directory_editor::save_user))
+        .route("/admin/users/{id}/reset-password", post(directory_editor::reset))
+        .route("/admin/directory/groups", get(directory_editor::groups))
+        .route("/admin/directory/groups/{id}", get(directory_editor::group).put(directory_editor::save_group))
         .route("/admin/users", get(listing::users).post(admin::create_user))
         .route(
             "/admin/users/{id}",

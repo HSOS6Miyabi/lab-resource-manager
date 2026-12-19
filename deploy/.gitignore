@@ -1,2 +1,8 @@
 .secrets/
 .env
+
+/backup/
+/ldap/
+/material/
+/data/
+*.ldif

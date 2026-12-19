@@ -102,11 +102,19 @@ export async function runControlGeometry({
   await href("admin/applications");
   await loc("[data-a=review]").waitFor();
   await pair("table actions", "[data-a=review]", "[data-a=reject]");
-  await pair(
-    "pagination",
-    '.grid-pager [data-step="-1"]',
-    '.grid-pager [data-step="1"]',
-  );
+  await loc(".grid-pager .page-size").waitFor();
+  const pageLinks = loc(".grid-pager .page-links");
+  if (await pageLinks.isVisible()) {
+    await pair(
+      "pagination",
+      '.grid-pager [data-step="-1"]',
+      '.grid-pager [data-step="1"]',
+    );
+  } else {
+    const hidden = await pageLinks.evaluate((el) => el.hidden);
+    audit.push({ label: "single-page navigation hidden", ok: hidden });
+    if (!hidden) errors.push(width + " single-page navigation is not hidden");
+  }
   await shot("applications", "[data-a=review]");
   await loc("[data-a=review]").click();
   await loc("dialog [data-a=copy-password]").waitFor();

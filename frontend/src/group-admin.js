@@ -24,6 +24,10 @@ export function groupMetadata(group, depts, actor, global, existing) {
     : '<p class="note">所属部门：' +
       esc(actor.department_name || "本部门") +
       "。部门管理员只能管理本部门的单部门组。</p>";
+  if (group.directory_gid != null) {
+    return '<div class="group-metadata">' + policy +
+      '<p>POSIX GID · ' + esc(group.directory_gid) + '</p></div>';
+  }
   const posix = global
     ? field("posix_gid", "POSIX GID", {
         value: group.posix_gid ?? "",
@@ -66,7 +70,7 @@ export function wireGroupMetadata(form) {
       applied: "LDAP 已写入并读回确认。",
       retired: "已确认撤销 LDAP 补充组。",
     };
-    void api("/admin/groups/" + id(form.elements.id.value) + "/ldap-status")
+    void api("/admin/groups/" + id(form.elements._id.value) + "/ldap-status")
       .then((result) => {
         const show = Object.hasOwn(stateLabel, result?.state);
         if (syncStatus.isConnected)

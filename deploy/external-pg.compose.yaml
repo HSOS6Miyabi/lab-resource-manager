@@ -1,0 +1,7 @@
+services:
+  postgres:
+    profiles: [bundled-db]
+  api:
+    depends_on: !reset {}
+    extra_hosts:
+      - "postgres:host-gateway"

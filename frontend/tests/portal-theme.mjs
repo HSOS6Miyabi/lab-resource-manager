@@ -5,7 +5,7 @@ import {createServer} from 'node:http';
 import {readFile,mkdir,writeFile} from 'node:fs/promises';
 import {resolve,sep} from 'node:path';
 import {chromium} from 'playwright';
-const base=resolve('dist'), out=resolve(process.env.SCREENSHOT_DIR || 'test-output/theme');
+const base=resolve(process.env.APP_DIST || 'dist'), out=resolve(process.env.SCREENSHOT_DIR || 'test-output/theme');
 await mkdir(out,{recursive:true});
 const server=createServer(async (req,res)=>{
  try{
@@ -77,10 +77,10 @@ try{
         const xy = (el) => {const r=el.getBoundingClientRect();return [r.x,r.y];};
         const snapshots=[];const start=performance.now();
         await new Promise(resolve => {
-          const tick = () => {snapshots.push({dot:xy(satellite),form:xy(form)});if(performance.now()-start<310)requestAnimationFrame(tick);else resolve();};
+          const tick = () => {snapshots.push({dot:xy(satellite),form:xy(form),at:performance.now()});if(performance.now()-start<310)requestAnimationFrame(tick);else resolve();};
           requestAnimationFrame(tick);
         });
-        return {step:Math.max(...snapshots.map(s=>Math.hypot(s.dot[0]-snapshots[0].dot[0],s.dot[1]-snapshots[0].dot[1]))),stable:snapshots.every(s=>JSON.stringify(s.form)===JSON.stringify(snapshots[0].form))};
+        return {step:Math.max(...snapshots.map(s=>Math.hypot(s.dot[0]-snapshots[0].dot[0],s.dot[1]-snapshots[0].dot[1]))),stable:snapshots.every(s=>JSON.stringify(s.form)===JSON.stringify(snapshots[0].form)),frames:snapshots.length,firstFrameDelayMs:Math.round(snapshots[0].at-start),spanMs:Math.round(snapshots.at(-1).at-snapshots[0].at)};
       },width<=1000);
       assert.ok(sample.step>2,JSON.stringify(sample));assert.ok(sample.stable);
     }

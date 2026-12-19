@@ -1,10 +1,11 @@
-import { api, arr, esc, button, badge, empty } from "./ui.js";
+import { actorLabel, actionLabel, targetLabel } from "./audit.js";
+import { pageSize, pager, updatePager } from "./pagination.js";
+import { api, arr, esc, button, badge, empty, icon } from "./ui.js";
 const col = (key, label, opt = {}) => ({ key, label, ...opt }),
   opts = (o) => Object.entries(o),
   lookup = (o, k) => o[k] || k;
 const st = { pending: "待审批", approved: "已通过", rejected: "未通过" },
   us = { active: "已启用", disabled: "已停用", deleted: "已删除" },
-  kind = { server: "服务器", application: "应用程序" },
   at = { new: "首次申请", renewal: "延期申请" },
   rl = { member: "成员", lab_admin: "课题组管理员", department_admin: "部门管理员", admin: "全局管理员" },
   enabled = { true: "已启用", false: "已停用" };
@@ -12,10 +13,6 @@ const al = {
   id: col("id", "编号", { numeric: true }),
   name: col("name", "名称"),
   status: col("status", "状态", { options: opts(st), fmt: (v) => badge(v) }),
-  kind: col("kind", "类型", {
-    options: opts(kind),
-    fmt: (v) => esc(lookup(kind, v)),
-  }),
   app: col("kind", "申请类型", {
     options: opts(at),
     fmt: (v) => esc(lookup(at, v)),
@@ -39,9 +36,9 @@ const al = {
   desc: col("description", "说明"),
   lab: col("lab_name", "课题组"),
   created: col("submitted_at", "提交时间"),
-  act: col("action", "操作"),
-  tgt: col("target", "对象"),
-  actor: col("actor_id", "操作人", { numeric: true }),
+  act: col("action_label", "操作", { fmt: actionLabel }),
+  tgt: col("target_name", "操作对象", { fmt: targetLabel }),
+  actor: col("actor_display", "操作人", { fmt: actorLabel }),
   time: col("occurred_at", "时间"),
 };
 const defs = {
@@ -52,6 +49,7 @@ const defs = {
       al.username,
       al.role,
       al.state,
+      col("expires_on", "过期日期", { date: true }),
       al.dept,
       al.num,
       al.year,
@@ -104,7 +102,7 @@ const defs = {
       }),
       col("posix_gid", "POSIX GID", {
         numeric: true,
-        fmt: (v) => esc(v ?? "未配置"),
+        fmt: (v, o) => esc(o.directory_gid ?? v ?? "未配置"),
       }),
       al.desc,
     ],
@@ -113,13 +111,14 @@ const defs = {
   apps: {
     path: "/admin/resources",
     fixedFilters: { kind: "application" },
-    cols: [al.name, { ...al.active, label: "资源状态" }, al.desc],
+    cols: [al.name, { ...al.active, label: "应用状态" }, al.desc],
     name: "应用",
   },
   resources: {
     path: "/admin/resources",
-    cols: [al.name, al.kind, al.active, al.desc],
-    name: "资源",
+    fixedFilters: { kind: "server" },
+    cols: [al.name, al.active, al.desc],
+    name: "服务器",
   },
   labs: {
     path: "/admin/labs",
@@ -147,13 +146,20 @@ const defs = {
   },
   audit: {
     path: "/admin/audit",
-    cols: [al.time, al.act, al.tgt, al.actor],
+    cols: [al.time, al.actor, al.act, al.tgt],
     name: "审计记录",
   },
   mine: {
     path: "/me/resources",
-    cols: [al.name, al.kind, al.desc],
+    fixedFilters: { kind: "server" },
+    cols: [al.name, al.desc],
     name: "我的资源",
+  },
+  memberApps: {
+    path: "/me/resources",
+    fixedFilters: { kind: "application" },
+    cols: [al.name, al.desc],
+    name: "我的应用",
   },
 };
 const qsPrefix = "t_";
@@ -208,9 +214,7 @@ function rowActions(k, o, readonly, labAdmin) {
     );
   if (k === "apps")
     return (
-      (o.active === true
-        ? button("app-sso", "接入配置", "primary", at)
-        : '<span class="muted">启用后可配置接入</span>') +
+      button("app-sso", "接入配置", "primary", at) +
       button("app-record", "编辑应用", "secondary", at)
     );
   if (k === "invitations")
@@ -225,17 +229,16 @@ function rowActions(k, o, readonly, labAdmin) {
     );
   if (k === "resources" && (readonly || o.can_edit === false))
     return button("resource-record", "详情", "secondary", at);
-  const roleAction = k === "users" && !labAdmin && (
-    o.role === "lab_admin" || (o.role === "member" && o.lab_id && o.department_id && o.state === "active")
-  ) ? button("lab-administrator", o.role === "lab_admin" ? "撤销课题组管理员" : "设为课题组管理员", "ghost",
-    at + ' data-enabled="' + (o.role !== "lab_admin") + '"') : "";
-  if (k === "users" && readonly && o.role !== "member")
-    return roleAction || '<span class="muted">仅可查看</span>';
-  if (k === "audit") return "";
-  if (k === "mine")
+  if (k === "users" && readonly && o.role !== "member") {
+    if (!labAdmin && o.role === "lab_admin")
+      return button("edit-users", "编辑", "secondary", at);
+    return '<span class="muted">仅可查看</span>';
+  }
+  if (k === "audit") return button("audit-detail", "详情", "ghost", at);
+  if (k === "mine" || k === "memberApps")
     return button("resource-details", "使用说明", "secondary", at);
   return (
-    button("edit-" + k, "编辑", "secondary", at) + roleAction +
+    button("edit-" + k, "编辑", "secondary", at) +
     (k === "resources" ? button("manage-files", "附件", "secondary", at) : "") +
     (k === "users" || k === "groups"
       ? button("grant-" + k, "授权", "secondary", at)
@@ -248,7 +251,7 @@ export class DataGrid extends HTMLElement {
     this.def = defs[k];
     if (!this.def) return;
     this.page = 1;
-    this.size = 25;
+    this.size = pageSize();
     this.sort = "id";
     this.order = "desc";
     this.search = "";
@@ -356,7 +359,7 @@ export class DataGrid extends HTMLElement {
       )
       .join("");
     const dept = this.departmentScope
-      ? '<div class="field"><label for="grid-department">查看部门</label><select id="grid-department"><option value="">所有部门</option><option value="unassigned">未分配部门</option>' +
+      ? '<div class="field grid-dept"><label for="grid-department">查看部门</label><div class="dept-control"><select id="grid-department"><option value="">所有部门</option><option value="unassigned">未分配部门</option>' +
         this.departmentScope.items
           .map(
             (d) =>
@@ -369,20 +372,23 @@ export class DataGrid extends HTMLElement {
               "</option>",
           )
           .join("") +
-        '</select><button type="button" class="ghost" data-a="save-dept-view">设为默认视图</button></div>'
+        '</select>' + button("save-dept-view", icon("favorite", 18), "secondary") + '</div></div>'
       : "";
     this.innerHTML =
-      '<div class="grid-tools">' +
-      dept +
-      '<div class="field"><label for="grid-search">搜索' +
-      esc(d.name) +
-      '</label><input type="search" id="grid-search" placeholder="输入关键词" maxlength="160" value="' +
-      esc(this.search) +
-      '"></div><details class="filters" ' +
-      (Object.keys(this.filters).length ? "open" : "") +
-      '><summary>组合筛选</summary><p class="muted">仅显示同时满足以下条件的记录。</p><div class="filter-fields">' +
-      filters +
-      '</div></details><button class="ghost clear-grid" type="button">清除筛选</button><button class="secondary refresh-grid" type="button" aria-label="刷新当前列表">刷新</button></div><p class="grid-count muted" role="status" aria-live="polite">正在加载…</p><div class="grid-error form-error" role="alert" hidden></div><div class="table-wrap" tabindex="0" aria-label="可横向滚动的' +
+      '<div class="grid-tools">' + dept +
+      '<div class="field grid-query"><label for="grid-search">搜索' + esc(d.name) +
+      '</label><div class="query-control">' + icon("search", 16) +
+      '<input type="search" id="grid-search" placeholder="' + (this.dataset.kind === "audit" ? "姓名、账号、操作或对象名称" : "输入关键词") + '" maxlength="160" value="' +
+      esc(this.search) + '"></div></div>' +
+      '<div class="grid-commands"><button type="button" class="secondary toggle-filters" aria-expanded="' +
+      Boolean(Object.keys(this.filters).length) + '">' + icon("filter", 16) +
+      '<span>组合筛选</span><span class="filter-total" hidden></span></button>' +
+      '<button class="ghost clear-grid" type="button">清除筛选</button>' +
+      '<button class="secondary refresh-grid" type="button" title="刷新" aria-label="刷新当前列表">' +
+      icon("refresh", 17) + '</button></div>' +
+      '<p class="grid-count muted" role="status" aria-live="polite">正在加载…</p></div>' +
+      '<div class="filters" hidden><div class="filter-fields">' + filters +
+      '</div></div><div class="grid-error form-error" role="alert" hidden></div><div class="table-wrap" tabindex="0" aria-label="可横向滚动的' +
       esc(d.name) +
       '表格"><table><caption class="screen-reader">' +
       esc(d.name) +
@@ -399,11 +405,11 @@ export class DataGrid extends HTMLElement {
             ' <span aria-hidden="true"></span></button></th>',
         )
         .join("") +
-      (this.dataset.kind === "audit" ? "" : '<th scope="col">操作</th>') +
-      '</tr></thead><tbody></tbody></table></div><div class="grid-pager"><button type="button" class="secondary" data-step="-1">上一页</button><span class="page-n"></span><button type="button" class="secondary" data-step="1">下一页</button></div>';
+      (this.dataset.kind === "audit" ? '<th scope="col">详情</th>' : '<th scope="col">操作</th>') +
+      '</tr></thead><tbody></tbody></table></div>' + pager("列表分页");
     // Narrow application cards use CSS grid. Pin the native table semantics for
     // browsers that drop them when a table descendant changes its display mode.
-    if (["apps", "groups"].includes(this.dataset.kind)) {
+    {
       this.querySelector("table").setAttribute("role", "table");
       this.querySelectorAll("thead,tbody").forEach((e) =>
         e.setAttribute("role", "rowgroup"),
@@ -415,9 +421,15 @@ export class DataGrid extends HTMLElement {
     }
     if (this.department === "unassigned")
       this.querySelector("#grid-department").value = "unassigned";
+    this.updateToolbar();
     this.onclick = (e) => {
       const b = e.target.closest("button");
       if (!b) return;
+      if (b.classList.contains("toggle-filters")) {
+        b.setAttribute("aria-expanded", String(b.getAttribute("aria-expanded") !== "true"));
+        this.updateToolbar();
+        return;
+      }
       if (b.dataset.sort) {
         this.order =
           this.sort === b.dataset.sort && this.order === "asc" ? "desc" : "asc";
@@ -432,14 +444,12 @@ export class DataGrid extends HTMLElement {
       if (b.classList.contains("clear-grid")) {
         this.search = "";
         this.filters = {};
+        this.department = String(this.departmentScope?.defaultId || "");
         this.page = 1;
         this.sort = "id";
         this.order = "desc";
         this.build();
-        this.apply();
-      }
-      if (b.dataset.step) {
-        this.page += Number(b.dataset.step);
+        this.querySelector(".clear-grid").focus({ preventScroll: true });
         this.apply();
       }
     };
@@ -460,7 +470,26 @@ export class DataGrid extends HTMLElement {
       this.delay = setTimeout(() => this.apply(), 230);
     };
   }
+  updateToolbar() {
+    const favorite = this.querySelector('[data-a="save-dept-view"]');
+    if (favorite) {
+      const saved = this.department === String(this.departmentScope.defaultId || "");
+      const temporary = this.department === "unassigned";
+      const title = temporary ? "未分配部门仅可临时筛选" : saved ? "当前为默认视图" : "设为默认视图";
+      favorite.title = title;
+      favorite.setAttribute("aria-label", title);
+      favorite.setAttribute("aria-pressed", String(saved));
+      favorite.disabled = saved || temporary;
+    }
+    const toggle = this.querySelector(".toggle-filters");
+    this.querySelector(".filters").hidden = toggle.getAttribute("aria-expanded") !== "true";
+    const count = Object.values(this.filters).filter(Boolean).length;
+    const badge = toggle.querySelector(".filter-total");
+    badge.textContent = String(count);
+    badge.hidden = !count;
+  }
   apply() {
+    this.updateToolbar();
     clearTimeout(this.delay);
     this.writeUrl();
     this.refresh();
@@ -481,6 +510,8 @@ export class DataGrid extends HTMLElement {
     for (const [k, v] of Object.entries(this.def.fixedFilters || {}))
       url.set("filter." + k, v);
     this.setAttribute("aria-busy", "true");
+    const nav = this.querySelector(".grid-pager");
+    nav.inert = true;
     const warn = this.querySelector(".grid-error");
     warn.hidden = true;
     try {
@@ -506,11 +537,11 @@ export class DataGrid extends HTMLElement {
                 this.def.cols
                   .map(
                     (c) =>
-                      "<td>" +
+                      '<td data-label="' + esc(c.label) + '">' +
                       (o[c.key] == null
                         ? c.key === "expires_on" && o[c.key] === null
                           ? "不限期"
-                          : this.dataset.kind === "groups" && c.fmt
+                          : ["groups","audit"].includes(this.dataset.kind) && c.fmt
                             ? c.fmt(o[c.key], o)
                             : "—"
                         : c.fmt
@@ -521,9 +552,7 @@ export class DataGrid extends HTMLElement {
                       "</td>",
                   )
                   .join("") +
-                (this.dataset.kind === "audit"
-                  ? ""
-                  : '<td><div class="table-actions">' +
+                ('<td><div class="table-actions">' +
                     rowActions(
                       this.dataset.kind,
                       o,
@@ -537,9 +566,11 @@ export class DataGrid extends HTMLElement {
         : '<tr><td colspan="' +
           (this.def.cols.length + 1) +
           '">' +
-          empty("未找到记录", "可以清除筛选或更换关键词。") +
+          (this.search || this.department || Object.keys(this.filters).length
+            ? empty("未找到记录", "可以清除筛选或更换关键词。")
+            : empty("暂无记录", "")) +
           "</td></tr>";
-      if (["apps", "groups"].includes(this.dataset.kind)) {
+      {
         this.querySelectorAll("tbody tr").forEach((e) =>
           e.setAttribute("role", "row"),
         );
@@ -547,9 +578,19 @@ export class DataGrid extends HTMLElement {
           e.setAttribute("role", "cell"),
         );
       }
-      this.querySelector(".page-n").textContent = this.page + " / " + pages;
-      this.querySelector('[data-step="-1"]').disabled = this.page <= 1;
-      this.querySelector('[data-step="1"]').disabled = this.page >= pages;
+      nav.inert = false;
+      updatePager(this, this.page, pages, this.size, (page, size) => {
+        this.page = page;
+        this.size = size;
+        this.revealPage = true;
+        this.apply();
+      });
+      if (this.revealPage) {
+        this.revealPage = false;
+        const table = this.querySelector(".table-wrap");
+        if (table.getBoundingClientRect().top < 0)
+          table.scrollIntoView({ block: "start" });
+      }
       this.querySelectorAll("[data-sort-th]").forEach((th) => {
         const selected = th.dataset.sortTh === this.sort;
         th.setAttribute(
@@ -568,6 +609,7 @@ export class DataGrid extends HTMLElement {
       });
     } catch (e) {
       if (token !== this.generation) return;
+      nav.hidden = true;
       warn.hidden = false;
       warn.textContent = e.message;
       this.querySelector(".grid-count").textContent = "加载失败";

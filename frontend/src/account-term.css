@@ -55,7 +55,10 @@
 .prefill-body [data-prefill-lab-status]:not(:empty) {
   margin: 10px 0 0;
 }
-.user-invite .invitation-prefill {
+.user-invite .prefill-body .cols {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+.user-invite .invitation-prefill[open] {
   flex: 1 1 100%;
 }
 @media (max-width: 600px) {

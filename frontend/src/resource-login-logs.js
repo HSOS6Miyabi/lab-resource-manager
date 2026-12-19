@@ -1,4 +1,5 @@
-import { api, esc, field, form, heading } from "./ui.js";
+import { pageSize, pager, updatePager } from "./pagination.js";
+import { api, esc, field, form, heading, empty as emptyState, icon } from "./ui.js";
 
 const memberPath = "/me/resource-login-logs";
 const adminPath = "/admin/resource-login-logs";
@@ -156,10 +157,9 @@ export function resourceLoginLogsPage(admin) {
     : "这里只显示与你的账号相关的记录，无法手动删除。";
   return (
     heading("ACCESS HISTORY", title, sub) +
-    '<section class="card resource-login-explainer" aria-labelledby="resource-login-evidence">' +
-    '<h2 id="resource-login-evidence">这些记录代表什么？</h2>' +
-    '<p class="muted">只有「会话已打开」表示主机报告创建了会话。身份认证通过不代表已登录；应用授权检查也不代表用户打开了应用。</p>' +
-    '<p class="muted">来源 IP 为记录侧提供的地址，可能是代理地址；没有数据时显示「未记录」。时间按本地时区显示。</p></section>' +
+    '<details class="resource-login-explainer"><summary>如何解读登录记录？</summary>' +
+    '<p>主机报告“会话已打开”时，表示会话已建立。身份认证通过不代表已登录，应用授权检查通过也不代表用户打开了应用。</p>' +
+    '<p>来源 IP 可能是代理地址。时间按本地时区显示。</p></details>' +
     '<section class="card resource-login-card" aria-label="' +
     esc(title) +
     '列表">' +
@@ -186,7 +186,7 @@ function searchControls(admin) {
       attrs: 'inputmode="numeric" maxlength="19" autocomplete="off"',
     });
   return (
-    '<form class="login-log-filter-form"><div class="login-log-filter-fields">' +
+    '<form class="login-log-filter-form"><div class="grid-tools">' +
     field("q", "搜索日志", {
       type: "search",
       placeholder: admin ? "用户名或资源名称" : "资源名称",
@@ -195,10 +195,15 @@ function searchControls(admin) {
     field("from", "起始时间", {
       type: "datetime-local",
       attrs: 'step="1"',
-      help: "本地时区：" + zone,
+
     }) +
     field("to", "截止时间", { type: "datetime-local", attrs: 'step="1"' }) +
-    '</div><details class="login-log-more"><summary>组合筛选</summary>' +
+    '<div class="grid-commands"><button class="secondary" type="button" data-log-more aria-expanded="false">' +
+    icon("filter", 16) + '组合筛选</button>' +
+    '<button type="submit" class="primary">应用筛选</button>' +
+    '<button type="button" class="ghost" data-log-reset>清除筛选</button>' +
+    '<button class="secondary" type="button" data-log-refresh>刷新日志</button></div></div>' +
+    '<div class="filters" hidden>' +
     '<p class="muted">只显示同时满足所有条件的记录。</p><div class="login-log-filter-fields">' +
     (admin ? search("username", "按用户名查找") + ident("user_id") : "") +
     search("resource_name", "按资源名称查找") +
@@ -228,9 +233,7 @@ function searchControls(admin) {
     search("source_ip", "例如 203.0.113.10") +
     ident("resource_id") +
     ident("id") +
-    '</div></details><div class="form-actions">' +
-    '<button type="submit" class="primary">应用筛选</button>' +
-    '<button type="button" class="ghost" data-log-reset>清除筛选</button>' +
+    '</div>' +
     '</div><p class="form-error" role="alert" tabindex="-1" hidden></p></form>'
   );
 }
@@ -311,15 +314,14 @@ export function registerResourceLoginLogs() {
           ([key]) => this.admin || key !== "username",
         );
         this.generation = 0;
-        this.state = { page: 1, size: 25, sort: "occurred_at", order: "desc" };
+        this.state = { page: 1, size: pageSize(), sort: "occurred_at", order: "desc" };
         this.filters = new FormData();
         this.innerHTML =
           searchControls(this.admin) +
-          '<div class="login-log-toolbar"><p data-log-count class="muted" role="status"></p>' +
-          '<button class="secondary" type="button" data-log-refresh>刷新日志</button></div>' +
+          '<div class="login-log-toolbar"><span data-log-count role="status"></span><span>本地时区：' +
+          esc(zone) + '</span></div>' +
           '<p class="form-error" role="alert" data-log-error hidden></p>' +
-          '<p class="notice" data-log-empty hidden>没有符合条件的日志。</p>' +
-          '<div class="login-log-table">' +
+          '<div class="table-wrap login-log-table">' +
           '<table role="table"><caption class="screen-reader">资源登录与访问记录</caption>' +
           '<thead role="rowgroup"><tr role="row">' +
           this.columns
@@ -327,7 +329,7 @@ export function registerResourceLoginLogs() {
               ([key, name]) =>
                 '<th role="columnheader" scope="col" data-log-sort-header="' +
                 key +
-                '"><button class="secondary" type="button" data-log-sort="' +
+                '"><button type="button" data-log-sort="' +
                 key +
                 '">' +
                 esc(name) +
@@ -335,9 +337,7 @@ export function registerResourceLoginLogs() {
             )
             .join("") +
           '</tr></thead><tbody role="rowgroup"></tbody></table></div>' +
-          '<nav class="login-log-pager" aria-label="日志分页">' +
-          '<button type="button" class="secondary" data-log-step="-1" disabled>上一页</button>' +
-          '<span data-log-page></span><button type="button" class="secondary" data-log-step="1" disabled>下一页</button></nav>';
+          pager("日志分页");
         const f = this.querySelector("form");
         f.onsubmit = (event) => {
           event.preventDefault();
@@ -358,13 +358,17 @@ export function registerResourceLoginLogs() {
         this.onclick = (event) => {
           const b = event.target.closest("button");
           if (!b || b.disabled) return;
-          if (b.hasAttribute("data-log-reset")) {
+          if (b.hasAttribute("data-log-more")) {
+            const panel = f.querySelector(".filters");
+            panel.hidden = !panel.hidden;
+            b.setAttribute("aria-expanded", String(!panel.hidden));
+          } else if (b.hasAttribute("data-log-reset")) {
             f.reset();
             f.querySelector('[role="alert"]').hidden = true;
             this.filters = new FormData();
             this.state = {
               page: 1,
-              size: 25,
+              size: pageSize(),
               sort: "occurred_at",
               order: "desc",
             };
@@ -379,9 +383,6 @@ export function registerResourceLoginLogs() {
                 : "asc";
             this.state.sort = key;
             this.state.page = 1;
-            this.refresh();
-          } else if (b.dataset.logStep) {
-            this.state.page += Number(b.dataset.logStep);
             this.refresh();
           }
         };
@@ -401,12 +402,9 @@ export function registerResourceLoginLogs() {
           rows = find("tbody");
         this.setAttribute("aria-busy", "true");
         error.hidden = true;
-        find("[data-log-empty]").hidden = true;
         count.textContent = "正在加载日志…";
-        rows.replaceChildren();
-        find('[data-log-step="-1"]').disabled = true;
-        find('[data-log-step="1"]').disabled = true;
-        find("[data-log-page]").textContent = "";
+        const pagination = find(".grid-pager");
+        pagination.inert = true;
         this.querySelectorAll("[data-log-sort-header]").forEach((th) => {
           const sorted = th.dataset.logSortHeader === this.state.sort;
           if (sorted)
@@ -452,9 +450,7 @@ export function registerResourceLoginLogs() {
                 this.columns
                   .map(
                     ([key, name]) =>
-                      '<td role="cell"><span aria-hidden="true" class="log-mobile-label">' +
-                      esc(name) +
-                      "</span><span>" +
+                      '<td role="cell" data-label="' + esc(name) + '"><span>' +
                       cell(key, row) +
                       "</span></td>",
                   )
@@ -462,11 +458,17 @@ export function registerResourceLoginLogs() {
                 "</tr>",
             )
             .join("");
-          find("[data-log-empty]").hidden = items.length > 0;
+          if (!items.length)
+            rows.innerHTML = '<tr role="row"><td role="cell" colspan="' + this.columns.length + '">' +
+              emptyState("暂无日志", "可以调整时间范围或清除筛选条件。") + "</td></tr>";
           count.textContent = "共 " + total + " 条记录";
-          find("[data-log-page]").textContent = this.state.page + " / " + pages;
-          find('[data-log-step="-1"]').disabled = this.state.page <= 1;
-          find('[data-log-step="1"]').disabled = this.state.page >= pages;
+          updatePager(this, this.state.page, pages, this.state.size, (page, size) => {
+            this.state.page = page;
+            this.state.size = size;
+            if (table.getBoundingClientRect().top < 0) table.scrollIntoView({ block: "start" });
+            this.refresh();
+          });
+          pagination.inert = false;
           table.hidden = false;
         } catch (e) {
           if (!this.isConnected || token !== this.generation) return;
@@ -477,7 +479,9 @@ export function registerResourceLoginLogs() {
               403: "没有查看这些日志的权限。",
             }[e.status] || "暂时无法读取日志，请刷新重试。";
           error.hidden = false;
+          rows.replaceChildren();
           table.hidden = true;
+          pagination.hidden = true;
         } finally {
           if (token === this.generation && this.isConnected)
             this.removeAttribute("aria-busy");

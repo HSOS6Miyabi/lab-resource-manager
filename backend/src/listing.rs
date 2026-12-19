@@ -72,12 +72,13 @@ impl Dataset {
  Self::Departments=>("departments","to_jsonb(t)",&["id","name","description","created_at"]),
  Self::Apps=>("applications","to_jsonb(t)",AF),Self::MyApps=>("applications","to_jsonb(t)-'decided_by'",AF),
 
- Self::Users=>("public_users","to_jsonb(t)",UF),Self::Groups=>("public_resource_groups","to_jsonb(t)||jsonb_build_object('user_ids',ARRAY(SELECT user_id FROM group_members m WHERE m.group_id=t.id ORDER BY user_id),'resource_ids',ARRAY(SELECT resource_id FROM group_grants g WHERE g.group_id=t.id ORDER BY resource_id))",&["id","name","description","department_id","department_name","posix_gid"]),
+ Self::Users=>("public_users","to_jsonb(t)",UF),Self::Groups=>("(SELECT g.*,i.gid_number AS directory_gid,coalesce(i.gid_number,g.posix_gid) AS effective_gid FROM public_resource_groups g LEFT JOIN directory_group_imports i ON i.group_id=g.id)","to_jsonb(t)||jsonb_build_object('user_ids',ARRAY(SELECT user_id FROM group_members m WHERE m.group_id=t.id ORDER BY user_id),'resource_ids',ARRAY(SELECT resource_id FROM group_grants g WHERE g.group_id=t.id ORDER BY resource_id))",&["id","name","description","department_id","department_name","posix_gid"]),
  Self::Resources|Self::MyResources=>("public_resources","to_jsonb(t)",RF),Self::Labs=>("labs","to_jsonb(t)",&["id","name","active","department_id","department_name"]),
- Self::Audit=>("audit","to_jsonb(t)",&["id","occurred_at","actor_id","action","target","department_id"])}
+ Self::Audit=>("audit","to_jsonb(t)",&["id","occurred_at","actor_id","action","target","department_id","actor_display","actor_name","actor_username","action_label","target_name","target_kind","department_name"])}
     }
     // Only call this after the field was checked against spec's static whitelist.
     fn col(self, k: &str) -> String {
+        if k == "posix_gid" && matches!(self, Self::Groups) {return "t.effective_gid".into();}
         if k == "department_name" && matches!(self, Self::Apps | Self::MyApps) {
             return "(t.snapshot->>'department_name')".into();
         }
@@ -116,6 +117,11 @@ async fn page(s: &App, d: Dataset, uid: Option<i64>, p: Params) -> R {
 async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)>,p:Params)->R {
     let (rel, base, fields) = d.spec();
     let row=match d{Dataset::Resources if uid.is_some()=>format!("(to_jsonb(t)-\x27department_ids\x27)||jsonb_build_object(\x27department_ids\x27,ARRAY[{}::bigint],\x27can_edit\x27,false)",uid.unwrap()),Dataset::Resources=>"to_jsonb(t)||jsonb_build_object(\x27can_edit\x27,true)".into(),Dataset::MyResources=>"to_jsonb(t)-\x27department_ids\x27".into(),Dataset::Groups if lab_scope.is_some()=>format!("({base}) || jsonb_build_object('user_ids',ARRAY(SELECT gm.user_id FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=t.id AND u.role='member' AND u.state<>'deleted' AND u.department_id=t.department_id AND u.lab_id={} ORDER BY gm.user_id))",lab_scope.unwrap().1),Dataset::Apps|Dataset::MyApps=>format!("({base})||jsonb_build_object('department_name',t.snapshot->>'department_name')"),Dataset::Labs=>format!("({base})||jsonb_build_object('department_name',(SELECT name FROM departments dl WHERE dl.id=t.department_id))"),_=>base.to_owned()};
+    let audit_projection;
+    let projected = if matches!(d,Dataset::Audit) {
+        audit_projection=include_str!("audit_display.sql").replace("GLOBAL_SCOPE",if uid.is_none() {"true"} else {"false"});
+        audit_projection.as_str()
+    } else { rel };
     let parse = |k: &str, def: i64, max: i64| -> Result<i64, Error> {
         p.get(k)
             .map(|v| {
@@ -144,7 +150,10 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
     let mut q = QueryBuilder::<Postgres>::new("WITH filtered AS MATERIALIZED (SELECT t.id,");
     q.push(d.col(sort))
         .push(" AS sk FROM ")
-        .push(rel)
+        .push(if matches!(d,Dataset::Audit) && (p.contains_key("q") ||
+            !matches!(sort,"id"|"occurred_at") || p.keys().any(|k|k.starts_with("filter.") && k!="filter.department_id")) {
+            projected
+        } else { rel })
         .push(" t WHERE true");
     if matches!(
         d,
@@ -212,6 +221,13 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         if ["page", "page_size", "sort", "order", "q"].contains(&k.as_str()) {
             continue;
         }
+        if k=="filter.ids" && matches!(d, Dataset::Users|Dataset::Groups|Dataset::Resources) {
+            let ids=v.split(',').map(|id|id.parse::<i64>().ok().filter(|n|*n>0)
+                .ok_or_else(||Error::bad("对象编号无效"))).collect::<Result<Vec<_>,_>>()?;
+            if ids.len()>200 {return Err(Error::bad("选择项过多"));}
+            q.push(" AND t.id=ANY(").push_bind(ids).push("::bigint[])");
+            continue;
+        }
         if k == "filter.department_ids" && matches!(d, Dataset::Users|Dataset::Resources) {
             let deps=v.split(',').map(|id| id.parse::<i64>().ok().filter(|x| *x>0)
                 .ok_or_else(|| Error::bad("部门编号无效"))).collect::<Result<Vec<_>,_>>()?;
@@ -253,6 +269,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
             "email",
             "description",
             "target",
+            "actor_display", "actor_name", "actor_username", "action_label", "target_name", "target_kind",
             "department_name",
         ]
         .contains(&field)
@@ -325,7 +342,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         .push(") ORDER BY p.sk")
         .push(direction)
         .push(",p.id DESC) FROM picked p JOIN ")
-        .push(rel)
+        .push(projected)
         .push(" t ON t.id=p.id),'[]'::jsonb),'total',(SELECT count(*) FROM filtered))");
     let mut data: Value = q.build_query_scalar().fetch_one(&s.pool).await?;
     data["page"] = json!(n);

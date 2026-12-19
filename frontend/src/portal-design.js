@@ -47,7 +47,7 @@ export function portalAuthShell(body) {
 export function portalLanding(manager, action = '') {
  const [key,title,description] = manager ?
  ['ADMIN CONSOLE','申请审批','审核成员的账号与延期申请。你可以按条件筛选，再逐项核对申请资料。'] :
- ['PERSONAL WORKSPACE','我的资源','查看你获准使用的实验室服务器、应用与连接说明。'];
+ ['PERSONAL WORKSPACE','我的资源','查看你获准使用的服务器和连接说明。'];
  return `<header class="portal-landing"><div class="portal-landing-copy"><span class="portal-kicker"><b></b> ${key}</span>
 <h1>${esc(title)}</h1><p>${esc(description)}</p>${action ? '<div class="portal-landing-actions">'+ action +'</div>' : ''}</div><div class="landing-art" aria-hidden="true">${globe}</div></header>`;
 }

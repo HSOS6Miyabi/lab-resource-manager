@@ -6,7 +6,7 @@ import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { chromium } from "playwright";
 
-const base = resolve("dist");
+const base = resolve(process.env.APP_DIST || "dist");
 const out = resolve(process.env.SCREENSHOT_DIR || "test-output/profile");
 await mkdir(out, { recursive: true });
 const server = createServer(async (req, res) => {
@@ -113,21 +113,52 @@ try {
       await page.goto(url);
       const entry = page.getByRole("link", { name: /打开个人设置/ });
       async function pinnedAccount() {
+        await page.waitForFunction(() => {
+          const rect = document.querySelector("#sidebar").getBoundingClientRect();
+          return rect.left >= -1 && rect.right <= innerWidth + 1;
+        });
         const nav = await page.locator("#sidebar nav").evaluate((el) => ({
           height: el.clientHeight,
           scroll: el.scrollHeight,
         }));
+        const logoutButton = page.getByRole("button", { name: "退出登录" });
         const account = await entry.boundingBox();
-        const logout = await page
-          .getByRole("button", { name: "退出登录" })
-          .boundingBox();
+        const logout = await logoutButton.boundingBox();
+        const sidebar = await page.locator("#sidebar").boundingBox();
+        assert.ok(account && logout && sidebar);
+        assert.equal(await entry.getAttribute("aria-label"), actor.real_name + "，打开个人设置");
+        assert.equal(await logoutButton.getAttribute("aria-label"), "退出登录");
+        assert.equal(await entry.locator("strong").textContent(), actor.real_name);
+        assert.equal(await entry.locator("small").textContent(), actor.username);
         if (width === 320 && role !== "member")
           assert.ok(nav.scroll > nav.height);
-        assert.ok(
-          account.y >= 0 &&
-            account.y + account.height <= logout.y &&
-            logout.y + logout.height <= page.viewportSize().height,
+        const viewport = page.viewportSize();
+        for (const box of [account, logout]) {
+          assert.ok(box.x >= Math.max(0, sidebar.x) &&
+            box.x + box.width <= Math.min(viewport.width, sidebar.x + sidebar.width) &&
+            box.y >= 0 && box.y + box.height <= viewport.height,
+          JSON.stringify({ box, sidebar, viewport }));
+        }
+        assert.ok(logout.x - (account.x + account.width) >= 8,
+          JSON.stringify({ account, logout }));
+        assert.ok(Math.abs(account.y + account.height / 2 - logout.y - logout.height / 2) <= 2,
+          JSON.stringify({ account, logout }));
+        const labels = await entry.locator("strong, small").evaluateAll((elements) =>
+          elements.map((element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const lines = new Set(Array.from(range.getClientRects(), (r) => Math.round(r.top))).size;
+            const style = getComputedStyle(element);
+            return {
+              lines,
+              clipped: element.scrollWidth > element.clientWidth + 1,
+              ellipsis: style.textOverflow === "ellipsis" && style.overflowX === "hidden",
+            };
+          }),
         );
+        assert.equal(labels.length, 2);
+        for (const label of labels)
+          assert.ok(label.lines === 1 && (!label.clipped || label.ellipsis), JSON.stringify(label));
       }
       const menu = page.locator("[data-a=menu]");
       if (width <= 880) {
