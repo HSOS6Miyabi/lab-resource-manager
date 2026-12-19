@@ -61,6 +61,8 @@ const UF: &[&str] = &[
     "enrollment_year",
     "expires_on",
     "uid_number",
+    "gid_number",
+    "effective_shell",
     "department_id",
     "department_name",
 ];
@@ -269,7 +271,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
             "email",
             "description",
             "target",
-            "actor_display", "actor_name", "actor_username", "action_label", "target_name", "target_kind",
+            "effective_shell", "actor_display", "actor_name", "actor_username", "action_label", "target_name", "target_kind",
             "department_name",
         ]
         .contains(&field)
@@ -290,6 +292,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
             "lab_id",
             "enrollment_year",
             "uid_number",
+            "gid_number",
             "posix_gid",
         ]
         .contains(&field)

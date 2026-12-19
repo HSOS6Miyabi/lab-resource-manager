@@ -38,6 +38,24 @@ def start():
     print('Test password accepted')
     return proc,editor,user,base
 if __name__=='__main__':
-    proc,*_=start()
+    import directory_editor as editor
+    proc,c,_,base=start()
+    req=dict(kind="user",name="newdemo",number=10050)
+    password=secrets.token_urlsafe(30)
+    changes=dict(uidNumber="10050",gidNumber="10012",loginShell="/bin/bash",
+                 homeDirectory="/home/newdemo",sn="Demo",sambaSID="S-1-5-21-12345-12345-12345-2005")
+    editor.execute(c,base,dict(req,op="create",real_name="New Demo",email="demo@example.invalid",password=password,changes=changes))
+    row=editor.execute(c,base,dict(req,op="read"))
+    assert row["fields"]["gidNumber"]=="10012"
+    ldap.initialize("ldaps://directory.lab.internal:1389").simple_bind_s(row["dn"],password)
+    editor.execute(c,base,dict(req,op="write",revision=row["revision"],changes={"loginShell":"/bin/sh"}))
+    assert editor.execute(c,base,dict(req,op="read"))["fields"]["loginShell"]=="/bin/sh"
+    editor.execute(c,base,dict(req,op="delete"))
+    try:
+        editor.execute(c,base,dict(req,op="read"))
+    except editor.Conflict:
+        print("User lifecycle passed")
+    else:
+        raise AssertionError()
     proc.terminate()
     proc.wait()

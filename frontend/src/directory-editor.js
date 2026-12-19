@@ -12,7 +12,7 @@ const sections = [
   ["目录资料", {displayName:"显示名称",sn:"姓",givenName:"名",title:"职务",employeeNumber:"员工编号",telephoneNumber:"电话",mobile:"手机",postalAddress:"地址",description:"组说明"}],
   ["SSH 公钥", {sshPublicKey:"每行一条 OpenSSH 公钥"}],
 ];
-function renderFields({fields,shells=[]}) {
+export function renderFields({fields,shells=[],creating=false,groups=[]}) {
   return sections.map(([title,labels]) => {
     const inputs = Object.entries(labels).filter(([k])=>Object.hasOwn(fields,k)).map(([k,label])=>{
       const value = fields[k];
@@ -24,6 +24,17 @@ function renderFields({fields,shells=[]}) {
         if(!opt.options.some(([x])=>x===value)) opt.options.unshift([value,value||"未设置"]);
       }
       if(k==="uidNumber" || k==="gidNumber") opt.attrs='inputmode="numeric" pattern="[0-9]{1,10}" required';
+      if (creating && k==="uidNumber") {
+        opt.attrs='inputmode="numeric" pattern="[0-9]{1,10}"';
+        opt.placeholder="自动分配";
+      }
+      if (creating && k==="homeDirectory") opt.placeholder="按用户名自动生成";
+      if (creating && ["sn","displayName"].includes(k)) opt.placeholder="默认使用真实姓名";
+      if (k==="gidNumber" && groups.length) {
+        opt.type="select";
+        opt.options=groups.map(g=>[String(g.gid),g.name+" · "+g.gid]);
+        if(!opt.options.some(([id])=>id===value)) opt.options.unshift([value,value||"选择主组"]);
+      }
       return field(k,label,opt);
     }).join("");
     return inputs ? '<fieldset><legend>'+title+'</legend><div class="directory-fields">'+inputs+'</div></fieldset>' : "";

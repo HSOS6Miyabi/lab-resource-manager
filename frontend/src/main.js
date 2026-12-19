@@ -1,3 +1,4 @@
+import { userChanges } from "./user-form.js";
 import { directoryDialog } from "./directory-editor.js";
 import { auditDetails } from "./audit.js";
 import "./style.css";
@@ -1028,6 +1029,7 @@ document.addEventListener("submit", async (e) => {
       if (k === "users") {
         delete o.expires_on;
         Object.assign(o, readTerm(f, !!n));
+        if (isGlobalAdmin(user) && !userChanges(f,o,n)) return;
       }
       if (k === "groups") {
         delete o.department_ids;
@@ -1061,7 +1063,7 @@ document.addEventListener("submit", async (e) => {
         if (isGlobalAdmin(user)) {
           const sameDept =
             String(o.department_id ?? "") === (f.dataset.originalDept ?? "");
-          if (o.role === "admin" || (n && sameDept)) delete o.department_id;
+          if (f.elements.role.value === "admin" || (n && sameDept)) delete o.department_id;
           else
             o.department_id = o.department_id ? Number(o.department_id) : null;
           if (o.role === "lab_admin") delete o.role;

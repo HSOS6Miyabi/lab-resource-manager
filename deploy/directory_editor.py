@@ -43,6 +43,31 @@ def execute(c, base, req):
     fields = list(allowed) + ["objectClass","entryCSN","entryUUID",key]
     scope = ldap.SCOPE_SUBTREE if group else ldap.SCOPE_ONELEVEL
     root = base if group else "cn=users,"+base
+    if not group and req["name"].lower() in ("root", "dsm-reader"):
+        raise Conflict()
+    if not group and req["op"]=="create":
+        name=req["name"]
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}",name):
+            raise ValueError()
+        if c.search_s(root,scope,"(uid="+escape(name)+")",["1.1"]):
+            raise Conflict()
+        changes=req["changes"]
+        if changes.get("uidNumber")!=str(req["number"]) or not all(changes.get(k) for k in ("loginShell","uidNumber","gidNumber","homeDirectory","sn")):
+            raise ValueError()
+        dn="uid="+name+","+root
+        mods=modifications(c,base,root,scope,group,allowed,{},changes)
+        entry={"objectClass":[b"inetOrgPerson",b"posixAccount"],"uid":[name.encode()],
+               "cn":[req["real_name"].encode()],"mail":[req["email"].encode()]}
+        for _,k,vals in mods:
+            if vals:
+                entry.setdefault(k,[]).extend(vals)
+        c.add_s(dn,list(entry.items()))
+        try:
+            c.passwd_s(dn,None,req["password"])
+        except ldap.LDAPError:
+            c.delete_s(dn)
+            raise
+        return {"ok":True}
     matches = c.search_s(root,scope,filt,fields)
     if len(matches)!=1:
         raise Conflict()
@@ -51,6 +76,9 @@ def execute(c, base, req):
     rev = first(attrs,"entryCSN")
     if not rev or first(attrs,key)!=req["name"] or (req.get("uuid") and first(attrs,"entryUUID")!=req["uuid"]):
         raise Conflict()
+    if not group and req["op"]=="delete":
+        c.delete_ext_s(dn,serverctrls=[AssertionControl(True,"(entryCSN="+escape(rev)+")")])
+        return {"ok":True}
     if req["op"]=="read":
         result={k:first(attrs,k) for k in allowed}
         if not group:
@@ -63,11 +91,21 @@ def execute(c, base, req):
         return {"ok":True}
     if req["op"]!="write":
         raise ValueError()
+    mods=modifications(c,base,root,scope,group,allowed,attrs,req["changes"])
+    if mods:
+        c.modify_ext_s(dn,mods,serverctrls=[AssertionControl(True,"(entryCSN="+escape(rev)+")")])
+    return {"ok":True}
+
+class PrimaryGroup(Exception):
+    pass
+
+def modifications(c,base,root,scope,group,allowed,attrs,changes):
     mods=[]
-    changes=req["changes"]
     classes={x.lower() for x in values(attrs,"objectClass")}
     if not group and changes.get("sshPublicKey") and "ldappublickey" not in classes:
         mods.append((ldap.MOD_ADD,"objectClass",[b"ldapPublicKey"]))
+    if not group and "sambasamaccount" not in classes and changes.get("sambaSID"):
+        mods.append((ldap.MOD_ADD,"objectClass",[b"sambaSamAccount"]))
     if group and "sambagroupmapping" not in classes and ("sambaSID" in changes or "sambaGroupType" in changes):
         if not changes.get("sambaSID") or not changes.get("sambaGroupType"):
             raise ValueError()
@@ -108,19 +146,19 @@ def execute(c, base, req):
         if group and k in ("gidNumber","sambaSID") and old:
             ref="gidNumber" if k=="gidNumber" else "sambaPrimaryGroupSID"
             if c.search_s("cn=users,"+base,ldap.SCOPE_ONELEVEL,"("+ref+"="+escape(old[0])+")",["1.1"]):
-                return {"error":"primary"}
+                raise PrimaryGroup()
         if k=="homeDirectory" and (not v.startswith("/") or v=="/" or ".." in v.split("/") or ":" in v):
             raise ValueError()
         if k in ("loginShell","gecos") and ":" in v:
             raise ValueError()
         mods.append((ldap.MOD_REPLACE,k,[s.encode() for s in new] or None))
-    if mods:
-        c.modify_ext_s(dn,mods,serverctrls=[AssertionControl(True,"(entryCSN="+escape(rev)+")")])
-    return {"ok":True}
+    return mods
 
 if __name__=="__main__":
     try:
         result=execute(connect(),os.environ["LAB_IDENTITY_BASE"],json.load(sys.stdin))
+    except PrimaryGroup:
+        result={"error":"primary"}
     except (Conflict,ldap.ASSERTION_FAILED,ldap.ALREADY_EXISTS):
         result={"error":"conflict"}
     except (ValueError,KeyError,TypeError,ldap.INVALID_SYNTAX,ldap.OBJECT_CLASS_VIOLATION):

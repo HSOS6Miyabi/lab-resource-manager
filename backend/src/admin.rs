@@ -1,6 +1,7 @@
 use crate::{
     accounts::{check_shell, expiration},
     core::*,
+    directory_editor as editor,
 };
 use axum::{
     extract::{Path, State},
@@ -62,7 +63,7 @@ async fn replace_user_grants(
     }
     Ok(())
 }
-async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String) -> Result<i64, Error> {
+async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String, directory: Option<&Value>) -> Result<i64, Error> {
     if !valid_username(n) {
         return Err(Error::bad(
             "用户名应由小写拉丁字母、数字、点、下划线或连字符组成",
@@ -78,15 +79,21 @@ async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String) -> Result<i
     } else {
         Some(expiration(v)?)
     };
-    let uid: i64 = sqlx::query_scalar("SELECT allocate_lab_identity()")
-        .fetch_one(&mut **tx)
-        .await?;
-    // An allocated native identity includes a durable private POSIX group; not an authorization group.
-    sqlx::query("INSERT INTO directory_groups(gid_number,name,provenance) VALUES($1,$2,'portal')")
-        .bind(uid)
-        .bind(format!("lab-u-{uid}"))
-        .execute(&mut **tx)
-        .await?;
+    let attrs=directory.map(|d| &d["changes"]).unwrap_or(&Value::Null);
+    let uid = match editor::number(attrs,"uidNumber")? {
+        Some(n) if (10000..=2_000_000_000).contains(&n) && n!=65534 => n,
+        Some(_) => return Err(Error::bad("UID 必须在 10000 到 2000000000 之间，且不能为 65534")),
+        None=>sqlx::query_scalar::<_,i64>("SELECT allocate_lab_identity()").fetch_one(&mut **tx).await?,
+    };
+    let gid = if directory.is_some() {
+        let gid=editor::number(attrs,"gidNumber")?;
+        sqlx::query_scalar::<_,i64>("SELECT gid_number FROM directory_groups WHERE provenance='imported' AND CASE WHEN $1::bigint IS NULL THEN name='users' ELSE gid_number=$1 END FOR SHARE")
+            .bind(gid).fetch_optional(&mut **tx).await?.ok_or_else(||Error::bad("请选择已有的 LDAP 主组"))?
+    } else {
+        sqlx::query("INSERT INTO directory_groups(gid_number,name,provenance) VALUES($1,$2,'portal')")
+            .bind(uid).bind(format!("lab-u-{uid}")).execute(&mut **tx).await?;
+        uid
+    };
     let global: Option<String> =
         sqlx::query_scalar("SELECT linux_home_template FROM settings WHERE id=1")
             .fetch_one(&mut **tx)
@@ -95,7 +102,7 @@ async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String) -> Result<i
         .ok_or_else(Error::internal)?
         .0;
     let (sn, ey) = crate::accounts::student_meta(v)?;
-    Ok(sqlx::query_scalar("INSERT INTO users(username,password_hash,email,real_name,lab_id,student_level,expires_on,uid_number,gid_number,home_directory,student_number,enrollment_year) VALUES($1,$2,lower($3),$4,$5,$6,$7,$8,$8,$9,$10,$11) RETURNING id").bind(n).bind(pw).bind(e).bind(real).bind(v["lab_id"].as_i64()).bind(v["student_level"].as_str()).bind(ext).bind(uid).bind(home).bind(sn).bind(ey).fetch_one(&mut **tx).await?)
+    Ok(sqlx::query_scalar("INSERT INTO users(username,password_hash,email,real_name,lab_id,student_level,expires_on,uid_number,gid_number,home_directory,student_number,enrollment_year) VALUES($1,$2,lower($3),$4,$5,$6,$7,$8,$12,$9,$10,$11) RETURNING id").bind(n).bind(pw).bind(e).bind(real).bind(v["lab_id"].as_i64()).bind(v["student_level"].as_str()).bind(ext).bind(uid).bind(home).bind(sn).bind(ey).bind(gid).fetch_one(&mut **tx).await?)
 }
 pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
     let scope = management_scope(&s, &h).await?;
@@ -132,7 +139,7 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
     let uid = if k == "new" {
         let mut approved = form.clone();
         approved["expires_on"] = json!(until);
-        let new_id = new_member(&mut tx, &approved, txt(&v, "username", 64)?, pw.unwrap()).await?;
+        let new_id = new_member(&mut tx, &approved, txt(&v, "username", 64)?, pw.unwrap(), None).await?;
         sqlx::query("UPDATE users SET department_id=$1 WHERE id=$2")
             .bind(owned)
             .bind(new_id)
@@ -213,6 +220,11 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(mut v): J) -> 
     let who = scope.actor();
     let p = zeroize::Zeroizing::new(secret(&v, "password")?.to_owned());
     check_pass(&p)?;
+    let directory=v.get("directory");
+    if scope.department().is_some() && (directory.is_some() || v.get("shell").is_some() || v.get("ssh_public_keys").is_some()) {return Err(Error::forbidden())}
+    if directory.is_some() && !editor::enabled(){return Err(Error::bad("尚未启用 LDAP 用户创建"))}
+    let shell_value=json!({"shell":directory.map(|d|&d["changes"]["loginShell"]).unwrap_or(&v["shell"])});
+    let shell=check_shell(&s,&shell_value).await?;
     let pw = hash(&s, p.as_str().to_owned()).await?;
     let mut tx = s.pool.begin().await?;
     crate::groups::graph_lock(&mut tx).await?;
@@ -246,18 +258,25 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(mut v): J) -> 
     if scope.department().is_some() && role != "member" {
         return Err(Error::forbidden());
     }
-    let id = new_member(&mut tx, &v, txt(&v, "username", 64)?, pw.clone()).await?;
-    sqlx::query("UPDATE users SET role=$1,state=$2,department_id=$4 WHERE id=$3")
+    if directory.is_some(){
+        if state!="active" {return Err(Error::bad("新建 LDAP 账号时请选择已启用"))}
+        sqlx::query("SELECT pg_advisory_xact_lock(73452029)").execute(&mut *tx).await?;
+    }
+    let id = new_member(&mut tx, &v, txt(&v, "username", 64)?, pw.clone(),directory).await?;
+    sqlx::query("UPDATE users SET role=$1,state=$2,department_id=$4,shell=$5 WHERE id=$3")
         .bind(role)
         .bind(state)
         .bind(id)
         .bind(department)
+        .bind(shell)
         .execute(&mut *tx)
         .await?;
     replace_user_grants(&mut tx, scope, false, id, &v).await?;
     audit(&mut tx, Some(who), "user.created", id).await?;
+    if let Some(d)=directory {editor::create(&mut tx,id,d,&p).await?;}
+    else if let Some(keys)=v.get("ssh_public_keys"){editor::local_keys(&mut tx,id,keys).await?;}
     tx.commit().await?;
-    crate::directory::provision_if_configured(&s, id, &p, Some(&pw)).await;
+    if directory.is_none(){crate::directory::provision_if_configured(&s, id, &p, Some(&pw)).await;}
     Ok(Json(user_json(&s, id).await?))
 }
 pub async fn user_detail(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
@@ -291,6 +310,10 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
     if mail.is_some_and(|x| !email(x)) {
         return Err(Error::bad("邮箱格式无效"));
     }
+    if let Some(d)=v.get("directory") {
+        if scope.department().is_some() || v.get("shell").is_some(){return Err(Error::forbidden())}
+        check_shell(&s,&json!({"shell":d["changes"]["loginShell"]})).await?;
+    }
     let shell = check_shell(&s, &v).await?;
     let expires = if v["expires_on"].is_null() {
         None
@@ -300,6 +323,7 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
     let mut tx = s.pool.begin().await?;
     crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
+    let directory=if v.get("directory").is_some(){Some(editor::lock_user(&mut tx,id).await?)}else{None};
     let owned = crate::management::target(&mut tx, scope, "users", id).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(993324)")
         .execute(&mut *tx)
@@ -384,6 +408,7 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
     replace_user_grants(&mut tx, scope, false, id, &v).await?;
     ensure_admin(&mut tx).await?;
     audit(&mut tx, Some(who), "user.updated", id).await?;
+    if let Some(req)=directory { editor::update(&mut tx,id,who,req,&v["directory"]).await?; }
     tx.commit().await?;
     Ok(Json(user_json(&s, id).await?))
 }
@@ -396,7 +421,9 @@ pub async fn delete_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>
     let mut tx = s.pool.begin().await?;
     crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
+    let directory=editor::lock_user(&mut tx,id).await?;
     crate::management::target(&mut tx, scope, "users", id).await?;
+    if directory["managed"]==true && scope.department().is_some(){return Err(Error::forbidden())}
     if scope.department().is_some() {
         let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id=$1")
             .bind(id)
@@ -426,6 +453,7 @@ pub async fn delete_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>
     replace_user_grants(&mut tx, scope, true, id, &json!({"resource_ids":[],"group_ids":[]})).await?;
     ensure_admin(&mut tx).await?;
     audit(&mut tx, Some(who), "user.deleted", id).await?;
+    editor::remove(directory).await?;
     tx.commit().await?;
     Ok(ok())
 }
@@ -593,7 +621,7 @@ pub async fn delete_resource(State(s): State<App>, h: HeaderMap, Path(id): Path<
 pub async fn settings(State(s): State<App>, h: HeaderMap) -> R {
     administrator(&s, &h).await?;
     Ok(Json(
-        sqlx::query_scalar("SELECT (to_jsonb(a)-'id')||jsonb_build_object('effective_linux_home_template',a.linux_home_template) FROM settings a WHERE id=1")
+        sqlx::query_scalar("SELECT (to_jsonb(a)-'id')||jsonb_build_object('effective_linux_home_template',a.linux_home_template,'directory_create',$1::bool,'default_gid',(SELECT gid_number FROM directory_groups WHERE name='users' AND provenance='imported')) FROM settings a WHERE id=1").bind(editor::enabled())
             .fetch_one(&s.pool)
             .await?,
     ))

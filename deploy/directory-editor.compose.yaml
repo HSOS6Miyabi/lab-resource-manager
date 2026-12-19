@@ -4,6 +4,7 @@ services:
     command: ["-d","0","-f","/config/editor.conf","-h","ldaps:///"]
   api:
     environment:
+      LAB_DIRECTORY_USER_LIFECYCLE: "enabled"
       LAB_IDENTITY_TARGET_URI: "${LAB_IDENTITY_TARGET_URI}"
       LAB_IDENTITY_BASE: "${LAB_IDENTITY_BASE}"
     volumes: ["./material/ca.pem:/run/directory-ca.pem:ro"]

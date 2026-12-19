@@ -1,0 +1,21 @@
+dialog#modal:has(.user-form .user-directory) { width:min(95vw,1620px); }
+#modal .user-form { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
+#modal .user-form > section { min-width:0; grid-column:auto; }
+#modal .user-form :is(.cols,.directory-fields) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 16px; }
+#modal .user-form :is(.field,.cols,fieldset) { min-width:0; margin:0; }
+#modal .user-form :is(input,select,textarea) { max-width:100%; min-width:0; }
+#modal .user-form :is(.user-basics,.user-directory) { display:grid; gap:14px; align-content:start; }
+#modal .user-form h3 { margin:0; font-size:16px; padding-bottom:8px; border-bottom:1px solid var(--line); color:var(--accent-ink); }
+#modal .user-form legend { margin-bottom:6px; font-size:14px; }
+#modal .user-form .field:has(textarea) { grid-column:1/-1; }
+#modal .user-form textarea { min-height:76px; }
+#modal .user-form .directory-actions { margin:0; }
+#modal .user-form .form-actions, #modal .user-form .form-error { grid-column:1/-1; }
+@media(min-width:1000px){
+  #modal .user-form:has(.user-directory) { grid-template-columns:minmax(0, 0.9fr) minmax(0, 1.1fr); gap:12px 24px; }
+  #modal .user-form .user-directory { padding-left:24px; border-left:1px solid var(--line); }
+  #modal .user-form .user-directory .directory-fields { grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr)); }
+}
+@media(max-width:620px){
+  #modal .user-form :is(.cols,.directory-fields) { grid-template-columns:minmax(0,1fr); }
+}

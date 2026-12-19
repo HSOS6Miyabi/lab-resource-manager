@@ -18,6 +18,9 @@ cfg=cfg.replace('database mdb',"""attributetype ( 1.3.6.1.4.1.24552.500.1.1.1.13
 objectclass ( 1.3.6.1.4.1.24552.500.1.1.2.0 NAME 'ldapPublicKey' SUP top AUXILIARY MAY ( sshPublicKey $ uid ) )
 database mdb""",1)
 acl=f"""access to dn.exact="uid=root,cn=users,{base}" by dn.exact="{dn}" none by * break
+access to dn.exact="uid=dsm-reader,cn=users,{base}" by dn.exact="{dn}" none by * break
+access to dn.exact="cn=users,{base}" attrs=children by dn.exact="{dn}" =az by * break
+access to dn.one="cn=users,{base}" attrs=entry by dn.exact="{dn}" =azrscdx by * break
 access to dn.one="cn=users,{base}" attrs=userPassword by dn.exact="{dn}" =w by * break
 access to dn.one="cn=users,{base}" attrs=uidNumber,gidNumber,homeDirectory,loginShell,gecos,sambaSID,sambaPrimaryGroupSID,sambaHomePath,sshPublicKey,objectClass,displayName,sn,givenName,telephoneNumber,mobile,title,postalAddress,employeeNumber by dn.exact="{dn}" write by * break
 access to dn.one="ou=groups,{base}" attrs=gidNumber,sambaSID,sambaGroupType,description,displayName,objectClass by dn.exact="{dn}" write by * break

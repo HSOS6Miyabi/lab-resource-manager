@@ -1,3 +1,4 @@
+import { userDirectory, directoryColumn, bindUserForm } from "./user-form.js";
 import { sizeDialog } from "./dialog-size.js";
 import { termControl } from "./account-term.js";
 import { resourceLoginLogsPage, loginRetentionPanel } from "./resource-login-logs.js";
@@ -277,7 +278,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
     throw Error("没有管理此应用的权限。");
   const itemName = applicationOnly ? "应用" : nms[k];
   let out = hide("_id", n || "") + hide("_type", k);
-  let labsForUser = [];
+  let labsForUser = [], directory;
   if (k === "users") {
     const canManageRole = n && !isLabAdmin(actor) && (
       v.role === "lab_admin" ||
@@ -294,26 +295,53 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       return modal("编辑用户", "<p>" + esc(v.real_name) + "（" +
         esc(v.username) + "）</p>" + roleAction);
     }
-    const [labs, departments] = await Promise.all([
+    const [labs, departments, profile] = await Promise.all([
       allItems("/admin/labs"),
       isGlobalAdmin(actor) ? allItems("/admin/departments") : [],
+      isGlobalAdmin(actor) ? userDirectory(n,v) : null,
     ]);
     labsForUser = labs;
+    directory = profile;
+    out += '<section class="user-basics"><h3>账号信息</h3><div class="cols">';
     out +=
       field("real_name", "真实姓名", { required: true, value: v.real_name }) +
       (!n
         ? field("username", "用户名", { required: true }) +
           field("password", "初始密码", {
             required: true,
-            attrs: 'autocomplete="off" minlength="12"',
+            type: "password", attrs: 'autocomplete="new-password" minlength="12"',
           })
-        : "") +
+        : field("username", "用户名", { value: v.username, attrs: "readonly disabled" })) +
       field("email", "邮箱", {
-        required: true,
+        required: !n || !!v.email,
         type: "email",
         value: v.email,
       }) +
-      '<details class="profile-meta"><summary class="summary">课题组与学籍资料</summary><div class="cols">' +
+      "</div>" +
+      (isGlobalAdmin(actor)
+        ? '<div class="cols">' +
+          field("role", "角色", {
+            type: "select",
+            value: v.role || "member",
+            options: [
+              ["member", "成员"],
+              ["department_admin", "部门管理员"],
+              ["admin", "全局管理员"],
+              ...(v.role === "lab_admin" ? [["lab_admin", "课题组管理员"]] : []),
+            ],
+            help: v.role === "lab_admin" ? "更换部门或课题组会撤销课题组管理员权限。" : "",
+          }) +
+          field("department_id", "所属部门", {
+            type: "select",
+            value: v.department_id ?? "",
+            options: [
+              ["", "未分配部门"],
+              ...departments.map((d) => [d.id, d.name]),
+            ],
+          }) +
+          "</div>"
+        : "") +
+      '<h3>课题组与学籍资料</h3><div class="cols">' +
       (isLabAdmin(actor) ? '<p class="notice">所属课题组固定为 ' +
         esc(labs.find((lab) => lab.id === actor.lab_id)?.name || "本课题组") + "。</p>" :
       field("lab_id", "所在课题组", {
@@ -345,41 +373,19 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         value: v.enrollment_year ?? "",
         attrs: 'inputmode="numeric" pattern="[0-9]{4}" maxlength="4"',
       }) +
-      "</div></details>" +
-      (isGlobalAdmin(actor)
-        ? '<div class="cols">' +
-          field("role", "角色", {
-            type: "select",
-            value: v.role || "member",
-            options: [
-              ["member", "成员"],
-              ["department_admin", "部门管理员"],
-              ["admin", "全局管理员"],
-              ...(v.role === "lab_admin" ? [["lab_admin", "课题组管理员"]] : []),
-            ],
-            help: "更换所属部门或课题组后，原有的课题组管理员权限将被撤销。",
-          }) +
-          field("department_id", "所属部门", {
-            type: "select",
-            value: v.department_id ?? "",
-            options: [
-              ["", "未分配部门"],
-              ...departments.map((d) => [d.id, d.name]),
-            ],
-            help: "只有全局管理员可以调整部门。",
-          }) +
-          "</div>"
-        : "") +
+      "</div><h3>账号状态与有效期</h3><div class=\"cols\">" +
       field("state", "账号状态", {
         type: "select",
         value: v.state || "active",
         options: [
           ["active", "已启用"],
-          ["disabled", "已停用"],
+          ...(directory?.creating && directory.managed ? [] : [["disabled", "已停用"]]),
         ],
       }) +
-      termControl(n ? v.expires_on : null) +
-      (roleAction ? '<div class="row">' + roleAction + '</div>' : "");
+      termControl(n ? v.expires_on : null) + "</div>" +
+      '<div class="directory-actions">' + roleAction +
+      (n && isGlobalAdmin(actor) ? button("directory-reset", "重置密码", "secondary", dataid(n)) : "") +
+      '</div></section>' + directoryColumn(directory);
   } else {
     out += field("name", itemName + "名称", { required: true, value: v.name });
     if (k === "resources")
@@ -467,12 +473,10 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
   let tools = "";
   if (n && isGlobalAdmin(actor)) {
     const attrs = 'data-id="' + esc(n) + '"';
-    if (k === "users") tools = button("directory-user", v.migrated || v.directory_managed ? "LDAP 属性与 SSH 公钥" : "SSH 公钥", "secondary", attrs) +
-      button("directory-reset", "重置密码", "secondary", attrs);
     if (k === "groups" && v.directory_gid != null)
       tools = button("directory-group", "编辑 LDAP 属性", "secondary", 'data-id="' + esc(v.directory_gid) + '"');
   }
-  const div = (tools ? '<div class="directory-actions">' + tools + '</div>' : "") + form("entity", out, "保存" + itemName);
+  const div = (tools ? '<div class="directory-actions">' + tools + '</div>' : "") + form("entity", out, "保存" + itemName, k === "users" ? 'class="user-form"' : "");
   if (!current()) return;
   const d = modal(
     (n ? "编辑" : "新增") + itemName,
@@ -509,6 +513,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       s = d.querySelector("[name=department_id]"),
       l = d.querySelector("[name=lab_id]");
     const f = r.form;
+    bindUserForm(f,directory);
     f.dataset.originalDept = String(v.department_id ?? "");
     f.dataset.originalLab = String(v.lab_id ?? "");
     const sync = () => {
@@ -611,13 +616,16 @@ export async function grantsDialog(k, n, actor) {
   );
 }
 export function deleteDialog(k, n) {
+  const user = k==="users" && document.querySelector("lab-data-grid")?.rows?.find(row=>String(row.id)===String(n));
   return modal(
     "确认删除" + nms[k],
     form(
       "delete",
       hide("_type", k) +
         hide("_id", n) +
-        "<p>删除前请核对目标。需要暂时停止使用时，建议改为停用。</p>",
+        (user ? "<p>确认删除 " + esc(user.real_name) + "（" + esc(user.username) + "）？账号将失去门户访问权限。" +
+          (user.migrated || user.directory_managed ? "对应的 LDAP 用户条目及其登录凭据也将删除。" : "") + "</p>" :
+          "<p>删除前请核对目标。需要暂时停止使用时，建议改为停用。</p>"),
       "确认删除",
     ),
   );

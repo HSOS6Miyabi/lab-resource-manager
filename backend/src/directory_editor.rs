@@ -96,7 +96,7 @@ pub async fn save_group(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
 pub async fn reset(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
     save(s, h, id, v, false, true).await
 }
-fn number(v: &Value, k: &str) -> Result<Option<i64>, Error> {
+pub fn number(v: &Value, k: &str) -> Result<Option<i64>, Error> {
     v.get(k)
         .map(|x| {
             x.as_str()
@@ -180,31 +180,7 @@ async fn save(s: App, h: HeaderMap, id: i64, v: Value, group: bool, password: bo
         {
             return Err(Error::bad("本地账号没有 LDAP 属性"));
         }
-        if let Some(keys) = changes.get("sshPublicKey") {
-            let keys = keys
-                .as_array()
-                .filter(|a| a.len() <= 100)
-                .ok_or_else(|| Error::bad("公钥列表无效"))?;
-            let mut clean = Vec::new();
-            for key in keys {
-                let k = crate::accounts::canonical_key(key.as_str().unwrap_or(""))?;
-                if !clean.contains(&k) {
-                    clean.push(k)
-                }
-            }
-            sqlx::query("DELETE FROM ssh_keys WHERE user_id=$1 AND NOT(public_key=ANY($2))")
-                .bind(id)
-                .bind(&clean)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("INSERT INTO ssh_keys(user_id,label,public_key) SELECT $1,'管理员设置',unnest($2::text[]) ON CONFLICT DO NOTHING").bind(id).bind(&clean).execute(&mut *tx).await?;
-            changes["sshPublicKey"] = json!(clean);
-            if managed {
-                sqlx::query("INSERT INTO directory_key_shadow(user_id,ssh_public_keys,verified_at) VALUES($1,$2,now()) ON CONFLICT(user_id) DO UPDATE SET ssh_public_keys=excluded.ssh_public_keys,verified_at=now()")
-                    .bind(id).bind(&changes["sshPublicKey"]).execute(&mut *tx).await?;
-            }
-        }
-        sqlx::query("UPDATE users SET uid_number=coalesce($2,uid_number),gid_number=coalesce($3,gid_number),home_directory=coalesce($4,home_directory),shell=coalesce($5,shell) WHERE id=$1").bind(id).bind(number(&changes,"uidNumber")?).bind(number(&changes,"gidNumber")?).bind(changes["homeDirectory"].as_str()).bind(changes["loginShell"].as_str()).execute(&mut *tx).await?;
+        apply_profile(&mut tx, id, managed, &mut changes).await?;
         audit(&mut tx, Some(who), "user.directory.updated", id).await?;
     }
     if managed {
@@ -216,4 +192,140 @@ async fn save(s: App, h: HeaderMap, id: i64, v: Value, group: bool, password: bo
     }
     tx.commit().await?;
     Ok(ok())
+}
+
+pub fn enabled() -> bool {
+    std::env::var("LAB_DIRECTORY_USER_LIFECYCLE").as_deref() == Ok("enabled")
+}
+async fn store_keys(
+    tx: &mut Tx<'_>,
+    id: i64,
+    managed: bool,
+    changes: &mut Value,
+) -> Result<(), Error> {
+    if let Some(keys) = changes.get("sshPublicKey") {
+        let keys = keys
+            .as_array()
+            .filter(|a| a.len() <= 100)
+            .ok_or_else(|| Error::bad("公钥列表无效"))?;
+        let mut clean = Vec::new();
+        for key in keys {
+            let k = crate::accounts::canonical_key(key.as_str().unwrap_or(""))?;
+            if !clean.contains(&k) {
+                clean.push(k)
+            }
+        }
+        sqlx::query("DELETE FROM ssh_keys WHERE user_id=$1 AND NOT(public_key=ANY($2))")
+            .bind(id)
+            .bind(&clean)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("INSERT INTO ssh_keys(user_id,label,public_key) SELECT $1,'管理员设置',unnest($2::text[]) ON CONFLICT DO NOTHING").bind(id).bind(&clean).execute(&mut **tx).await?;
+        changes["sshPublicKey"] = json!(clean);
+        if managed {
+            sqlx::query("INSERT INTO directory_key_shadow(user_id,ssh_public_keys,verified_at) VALUES($1,$2,now()) ON CONFLICT(user_id) DO UPDATE SET ssh_public_keys=excluded.ssh_public_keys,verified_at=now()")
+                    .bind(id).bind(&changes["sshPublicKey"]).execute(&mut **tx).await?;
+        }
+    }
+
+    Ok(())
+}
+async fn apply_profile(
+    tx: &mut Tx<'_>,
+    id: i64,
+    managed: bool,
+    changes: &mut Value,
+) -> Result<(), Error> {
+    store_keys(tx, id, managed, changes).await?;
+    sqlx::query("UPDATE users SET uid_number=coalesce($2,uid_number),gid_number=coalesce($3,gid_number),home_directory=coalesce($4,home_directory),shell=coalesce($5,shell) WHERE id=$1").bind(id).bind(number(&changes,"uidNumber")?).bind(number(&changes,"gidNumber")?).bind(changes["homeDirectory"].as_str()).bind(changes["loginShell"].as_str()).execute(&mut **tx).await?;
+
+    Ok(())
+}
+pub async fn lock_user(tx: &mut Tx<'_>, id: i64) -> Result<Value, Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(73452029)")
+        .execute(&mut **tx)
+        .await?;
+    target(tx, id, false).await
+}
+pub async fn update(
+    tx: &mut Tx<'_>,
+    id: i64,
+    who: i64,
+    mut req: Value,
+    v: &Value,
+) -> Result<(), Error> {
+    let rev = secret(v, "revision")?;
+    let mut changes = v["changes"].clone();
+    let fields = changes
+        .as_object()
+        .filter(|x| !x.is_empty())
+        .ok_or_else(|| Error::bad("目录属性无效"))?;
+    let managed = req["managed"] == true;
+    if !managed {
+        if fields.keys().any(|k| k != "sshPublicKey") {
+            return Err(Error::bad("本地账号没有 LDAP 属性"));
+        }
+        if req["version"] != rev {
+            return Err(Error::conflict("账号已更改，请重新加载"));
+        }
+    }
+    apply_profile(tx, id, managed, &mut changes).await?;
+    audit(tx, Some(who), "user.directory.updated", id).await?;
+    if managed {
+        req["op"] = json!("write");
+        req["changes"] = changes;
+        req["revision"] = json!(rev);
+        ldap(req).await?;
+    }
+    Ok(())
+}
+pub async fn remove(mut req: Value) -> Result<(), Error> {
+    if req["managed"] == true {
+        if !enabled() {
+            return Err(Error::conflict("尚未配置 LDAP 用户删除权限"));
+        }
+        req["op"] = json!("delete");
+        ldap(req).await?;
+    }
+    Ok(())
+}
+pub async fn create(
+    tx: &mut Tx<'_>,
+    id: i64,
+    details: &Value,
+    password: &str,
+) -> Result<(), Error> {
+    let mut changes = details["changes"].clone();
+    if !changes.is_object() {
+        return Err(Error::bad("目录属性无效"));
+    }
+    let (name,real,email,uid,gid,home,shell):(String,String,String,i64,i64,String,String)=sqlx::query_as("SELECT username,real_name,email,uid_number,gid_number,home_directory,effective_shell FROM public_users WHERE id=$1").bind(id).fetch_one(&mut **tx).await?;
+    if name == "root" || name == "dsm-reader" {
+        return Err(Error::bad("保留账号名称不可用"));
+    }
+    changes["uidNumber"] = json!(uid.to_string());
+    changes["gidNumber"] = json!(gid.to_string());
+    changes["loginShell"] = json!(shell);
+    if let Some(path) = changes.get("homeDirectory").and_then(Value::as_str) {
+        if !path.ends_with(&format!("/{name}"))
+            || crate::homes::effective(None, None, Some(path), &name).is_none()
+        {
+            return Err(Error::bad("主目录须为以用户名结尾的有效绝对路径"));
+        }
+    } else {
+        changes["homeDirectory"] = json!(home);
+    }
+    for key in ["sn", "displayName"] {
+        if changes.get(key).is_none() {
+            changes[key] = json!(real);
+        }
+    }
+    store_keys(tx, id, true, &mut changes).await?;
+    sqlx::query("UPDATE users SET home_directory=$2,directory_managed=true,directory_state='provisioned',password_hash=NULL WHERE id=$1")
+        .bind(id).bind(changes["homeDirectory"].as_str()).execute(&mut **tx).await?;
+    ldap(json!({"op":"create","kind":"user","name":name,"number":uid,"real_name":real,"email":email,"password":password,"changes":changes})).await?;
+    Ok(())
+}
+pub async fn local_keys(tx: &mut Tx<'_>, id: i64, keys: &Value) -> Result<(), Error> {
+    store_keys(tx, id, false, &mut json!({"sshPublicKey":keys})).await
 }
