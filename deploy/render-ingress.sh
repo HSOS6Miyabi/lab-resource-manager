@@ -39,7 +39,7 @@ if ($more|type)!="array" or ($more|length)>15 then error("PUBLIC_SITES expects a
   | if ($p|length)!=($p|unique_by(.host)|length) then error("each site needs one distinct hostname") else $p end
 end' 2>/dev/null)" || die 'invalid origin/site/base-path configuration; profiles need distinct exact hostnames'
 proxy() (
-  p=$1; h=$2; url=$3
+  p=$1; h=$2; url=$3; read_timeout=${4:-35s}
   cat <<CTX
     proxy_pass http://$upstream$url;
     proxy_http_version 1.1;
@@ -51,7 +51,7 @@ proxy() (
     proxy_set_header X-Forwarded-Proto "";
     proxy_set_header X-Forwarded-For \$remote_addr;
     proxy_set_header X-Original-URI "";
-    proxy_read_timeout 35s;
+    proxy_read_timeout $read_timeout;
     proxy_connect_timeout 5s;
 CTX
 )
@@ -111,8 +111,32 @@ SITE
   printf '%s\n' '    add_header X-Content-Type-Options nosniff always;' '    add_header Referrer-Policy no-referrer always;' '    add_header X-Frame-Options DENY always;'
   if [ -n "$p" ]; then printf '    location = %s { return 308 %s/$is_args$args; }\n' "$p" "$p"; fi
   printf '    location ^~ %s/api/v1/host/pam/ { return 404; }\n' "$p"
+  # Allow backend S3 timeout/rollback to complete; normal API stays at 35s.
+  # The admin probe performs PUT + GET + DELETE (45s budget each).
+  for storage_route in storage_probe avatar download; do
+    case "$storage_route" in
+      storage_probe) location_type='='; storage_path=/api/v1/admin/settings/storage/test; budget=150s ;;
+      avatar) location_type='='; storage_path=/api/v1/me/avatar; budget=105s ;;
+      download) location_type='^~'; storage_path=/api/v1/attachments/; budget=60s ;;
+    esac
+    printf '    location %s %s%s {\n' "$location_type" "$p" "$storage_path"
+    proxy "$strip" "$auth" "$storage_path" "$budget"
+    printf '%s\n' '    }'
+  done
+  # Resource attachment upload can need PUT + rollback DELETE. Strip the
+  # validated base path explicitly because a regex location cannot proxy_pass a URI.
+  escaped_base="$(printf '%s' "$p" | sed 's/\./\\./g')"
+  blob_uri='/api/v1/resources/[0-9]+/attachments'
+  printf '    location ~ ^%s%s$ {\n' "$escaped_base" "$blob_uri"
+  printf '    rewrite ^%s(%s)$ $1 break;\n' "$escaped_base" "$blob_uri"
+  proxy "$strip" "$auth" '' 105s
+  printf '%s\n' '    }'
   for route in api oauth oauth2 oidc saml .well-known; do
-    printf '    location ^~ %s/%s/ {\n' "$p" "$route"
+    if [ "$route" = api ]; then
+      printf '    location %s/api/ {\n' "$p"
+    else
+      printf '    location ^~ %s/%s/ {\n' "$p" "$route"
+    fi
     proxy "$strip" "$auth" "/$route/"
     printf '%s\n' '    }'
   done

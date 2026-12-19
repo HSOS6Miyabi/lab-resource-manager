@@ -133,9 +133,6 @@ pub async fn login(
     if still.is_none() {
         return Err(Error::unauth());
     }
-    sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
-        .execute(&mut *tx)
-        .await?;
     sqlx::query("INSERT INTO sessions(token_digest,user_id,expires_at,site_key) VALUES($1,$2,now()+interval '12 hours',$3)")
         .bind(digest(&t))
         .bind(id)

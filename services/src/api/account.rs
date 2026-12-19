@@ -141,7 +141,7 @@ pub(super) async fn forgot(State(s): State<ServiceState>, Json(v): Json<EmailIn>
         return Err(ServiceError::Config.into());
     }
     let addr = norm(&v.email)?;
-    let user=sqlx::query("SELECT id,email,(migrated OR directory_managed) AS managed FROM users WHERE lower(email)=$1 AND email_verified AND state='active' AND (expires_on IS NULL OR expires_on>=CURRENT_DATE)").bind(&addr).fetch_optional(&s.pool).await?;
+    let user=sqlx::query("SELECT id,email,(migrated OR directory_managed) AS managed FROM users WHERE lower(email)=$1 AND email_verified AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)").bind(&addr).fetch_optional(&s.pool).await?;
     if let Some(u) = user {
         let s = s.clone();
         let uid = u.get::<i64, _>("id");
@@ -206,7 +206,7 @@ pub(super) async fn reset(State(s): State<ServiceState>, Json(mut v): Json<Reset
         return Err(bad());
     }
     // Check existence before spending CPU, recheck atomically before committing.
-    let authority:Option<bool>=sqlx::query_scalar("SELECT (u.migrated OR u.directory_managed) FROM service_tokens t JOIN users u ON t.user_id=u.id WHERE t.digest=$1 AND t.purpose='reset' AND t.until>now() AND u.email_verified AND t.address=u.email AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=CURRENT_DATE)").bind(&d).fetch_optional(&s.pool).await?;
+    let authority:Option<bool>=sqlx::query_scalar("SELECT (u.migrated OR u.directory_managed) FROM service_tokens t JOIN users u ON t.user_id=u.id WHERE t.digest=$1 AND t.purpose='reset' AND t.until>now() AND u.email_verified AND t.address=u.email AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date)").bind(&d).fetch_optional(&s.pool).await?;
     let pwd = Zeroizing::new(std::mem::take(&mut v.password));
     match authority {
         Some(true) => return reset_directory(&s, &d, &pwd).await,
@@ -230,7 +230,7 @@ pub(super) async fn reset(State(s): State<ServiceState>, Json(mut v): Json<Reset
     let row=sqlx::query("DELETE FROM service_tokens WHERE digest=$1 AND until>now() AND purpose='reset' RETURNING user_id,address").bind(d).fetch_optional(&mut *tx).await?.ok_or_else(bad)?;
     let uid = row.get::<i64, _>("user_id");
     let a = row.get::<String, _>("address");
-    let result=sqlx::query("UPDATE users SET password_hash=$2,password_changed=true WHERE id=$1 AND email=$3 AND email_verified AND NOT migrated AND NOT directory_managed AND state='active' AND (expires_on IS NULL OR expires_on>=CURRENT_DATE)").bind(uid).bind(ph).bind(&a).execute(&mut *tx).await?;
+    let result=sqlx::query("UPDATE users SET password_hash=$2,password_changed=true WHERE id=$1 AND email=$3 AND email_verified AND NOT migrated AND NOT directory_managed AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)").bind(uid).bind(ph).bind(&a).execute(&mut *tx).await?;
     if result.rows_affected() != 1 {
         return Err(bad());
     }
@@ -271,7 +271,7 @@ async fn reset_directory(s: &ServiceState, d: &[u8], pwd: &str) -> Out {
         .map_err(|_| ApiErr(StatusCode::TOO_MANY_REQUESTS, "busy", "处理繁忙，请稍候。"))?;
     // Consume the email proof BEFORE the external write; ambiguous UDS/LDAP replies must not replay a reset.
     let mut tx = s.pool.begin().await?;
-    let r=sqlx::query("DELETE FROM service_tokens t USING users u WHERE t.user_id=u.id AND t.digest=$1 AND t.purpose='reset' AND t.until>now() AND u.email_verified AND u.email=t.address AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=CURRENT_DATE) AND (u.migrated OR u.directory_managed) AND u.uid_number IS NOT NULL RETURNING t.user_id,t.address").bind(d).fetch_optional(&mut *tx).await?.ok_or_else(bad)?;
+    let r=sqlx::query("DELETE FROM service_tokens t USING users u WHERE t.user_id=u.id AND t.digest=$1 AND t.purpose='reset' AND t.until>now() AND u.email_verified AND u.email=t.address AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) AND (u.migrated OR u.directory_managed) AND u.uid_number IS NOT NULL RETURNING t.user_id,t.address").bind(d).fetch_optional(&mut *tx).await?.ok_or_else(bad)?;
     let uid: i64 = r.get("user_id");
     let addr: String = r.get("address");
     sqlx::query("DELETE FROM sessions WHERE user_id=$1")
@@ -281,7 +281,7 @@ async fn reset_directory(s: &ServiceState, d: &[u8], pwd: &str) -> Out {
     sqlx::query("UPDATE service_events SET sealed=NULL,stage='superseded' WHERE user_id=$1 AND kind='initial_approval' AND stage IN ('pending','awaiting_verification')").bind(uid).execute(&mut *tx).await?;
     tx.commit().await?;
     let mut tx = s.pool.begin().await?;
-    let u=sqlx::query("SELECT username,uid_number FROM users WHERE id=$1 AND email_verified AND email=$2 AND (migrated OR directory_managed) AND state='active' AND (expires_on IS NULL OR expires_on>=CURRENT_DATE) AND uid_number IS NOT NULL FOR UPDATE").bind(uid).bind(addr).fetch_optional(&mut *tx).await?.ok_or_else(bad)?;
+    let u=sqlx::query("SELECT username,uid_number FROM users WHERE id=$1 AND email_verified AND email=$2 AND (migrated OR directory_managed) AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date) AND uid_number IS NOT NULL FOR UPDATE").bind(uid).bind(addr).fetch_optional(&mut *tx).await?.ok_or_else(bad)?;
     let name: String = u.get("username");
     let num: i64 = u.get("uid_number");
     let done = tokio::time::timeout(Duration::from_secs(27), port.apply(&name, num, pwd))
@@ -382,7 +382,7 @@ pub async fn notification_event(s: &ServiceState, event: MailEvent<'_>) -> crate
             if !exists {
                 return Ok(());
             }
-            let admins=sqlx::query("SELECT id,email FROM users WHERE role='admin' AND state='active' AND email_verified AND (expires_on IS NULL OR expires_on>=CURRENT_DATE)").fetch_all(&s.pool).await.map_err(db)?;
+            let admins=sqlx::query("SELECT id,email FROM users WHERE role='admin' AND state='active' AND email_verified AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)").fetch_all(&s.pool).await.map_err(db)?;
             for a in admins {
                 let uid: i64 = a.get("id");
                 queue(
@@ -559,7 +559,7 @@ pub async fn maintenance_tick(s: &ServiceState) -> crate::Result<()> {
     sqlx::query("UPDATE service_events e SET stage='pending' FROM users u WHERE e.user_id=u.id AND e.kind='initial_approval' AND e.stage='awaiting_verification' AND e.until>now() AND u.email_verified AND u.state='active' AND NOT u.password_changed AND lower(e.address)=lower(u.email)").execute(&s.pool).await.map_err(db)?;
     let p = s.prefs().await?;
     if p.expiry {
-        let due=sqlx::query("SELECT id,expires_on::text AS d FROM users u WHERE state='active' AND email_verified AND expires_on BETWEEN CURRENT_DATE AND CURRENT_DATE+7 AND NOT EXISTS(SELECT 1 FROM service_events e WHERE e.event_key='expires:'||u.id::text||':'||u.expires_on::text) ORDER BY expires_on,id LIMIT 30").fetch_all(&s.pool).await.map_err(db)?;
+        let due=sqlx::query("SELECT id,expires_on::text AS d FROM users u WHERE state='active' AND email_verified AND expires_on BETWEEN (now() AT TIME ZONE 'UTC')::date AND (now() AT TIME ZONE 'UTC')::date+7 AND NOT EXISTS(SELECT 1 FROM service_events e WHERE e.event_key='expires:'||u.id::text||':'||u.expires_on::text) ORDER BY expires_on,id LIMIT 30").fetch_all(&s.pool).await.map_err(db)?;
         for r in due {
             notification_event(
                 s,

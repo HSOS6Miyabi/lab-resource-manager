@@ -196,10 +196,10 @@ export class GrantPicker extends HTMLElement {
       order: "asc",
     });
     if (this.term) qs.set("q", this.term);
-    if (this.groupGrant) {
+    // Filter before the server paginates so inactive rows cannot hide valid choices.
+    if (this.nameKey === "resource_ids") qs.set("filter.active", "true");
+    if (this.groupGrant)
       qs.set("filter.department_ids", this.dataset.departmentList);
-      if (this.nameKey === "resource_ids") qs.set("filter.active", "true");
-    }
     if (this.dataset.departmentId)
       qs.set("filter.department_id", this.dataset.departmentId);
     try {
@@ -214,6 +214,10 @@ export class GrantPicker extends HTMLElement {
         1,
         Math.ceil(Number(r.total ?? all.length) / Number(r.page_size || 25)),
       );
+      if (this.page > this.pages) {
+        this.page = this.pages;
+        return this.reload();
+      }
       this.visible = new Set(rows.map((o) => String(o.id)));
       const labelFor = (o) =>
         (o.name || o.username) +

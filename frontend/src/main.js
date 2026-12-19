@@ -47,6 +47,8 @@ import {
   grantsDialog,
   deleteDialog,
   modal,
+  beginDialogIntent,
+  invalidateDialogIntent,
 } from "./admin.js";
 import { groupMutation } from "./group-admin.js";
 import { openAppSetup } from "./apps-console.js";
@@ -77,9 +79,14 @@ function go(p) {
   location.hash = "/" + p;
 }
 function close() {
+  invalidateDialogIntent();
   if (dialog.open) dialog.close();
   dialog.replaceChildren();
 }
+dialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  close();
+});
 registerResourceLoginLogs();
 wireInviteBuilders(document);
 document.addEventListener("change", ({target}) => {
@@ -649,10 +656,11 @@ document.addEventListener("click", async (e) => {
         hide("invite_department", dep.id) + '<p class="note">受邀部门：' +
         esc(dep.name) + '</p>' + invitationBuilder(dep.id, true), "复制申请链接"));
     } else if (a === "invite-create") {
+      const current = beginDialogIntent();
       const departments = isGlobalAdmin(user)
         ? await allItems("/admin/departments")
         : [];
-      if (!b.isConnected) return;
+      if (!current() || !b.isConnected) return;
       modal(
         "新建邀请链接",
         form(
@@ -744,25 +752,27 @@ document.addEventListener("click", async (e) => {
     if (b.isConnected) b.disabled = false;
   }
 });
-async function issueInvitation(data, autoCopy, suggestions = {}) {
-  const expected = seq;
+async function issueInvitation(data, autoCopy, suggestions = {}, current = beginDialogIntent()) {
+  if (!current()) return;
   const v = await api("/admin/invitations", { method: "POST", body: data });
+  if (!current()) return;
   let u;
   try {
     u = appendPrefill(invitationUrl(v.url), suggestions);
   } catch {
     throw Error("邀请已创建，但服务器未返回可用链接。请撤销后重新生成。");
   }
-  if (expected !== seq) return;
   app.querySelector("lab-data-grid[data-kind=invitations]")?.refresh();
   if (autoCopy && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(u.href);
+      if (!current()) return;
       if (dialog.open) close();
       flash("申请链接已复制");
       return;
     } catch {}
   }
+  if (!current()) return;
   modal(
     "邀请已生成",
     "<p>复制后请只发送给受邀人。本页面不会再次显示该链接。</p>" +
@@ -778,8 +788,10 @@ async function issueInvitation(data, autoCopy, suggestions = {}) {
       button("copy-visible-value", "复制邀请链接", "primary"),
   );
 }
-async function fileDialog(n) {
+async function fileDialog(n, current = beginDialogIntent()) {
+  if (!current()) return;
   const r = await api("/resources/" + id(n) + "/attachments");
+  if (!current()) return;
   const files = arr(r)
     .map(
       (o) =>
@@ -826,6 +838,7 @@ document.addEventListener("submit", async (e) => {
   btn.disabled = true;
   const text = btn.textContent;
   btn.textContent = "处理中…";
+  const current = f.closest("#modal") ? beginDialogIntent() : () => true;
   const post = (p, d) => api(p, { method: "POST", body: d }),
     patch = (p, d) => api(p, { method: "PATCH", body: d }),
     put = (p, d) => api(p, { method: "PUT", body: d });
@@ -950,6 +963,7 @@ document.addEventListener("submit", async (e) => {
         "/admin/applications/" + id(o.id) + "/" + a,
         data,
       );
+      if (!current()) return;
       flash(
         a === "approve"
           ? "审批已通过" +
@@ -962,6 +976,7 @@ document.addEventListener("submit", async (e) => {
     }
     if (a === "lab-administrator") {
       await put("/admin/users/" + id(o.id) + "/lab-administrator", {enabled:o.enabled==="true"});
+      if (!current()) return;
       flash("课题组管理员角色已更新");
       return render();
     }
@@ -1024,6 +1039,7 @@ document.addEventListener("submit", async (e) => {
       await (n
         ? patch("/admin/" + k + "/" + id(n), o)
         : post("/admin/" + k, o));
+      if (!current()) return;
       flash("更改已保存");
       return render();
     }
@@ -1036,6 +1052,7 @@ document.addEventListener("submit", async (e) => {
           ? { group_ids: checkedList(f, "group_ids") }
           : { user_ids: checkedList(f, "user_ids") }),
       });
+      if (!current()) return;
       flash("授权已保存");
       return render();
     }
@@ -1044,6 +1061,7 @@ document.addEventListener("submit", async (e) => {
         method: "DELETE",
         body: {},
       });
+      if (!current()) return;
       flash("已删除");
       return render();
     }
@@ -1054,7 +1072,9 @@ document.addEventListener("submit", async (e) => {
           ? { department_id: Number(o.invite_department) }
           : {}),
       };
-      await issueInvitation(data, a === "invite-copy", readSuggestions(f));
+      if (f.closest("#modal"))
+        await issueInvitation(data, a === "invite-copy", readSuggestions(f), current);
+      else await issueInvitation(data, a === "invite-copy", readSuggestions(f));
       return;
     }
     if (a === "invite-revoke") {
@@ -1062,6 +1082,7 @@ document.addEventListener("submit", async (e) => {
         method: "DELETE",
         body: {},
       });
+      if (!current()) return;
       flash("邀请已撤销");
       return render();
     }
@@ -1181,6 +1202,7 @@ document.addEventListener("submit", async (e) => {
     }
     if (a === "app-gate") {
       const v = await post("/admin/sso/apps/" + id(o.id) + "/gate-token", {});
+      if (!current()) return;
       modal(
         "应用令牌，仅此次显示",
         field("app_token", "权限检查令牌", {
@@ -1201,6 +1223,7 @@ document.addEventListener("submit", async (e) => {
           (register ? "/register" : "/client-export"),
         norm(o, "protocol", "callback_url", "entity_id", "sp_certificate"),
       );
+      if (!current()) return;
       if (register) {
         if (v.status !== "created" && v.status !== "already_registered")
           throw Error("未能确认注册结果，请核对 Keycloak。");
@@ -1238,6 +1261,7 @@ document.addEventListener("submit", async (e) => {
     }
     if (a === "host-token") {
       const x = await post("/admin/resources/" + id(o.id) + "/host-token", {});
+      if (!current()) return;
       modal(
         "主机令牌，仅此次显示",
         "<p>复制后妥善保存。</p>" +
@@ -1259,15 +1283,18 @@ document.addEventListener("submit", async (e) => {
           body: file,
         },
       );
+      if (!current()) return;
       flash("附件已上传");
-      return await fileDialog(o.resource);
+      return await fileDialog(o.resource, current);
     }
     if (a === "delete-file") {
       await api("/attachments/" + id(o.id), { method: "DELETE", body: {} });
+      if (!current()) return;
       flash("附件已删除");
-      return await fileDialog(o.resource);
+      return await fileDialog(o.resource, current);
     }
   } catch (ex) {
+    if (!current()) return;
     failure(f, ex);
     if (a === "approve" && ex.code === "username_taken") {
       const input = f.elements.username;

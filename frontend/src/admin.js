@@ -29,6 +29,11 @@ import { homeTemplateControl, wireHomeTemplate } from "./linux-home.js";
 import { isGlobalAdmin, isLabAdmin } from "./roles.js";
 import { displayGrid, allItems } from "./grid.js";
 import { settingsForm, identityForm } from "./service-settings.js";
+import { createDialogIntent } from "./dialog-intent.js";
+
+const dialogIntent = createDialogIntent(() => location.hash);
+export const beginDialogIntent = dialogIntent.begin;
+export const invalidateDialogIntent = dialogIntent.invalidate;
 const nms = {
   users: "用户",
   groups: "用户组",
@@ -150,6 +155,7 @@ export async function adminPage(p, u, tab = "general") {
   return await settingsPage(tab);
 }
 export function modal(title, body) {
+  invalidateDialogIntent();
   const d = document.querySelector("#modal");
   d.innerHTML =
     '<div class="row dialog-head"><h2 id="dialog-title">' +
@@ -166,12 +172,14 @@ export function modal(title, body) {
   return d;
 }
 export async function reviewDialog(n) {
+  const current = beginDialogIntent();
   const [apps, df] = await Promise.all([
     Promise.resolve({
       items: document.querySelector("lab-data-grid")?.rows || [],
     }),
     api("/admin/applications/" + id(n) + "/defaults"),
   ]);
+  if (!current()) return;
   const h = flatten(arr(apps).find((i) => String(i.id) === String(n)) || {});
   if (h.status !== "pending") throw Error("申请已处理，请刷新列表。");
   const renewal = h.kind === "renewal";
@@ -242,6 +250,7 @@ export function rejectDialog(n) {
 const hide = (name, v) =>
   '<input type="hidden" name="' + esc(name) + '" value="' + esc(v) + '">';
 export async function editDialog(k, n, actor, applicationOnly = false) {
+  const current = beginDialogIntent();
   const o = n
     ? k === "users"
       ? await api("/admin/users/" + id(n))
@@ -250,6 +259,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
           (await allItems("/admin/" + k))
         ).find((o) => String(o.id) === String(n))
     : {};
+  if (!current()) return;
   if (!o) throw Error("记录已变化，请刷新列表后重试。");
   const v = o.user || o;
   if (
@@ -443,6 +453,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       "</fieldset>";
   }
   const div = form("entity", out, "保存" + itemName);
+  if (!current()) return;
   const d = modal(
     (n ? "编辑" : "新增") + itemName,
     div +
@@ -531,10 +542,12 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
   return d;
 }
 export async function grantsDialog(k, n, actor) {
+  const current = beginDialogIntent();
   const o =
     k === "users"
       ? await api("/admin/users/" + id(n))
       : { items: document.querySelector("lab-data-grid")?.rows || [] };
+  if (!current()) return;
   const v =
     k === "users" ? o : arr(o).find((j) => String(j.id) === String(n)) || {};
   const deps = k === "groups" ? groupDepartments(v) : [];

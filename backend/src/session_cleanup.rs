@@ -1,0 +1,40 @@
+//! Bound physical expiry cleanup; session validation still checks expires_at on every request.
+use sqlx::PgPool;
+use std::time::Duration;
+
+const BATCH_SIZE: i64 = 1000;
+const MAX_BATCHES_PER_TICK: usize = 4;
+
+async fn delete_batch(pool: &PgPool) -> Result<u64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL statement_timeout = '2s'")
+        .execute(&mut *tx)
+        .await?;
+    let deleted = sqlx::query(include_str!("session_cleanup.sql"))
+        .bind(BATCH_SIZE)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    tx.commit().await?;
+    Ok(deleted)
+}
+
+pub fn start(pool: PgPool) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            for _ in 0..MAX_BATCHES_PER_TICK {
+                match tokio::time::timeout(Duration::from_secs(4), delete_batch(&pool)).await {
+                    Ok(Ok(n)) if n == BATCH_SIZE as u64 => {}
+                    Ok(Ok(_)) => break,
+                    _ => {
+                        eprintln!("Periodic session expiry cleanup deferred");
+                        break;
+                    }
+                }
+            }
+        }
+    });
+}

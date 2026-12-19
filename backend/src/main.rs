@@ -1,4 +1,5 @@
 mod accounts;
+mod session_cleanup;
 mod admin;
 mod core;
 mod directory;
@@ -17,6 +18,8 @@ mod sites;
 mod samba_sid;
 mod resource_login;
 mod group_directory;
+#[cfg(feature = "services")]
+mod service_maintenance;
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
     middleware::{self, Next},
@@ -165,16 +168,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         let svc = svc.with_directory_reset(Arc::new(directory::Recovery));
         svc.migrate().await?;
-        let worker = svc.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(60));
-            loop {
-                tick.tick().await;
-                if lab_services::api::maintenance_tick(&worker).await.is_err() {
-                    eprintln!("Periodic service maintenance deferred");
-                }
-            }
-        });
         svc
     };
     let s = App {
@@ -205,6 +198,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     group_directory::start(s.clone());
     resource_login::start(s.pool.clone());
+    session_cleanup::start(s.pool.clone());
     let api = Router::new()
         .route("/setup", get(accounts::setup_status).post(accounts::setup))
         .route("/auth/login", post(accounts::login))
@@ -326,10 +320,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
     )
     .await?;
-    axum::serve(
+    #[cfg(feature = "services")]
+    let mut maintenance = service_maintenance::start(&s.svc);
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .await?;
+    .await;
+    #[cfg(feature = "services")]
+    maintenance.shutdown().await;
+    server?;
     Ok(())
 }

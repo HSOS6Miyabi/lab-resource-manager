@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, copy_bidirectional},
+    io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional},
     net::{TcpListener, TcpStream},
     process::Command,
     sync::{Semaphore, watch},
@@ -274,7 +274,19 @@ async fn gate() -> R<()> {
     loop {
         tokio::select! { result=&mut task=>{result??;return Err(err("probe stopped").into())},
         accepted=entry.accept()=>{let(s,_)=accepted?;if r.borrow().ready(Instant::now()){if let Ok(permit)=cap.clone().try_acquire_owned(){let d=c.dest.clone();let q=r.clone();tokio::spawn(async move{let _hold=permit;relay(s,d,q).await;});}}},
-        accepted=health.accept()=>{let(s,_)=accepted?;let l=r.borrow().clone();let status=format!("{} {}\n",if l.ready(Instant::now()){"ready"}else{"closed"},l.reason); let _=s.try_write(status.as_bytes());}
+        accepted=health.accept()=>{
+            let (mut s, _) = accepted?;
+            let status = {
+                let lease = r.borrow();
+                format!(
+                    "{} {}\n",
+                    if lease.ready(Instant::now()) { "ready" } else { "closed" },
+                    lease.reason
+                )
+            };
+            // Do not block the gate indefinitely on a caller that cannot read.
+            let _ = timeout(Duration::from_millis(250), s.write_all(status.as_bytes())).await;
+        }
         }
     }
 }
@@ -287,7 +299,11 @@ async fn health() -> R<()> {
     let mut buf = Vec::new();
     timeout(Duration::from_secs(2), s.take(100).read_to_end(&mut buf)).await??;
     println!("{}", String::from_utf8_lossy(&buf).trim_end());
-    if !buf.starts_with(b"ready ") {
+    if !buf
+        .strip_suffix(b"\n")
+        .and_then(|line| line.strip_prefix(b"ready "))
+        .is_some_and(|reason| !reason.is_empty() && !reason.contains(&b'\n'))
+    {
         return Err(err("replica unavailable").into());
     }
     Ok(())
