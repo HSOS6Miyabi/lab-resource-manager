@@ -544,7 +544,7 @@ async fn deliver(s: &ServiceState, key: &str) -> crate::Result<()> {
         .map_err(db)?;
     status
 }
-pub async fn maintenance_tick(s: &ServiceState) -> crate::Result<()> {
+pub async fn mail_maintenance_tick(s: &ServiceState) -> crate::Result<()> {
     sqlx::query("DELETE FROM service_tokens WHERE until<=now()")
         .execute(&s.pool)
         .await
@@ -575,6 +575,10 @@ pub async fn maintenance_tick(s: &ServiceState) -> crate::Result<()> {
     for k in jobs {
         kick(s, &k)
     }
+    Ok(())
+}
+
+pub async fn blob_gc_tick(s: &ServiceState) -> crate::Result<()> {
     let gc = sqlx::query("SELECT id,profile_id FROM service_gc ORDER BY created_at LIMIT 20")
         .fetch_all(&s.pool)
         .await
@@ -595,6 +599,11 @@ pub async fn maintenance_tick(s: &ServiceState) -> crate::Result<()> {
         }
     }
     Ok(())
+}
+
+pub async fn maintenance_tick(s: &ServiceState) -> crate::Result<()> {
+    mail_maintenance_tick(s).await?;
+    blob_gc_tick(s).await
 }
 
 /// Handoff result ("accepted") is acknowledgement by the configured SMTP relay,
