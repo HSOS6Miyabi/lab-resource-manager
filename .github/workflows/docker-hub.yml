@@ -19,6 +19,9 @@ env:
 
 jobs:
   build-test-publish:
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+      verified_digest: ${{ steps.publish.outputs.verified_digest }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
@@ -52,6 +55,7 @@ jobs:
         run: bash e2e/linux-ssh/run.sh
 
       - name: Publish and verify the tested image
+        id: publish
         if: >-
           github.repository == 'HSOS6Miyabi/lab-resource-manager' &&
           github.ref == 'refs/heads/main' &&
@@ -97,3 +101,102 @@ jobs:
           test "$(docker image inspect --format '{{.Id}}' "$LAB_IMAGE")" = "$TESTED_IMAGE_ID"
           test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$LAB_IMAGE")" = "$GITHUB_SHA"
           printf 'Published and verified: %s (%s, linux/amd64)\n' "$LAB_IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf 'verified_digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          echo 'published=true' >> "$GITHUB_OUTPUT"
+
+      - name: Package and verify Linux release binaries
+        shell: bash
+        env:
+          TESTED_IMAGE_ID: ${{ steps.image.outputs.id }}
+        run: bash deploy/package-release.sh "$TESTED_IMAGE_ID" "$RUNNER_TEMP/lab-binary-release" "$GITHUB_SHA"
+
+      - name: Stage release assets for the publishing job
+        if: steps.publish.outputs.published == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lab-binary-release
+          path: |
+            ${{ runner.temp }}/lab-binary-release/*.tar.gz
+            ${{ runner.temp }}/lab-binary-release/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  binary-release:
+    name: GitHub Release binaries
+    needs: build-test-publish
+    if: >-
+      needs.build-test-publish.outputs.published == 'true' &&
+      github.repository == 'HSOS6Miyabi/lab-resource-manager' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Retrieve artifacts from the tested image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: lab-binary-release
+          path: assets
+
+      - name: Publish verified binaries and checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_IMAGE_DIGEST: ${{ needs.build-test-publish.outputs.verified_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$VERIFIED_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          tag="build-${GITHUB_SHA:0:12}"
+          archive1=lab-resource-manager-linux-amd64.tar.gz
+          archive2=lab-resource-manager-linux-host-amd64.tar.gz
+          wanted="$(printf '%s\n' "$archive1" "$archive2" SHA256SUMS | sort)"
+          cd assets
+          test "$(find . -maxdepth 1 -type f -printf '%f\n' | sort)" = "$wanted"
+          test "$(awk '{print $2}' SHA256SUMS | sort)" = "$(printf '%s\n' "$archive1" "$archive2" | sort)"
+          sha256sum --strict -c SHA256SUMS
+          tip="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then
+            echo "Skip out-of-date GitHub Release: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          view() { gh release view "$tag" --repo "$GITHUB_REPOSITORY" "$@"; }
+          if ! view --json isDraft >/dev/null; then
+            if existing="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null)"; then
+              test "$existing" = "$GITHUB_SHA"
+            fi
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
+              --title "Lab Resource Manager $tag" \
+              --notes "Linux amd64 binaries from the tested image (Debian 13/glibc). Docker Compose remains the complete deployment. Source: $GITHUB_SHA. Docker image: kenvix/lab-resource-manager@$VERIFIED_IMAGE_DIGEST."
+          fi
+          target=""
+          for delay in 1 2 4 8; do
+            if target="$(view --json targetCommitish --jq .targetCommitish)" && [[ -n "$target" ]]; then break; fi
+            sleep "$delay"
+          done
+          test "$target" = "$GITHUB_SHA"
+          draft="$(view --json isDraft --jq .isDraft)"
+          existing_assets="$(view --json assets --jq '.assets[].name')"
+          for name in "$archive1" "$archive2" SHA256SUMS; do
+            if ! grep -Fxq -- "$name" <<<"$existing_assets"; then
+              test "$draft" = true
+              gh release upload "$tag" "$name" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
+          test "$(view --json assets --jq '.assets[].name' | sort)" = "$wanted"
+          verified="$(mktemp -d)"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$verified" --pattern "$archive1" --pattern "$archive2" --pattern SHA256SUMS
+          for name in "$archive1" "$archive2" SHA256SUMS; do
+            cmp "$name" "$verified/$name"
+          done
+          if [[ "$draft" = true ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
+          test "$(view --json isDraft --jq .isDraft)" = false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          printf 'Verified GitHub Release: %s\n' "$(view --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
