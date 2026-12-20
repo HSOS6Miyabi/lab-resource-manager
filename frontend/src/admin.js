@@ -602,7 +602,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       if(holder.dataset.scope===key)return;
       holder.dataset.scope=key;
       const original=n && dept===(v.department_id??null);
-      holder.innerHTML=admin ? '<p class="muted">全局管理员的应用权限由单点登录服务单独管理。</p>' :
+      holder.innerHTML=admin ? '<p class="muted">全局管理员自动获得所有已启用的应用和服务器的访问权限，包括以后新增的应用和服务器。</p>' :
         '<h3>应用与服务器</h3>' + (dept || original ? grantPicker("resource_ids",original ? v.resource_ids : [],dept) :
           '<p class="muted">请先选择所属部门，再分配应用和服务器。</p>');
     };
@@ -621,6 +621,8 @@ export async function grantsDialog(k, n, actor) {
   if (!current()) return;
   const v =
     k === "users" ? o : arr(o).find((j) => String(j.id) === String(n)) || {};
+  if (k === "users" && v.role === "admin")
+    return modal("全局管理员权限", "<p>全局管理员自动获得所有已启用的应用和服务器的访问权限。</p>");
   const deps = k === "groups" ? groupDepartments(v) : [];
   if (
     k === "groups" &&

@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS provider_admin_grants (
   PRIMARY KEY(user_id,resource_id)
 );
 REVOKE ALL ON provider_admin_grants FROM PUBLIC,lab_provider;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS portal_subject uuid NOT NULL DEFAULT gen_random_uuid();
 CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
  SELECT DISTINCT c.resource_id,c.client_id,l.issuer,l.subject,u.id AS user_id,
    u.username,u.real_name,
@@ -26,14 +27,22 @@ CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
     FROM service_objects o WHERE o.owner_user=u.id) AS picture
  FROM sso_imported_client c
  JOIN resources r ON r.id=c.resource_id AND r.active AND r.kind='application'
- JOIN oidc_subject_link l ON l.issuer=c.issuer
- JOIN users u ON u.id=l.user_id
+ JOIN effective_grants g ON g.resource_id=r.id
+ JOIN users u ON u.id=g.user_id
+ JOIN LATERAL (
+   SELECT link.issuer,link.subject FROM oidc_subject_link link
+   WHERE link.issuer=c.issuer AND link.user_id=u.id
+   UNION ALL
+   SELECT c.issuer,'portal:'||u.portal_subject::text
+   WHERE u.role='admin' AND NOT EXISTS (
+     SELECT 1 FROM oidc_subject_link link WHERE link.issuer=c.issuer AND link.user_id=u.id)
+     AND NOT EXISTS (
+     SELECT 1 FROM oidc_subject_link link WHERE link.issuer=c.issuer AND link.subject='portal:'||u.portal_subject::text)
+ ) l ON true
  LEFT JOIN provider_admin_grants a ON a.user_id=u.id AND a.resource_id=c.resource_id
    AND a.client_id=c.client_id AND a.issuer=c.issuer AND a.subject=l.subject
    AND a.bound_username=u.username AND u.role='admin'
  WHERE u.state='active' AND (NOT u.require_verified_email OR u.email_verified)
-   AND (a.user_id IS NOT NULL OR EXISTS (
-     SELECT 1 FROM effective_grants g WHERE g.resource_id=r.id AND g.user_id=u.id))
    AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date);
 GRANT SELECT ON provider_accounts TO lab_provider;
 CREATE OR REPLACE VIEW provider_catalog_grants WITH (security_barrier=true) AS

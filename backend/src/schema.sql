@@ -267,7 +267,11 @@ CREATE OR REPLACE VIEW effective_grants AS
  SELECT ug.user_id,ug.resource_id FROM user_grants ug JOIN users u ON u.id=ug.user_id
  WHERE (NOT u.require_verified_email OR u.email_verified) AND ug.origin_department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) AND resource_in_department(ug.resource_id,ug.origin_department_id)
  UNION SELECT ga.user_id,ga.resource_id FROM group_resource_access ga JOIN users u ON u.id=ga.user_id
- WHERE NOT u.require_verified_email OR u.email_verified;
+ WHERE NOT u.require_verified_email OR u.email_verified
+ UNION SELECT u.id,r.id FROM users u CROSS JOIN resources r
+ WHERE u.role='admin' AND u.state='active' AND r.active
+   AND (NOT u.require_verified_email OR u.email_verified)
+   AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date);
 ALTER TABLE applications ADD COLUMN IF NOT EXISTS approved_profile jsonb;
 DO $$
 BEGIN

@@ -1,3 +1,4 @@
+import { denied } from "./access-page.js";
 import { accessContext } from "./store.js";
 import { isIP } from "node:net";
 import express from "express";
@@ -114,20 +115,6 @@ export function server({
     };
     accessContext.run({ request }, next);
   });
-  function denied(res, message = "当前账号没有此应用的登录权限或尚未绑定登录身份。请联系管理员核对应用授权和账号绑定。") {
-    return res.status(403).set("Content-Security-Policy",
-      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-      .type("html").send(`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-      <meta name="viewport" content="width=device-width,initial-scale=1">
-      <title>无法登录应用 · 实验室资源中心</title>
-      <style>
-        body{margin:0;display:grid;place-items:center;min-height:100svh;background:#f3f7fb;color:#192e45;font:16px/1.7 system-ui,sans-serif}
-        main{margin:1rem;padding:clamp(1.3rem,5vw,2.5rem);max-width:26rem;background:white;border:1px solid #cfdeec;border-radius:1rem}
-        small{color:#09677b;font-weight:600}h1{font-size:1.6rem;margin:.6rem 0}p{color:#465e75;margin:0 0 1.5rem}
-        a{display:inline-block;color:white;background:#095f74;border-radius:.55rem;padding:.55rem 1rem;text-decoration:none}
-      </style><main><small>实验室资源中心 · 403</small><h1>无法登录应用</h1>
-      <p>${escape(message)}</p><a href="/#/apps">查看我的应用</a></main></html>`);
-  }
   const pending = adapter && new adapter("PortalLogin");
   async function login(res, payload) {
     const uid = randomUUID(),
@@ -174,7 +161,7 @@ export function server({
     const entry = saml.providers.find(
       (p) => p.client.client_id === flow.client,
     );
-    if (!entry) return denied(res, "应用的单点登录配置已变更。请从应用重新登录，或联系管理员检查接入配置。");
+    if (!entry) return denied(res, "config");
     return finishSaml(
       res,
       id,
@@ -202,7 +189,7 @@ export function server({
       const grant = new provider.Grant({ clientId, accountId: u.subject });
       grant.addOIDCScope(i.params.scope);
       result = { consent: { grantId: await grant.save() } };
-    } else return denied(res, "当前登录身份与请求不匹配。请返回应用重新登录。");
+    } else return denied(res, "identity");
     await provider.interactionFinished(req, res, result, {
       mergeWithLastSubmission: i.prompt.name === "consent",
     });
@@ -234,7 +221,7 @@ export function server({
     const user = await account(flow.client.client_id, { id });
     if (!user?.email) {
       await log(flow.client.client_id,id,"saml",false);
-      return user ? denied(res, "此应用需要邮箱才能登录。请联系管理员核对账号邮箱及其共享设置。") : denied(res);
+      return user ? denied(res, "email") : denied(res);
     }
     if (!(await remember(flow.info.extract.request.id)))
       return res.sendStatus(409);

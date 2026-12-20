@@ -191,7 +191,7 @@ async function editConnection(root, resourceId, status) {
  <div class="client-line"><input id="client-secret" type="password" name="secret" autocomplete="new-password" maxlength="512" minlength="32" spellcheck="false"><button type="button" class="secondary" data-generate>生成新密钥</button>${copy("secret", "复制密钥")}</div></div>
  <div class="wide"><label for="client-callbacks"></label><div class="client-line"><textarea id="client-callbacks" name="callbacks" required rows="2" spellcheck="false"></textarea>${copy("callbacks")}</div></div>
  <div class="wide form-actions"><button class="primary" type="submit">保存并生效</button><button type="button" class="secondary" data-reset>还原修改</button><span role="status"></span></div>
- <p class="muted wide">修改 ID、密钥或回调地址后，请同步更新应用端配置。修改 ID 后需要重新核对绑定该 ID 的管理员授权。</p>
+ <p class="muted wide">修改 ID、密钥或回调地址后，请同步更新应用端配置。</p>
  <div class="wide app-guide"><strong>身份服务公共参数</strong><div data-info></div></div>
  </form>`;
   const form = root.querySelector("form"),

@@ -282,7 +282,9 @@ function rowActions(k, o, readonly, labAdmin) {
   return (
     button("edit-" + k, "编辑", "secondary", at) +
     (k === "resources" ? button("manage-files", "附件", "secondary", at) : "") +
-    (k === "users" || k === "groups"
+    (k === "users" && o.role === "admin"
+      ? '<span class="muted">自动授权全部应用和服务器</span>'
+      : k === "users" || k === "groups"
       ? button("grant-" + k, "授权", "secondary", at)
       : "")
   );
