@@ -183,8 +183,8 @@ try:
         recent=exe('tail','-c',f'+{offset+1}',openssh_log).stdout
         return 'Accepted publickey for '+name+' ' in recent and 'pam_open_session' in recent
     wait(confirmed_session_deny,'no evidence that the public key succeeded and PAM then refused session opening',5)
-    # Relay retries every five seconds. Give a false-positive event at least
-    # two full polls to appear, while leaving our SSH daemon and relay active.
+    # Keep the relay live long enough for any wrong success event or known
+    # delivery retry to appear, without triggering a production poll.
     quiet_until=time.monotonic()+12
     while time.monotonic()<quiet_until:
         assert session_state(2)==first_receipts, 'PAM logged a success after session setup actually failed'
@@ -207,6 +207,27 @@ assert ssh('publickey','printf ok').stdout=='ok'
 elapsed=time.monotonic()-t0
 assert elapsed<10, f'optional telemetry outage delayed login {elapsed:.2f}s'
 pass_case(f'authorized SSH continues without telemetry listener ({elapsed:.2f}s); central authorization remains required')
+
+
+# Seed one exact private spool record while the isolated relay is down; it
+# represents a prior durable synthetic receipt, not a live user event.
+fixture_id=secrets.token_hex(16)
+spool='/var/lib/lab-login-logs'
+recovered=json.dumps(dict(username=name,service='sshd',
+    occurred_unix_ms=time.time_ns()//1_000_000,source_ip='127.0.0.1'))
+exe('sh','-ec','dir="$1"; id="$2"; umask 077; '
+    'test -d "$dir"; test ! -e "$dir/$id"; '
+    'cat > "$dir/.$id.pending"; sync "$dir/.$id.pending"; '
+    'ln "$dir/.$id.pending" "$dir/$id"; rm -- "$dir/.$id.pending"; sync "$dir"',
+    'sh',spool,fixture_id,stdin=recovered)
+background('relay','/usr/local/bin/lab-login-forwarder')
+wait(lambda:any(x['occurrences']==4 for x in events(member,mine)),
+     'startup scan did not deliver the existing private spool receipt',20)
+assert session_state(4)==first_receipts
+wait(lambda:exe('test','!','-e',spool+'/'+fixture_id,ok=False).returncode==0,
+     'acknowledged startup receipt was not removed from the private spool',8)
+assert session_state(4)==first_receipts
+pass_case('relay restart delivers a previously synced synthetic spool receipt once and deletes it only on acknowledgement')
 
 # The fixture's original success receipt assertions above remain unchanged.
 # Actual native sshd/PAM -> PAM environment -> distro login profile, not a mock shell.

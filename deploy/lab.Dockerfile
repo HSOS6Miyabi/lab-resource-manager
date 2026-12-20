@@ -22,6 +22,7 @@ COPY --from=toolchain /usr/local/cargo/bin /usr/local/cargo/bin
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH CARGO_TARGET_DIR=/out
 WORKDIR /src
 COPY identity ./identity
+RUN cargo test --manifest-path identity/Cargo.toml --release --locked --bin lab-login-forwarder -- --test-threads=1
 RUN cargo build --manifest-path identity/Cargo.toml --release --locked --lib --bin lab-login-forwarder
 
 FROM toolchain AS native
