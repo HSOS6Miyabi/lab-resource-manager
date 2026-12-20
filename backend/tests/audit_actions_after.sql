@@ -38,3 +38,8 @@ $invalid$;
 INSERT INTO audit(action_code,target) VALUES(public.audit_action_code('fixture.旧动作'),'fixture.after');
 SELECT pg_temp.require((SELECT action='fixture.旧动作' FROM audit_actions_readable r JOIN audit a USING(id) WHERE a.target='fixture.after'),
  'new_write_resolves_same_label_in_readable_view');
+
+SELECT pg_temp.audit_storage_sample('new');
+SELECT variant,op,count(*) AS samples,round(percentile_cont(.5) WITHIN GROUP (ORDER BY ms)::numeric,4) AS p50_ms,
+ round(percentile_cont(.95) WITHIN GROUP (ORDER BY ms)::numeric,4) AS p95_ms
+ FROM audit_storage_perf WHERE n>25 GROUP BY variant,op ORDER BY op,variant;

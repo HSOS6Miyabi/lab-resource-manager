@@ -12,7 +12,11 @@ cleanup() {
   local rc=$?
   trap - EXIT
   if [[ -f "$fixture/compose.yaml" ]]; then
-    if ((rc != 0)); then "${compose[@]}" ps --all || true; fi
+    if ((rc != 0)); then
+      "${compose[@]}" ps --all || true
+      # This namespace always contains disposable synthetic data.
+      "${compose[@]}" logs --no-color --tail 50 api | grep -E 'Error:|DatabaseError|SQLSTATE' | head -20 || true
+    fi
     "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
   fi
   rm -rf -- "$fixture"

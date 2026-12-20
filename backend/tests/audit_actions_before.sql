@@ -75,3 +75,54 @@ CREATE TEMP TABLE old_audit_keys ON COMMIT DROP AS SELECT * FROM audit_event_key
 CREATE TEMP TABLE audit_chunk_files_before ON COMMIT DROP AS
  SELECT format('%I.%I',chunk_schema,chunk_name) AS name,pg_relation_filenode(format('%I.%I',chunk_schema,chunk_name)::regclass) AS inode
  FROM timescaledb_information.chunks WHERE hypertable_schema='public' AND hypertable_name='audit';
+
+CREATE TEMP TABLE audit_storage_perf(variant text,op text,n integer,ms double precision) ON COMMIT DROP;
+CREATE FUNCTION pg_temp.audit_storage_sample(variant text)
+RETURNS void LANGUAGE plpgsql AS $audit_perf$
+DECLARE i integer; at_time timestamptz; t timestamptz; actor bigint; ids bigint[]; seen bigint;
+BEGIN
+ SELECT id INTO STRICT actor FROM users WHERE username='imageqa';
+ FOR i IN 1..145 LOOP
+  at_time:='2025-09-19T10:00:00Z'::timestamptz + make_interval(secs=>i*30);
+  t:=clock_timestamp();
+  IF variant='old' THEN
+    WITH added AS (
+      INSERT INTO audit(occurred_at,actor_id,action,target,source_ip)
+      SELECT at_time,actor,CASE WHEN n<4 THEN 'auth.login' WHEN n<7 THEN 'host.pam.allowed'
+           ELSE 'fixture.event' END,'synthetic','2001:db8::86'::inet
+      FROM generate_series(1,8) AS s(n) RETURNING id
+    ) SELECT array_agg(id) INTO ids FROM added;
+  ELSE
+    WITH added AS (
+      INSERT INTO audit(occurred_at,actor_id,action_code,target,source_ip)
+      SELECT at_time,actor,public.audit_action_code(CASE WHEN n<4 THEN 'auth.login' WHEN n<7 THEN 'host.pam.allowed'
+           ELSE 'fixture.event' END),'synthetic','2001:db8::86'::inet
+      FROM generate_series(1,8) AS s(n) RETURNING id
+    ) SELECT array_agg(id) INTO ids FROM added;
+  END IF;
+  INSERT INTO audit_storage_perf VALUES(variant,'audit_write_batch_8',i,1000*extract(epoch FROM clock_timestamp()-t));
+
+  t:=clock_timestamp();
+  SELECT count(*) INTO seen FROM (
+    SELECT id, action FROM audit_history
+    WHERE actor_id=actor AND occurred_at>=at_time AND occurred_at<at_time+interval '20 second'
+      AND action IN ('auth.login','host.pam.allowed','fixture.event')
+    ORDER BY occurred_at DESC,id DESC LIMIT 40) scoped;
+  IF seen<>4 THEN RAISE EXCEPTION 'synthetic scoped audit report lost label parity (%)',seen; END IF;
+  INSERT INTO audit_storage_perf VALUES(variant,'actor_time_label_report',i,1000*extract(epoch FROM clock_timestamp()-t));
+
+  t:=clock_timestamp();
+  IF variant='old' THEN
+    DELETE FROM audit WHERE id=ANY(ids)
+      AND action IN ('host.pam.allowed','host.pam.denied');
+  ELSE
+    DELETE FROM audit WHERE id=ANY(ids) AND action_code IN (1,2);
+  END IF;
+  GET DIAGNOSTICS seen=ROW_COUNT;
+  IF seen<>3 THEN RAISE EXCEPTION 'synthetic audit retention selected different rows'; END IF;
+  INSERT INTO audit_storage_perf VALUES(variant,'targeted_audit_retention_batch_3',i,1000*extract(epoch FROM clock_timestamp()-t));
+  DELETE FROM audit WHERE id=ANY(ids);
+ END LOOP;
+END
+$audit_perf$;
+SELECT pg_temp.audit_storage_sample('old');

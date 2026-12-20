@@ -445,7 +445,7 @@ CREATE OR REPLACE VIEW public.audit_actions_readable WITH (security_invoker=true
 REVOKE ALL ON public.audit_actions_readable FROM PUBLIC;
 
 -- Preserve the department at event time. No later user move reattributes historical audit.
-CREATE OR REPLACE FUNCTION audit_department() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public AS $
+CREATE OR REPLACE FUNCTION audit_department() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public AS $typed_audit_department$
 DECLARE n BIGINT; action_label text;
 BEGIN
  IF NEW.department_id IS NOT NULL THEN RETURN NEW;END IF;
@@ -460,7 +460,7 @@ BEGIN
   END IF;
  END IF;
  IF NEW.department_id IS NULL AND NEW.actor_id IS NOT NULL THEN SELECT lab_membership(role,department_id) INTO NEW.department_id FROM users WHERE id=NEW.actor_id;END IF;
- RETURN NEW;END $$;
+ RETURN NEW;END $typed_audit_department$;
 DROP TRIGGER IF EXISTS audit_department ON audit;
 CREATE TRIGGER audit_department BEFORE INSERT ON audit FOR EACH ROW EXECUTE FUNCTION audit_department();
 
