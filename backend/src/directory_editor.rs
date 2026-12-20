@@ -269,6 +269,41 @@ pub async fn edit_group(tx:&mut Tx<'_>,group:i64,who:i64,v:Option<&Value>)->Resu
 pub fn enabled() -> bool {
     std::env::var("LAB_DIRECTORY_USER_LIFECYCLE").as_deref() == Ok("enabled")
 }
+
+pub async fn link_tick(s: &App) -> Result<bool, Error> {
+    let mut tx = s.pool.begin().await?;
+    let job: Option<(String,i64)> = sqlx::query_as(
+        "SELECT kind,entity_id FROM directory_link_jobs WHERE next_try<=now()
+         ORDER BY next_try LIMIT 1 FOR UPDATE SKIP LOCKED"
+    ).fetch_optional(&mut *tx).await?;
+    let Some((kind,id)) = job else { return Ok(false) };
+    let sql = if kind == "user" {
+        "SELECT jsonb_build_object('kind','user','op','profile','name',u.username,'number',u.uid_number,
+         'uuid',p.attributes->'entryuuid'->>0,'profile',jsonb_build_object('displayName',u.real_name,
+         'student_level',coalesce(u.student_level,''))) FROM users u
+         LEFT JOIN directory_source_profiles p ON p.user_id=u.id
+         WHERE u.id=$1 AND (u.directory_managed OR u.migrated) AND u.state<>'deleted'"
+    } else {
+        "SELECT jsonb_build_object('kind','group','op','profile','name',d.name,'number',i.gid_number,
+         'profile',jsonb_build_object('displayName',g.name,'description',g.description))
+         FROM directory_group_imports i JOIN resource_groups g ON g.id=i.group_id
+         JOIN directory_groups d ON d.gid_number=i.gid_number WHERE g.id=$1"
+    };
+    let req: Option<Value> = sqlx::query_scalar(sql).bind(id).fetch_optional(&mut *tx).await?;
+    let applied = match req {
+        Some(v) => ldap(v).await.is_ok_and(|r| r["ok"]==true),
+        None => true,
+    };
+    let done = if applied {
+        "DELETE FROM directory_link_jobs WHERE kind=$1 AND entity_id=$2"
+    } else {
+        eprintln!("Directory profile update deferred for {kind} {id}");
+        "UPDATE directory_link_jobs SET next_try=now()+interval '1 minute' WHERE kind=$1 AND entity_id=$2"
+    };
+    sqlx::query(done).bind(kind).bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
 async fn store_keys(
     tx: &mut Tx<'_>,
     id: i64,

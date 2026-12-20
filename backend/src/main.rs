@@ -236,6 +236,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+    if directory_editor::enabled() {
+        let links=s.clone();
+        tokio::spawn(async move {
+            let mut tick=tokio::time::interval(Duration::from_secs(5));
+            loop {
+                tick.tick().await;
+                for _ in 0..16 {
+                    if !matches!(directory_editor::link_tick(&links).await,Ok(true)) { break; }
+                }
+            }
+        });
+    }
     group_directory::start(s.clone());
     resource_login::start(s.pool.clone());
     session_cleanup::start(s.pool.clone());

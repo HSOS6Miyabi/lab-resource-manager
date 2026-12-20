@@ -268,3 +268,35 @@ BEGIN
    CREATE VIEW public.provider_catalog_grants AS SELECT NULL::bigint AS user_id,NULL::bigint AS resource_id WHERE false;
  END IF;
 END $$;
+
+CREATE TABLE IF NOT EXISTS directory_link_jobs(
+ kind text NOT NULL CHECK(kind IN ('user','group')),
+ entity_id bigint NOT NULL,
+ next_try timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(kind,entity_id)
+);
+CREATE OR REPLACE FUNCTION enqueue_directory_link() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE k text; n bigint;
+BEGIN
+ IF TG_TABLE_NAME='users' THEN
+   IF NOT (NEW.directory_managed OR NEW.migrated) OR NEW.state='deleted' THEN RETURN NEW; END IF;
+   IF TG_OP='UPDATE' AND (NEW.real_name,NEW.student_level,NEW.directory_managed,NEW.migrated)
+      IS NOT DISTINCT FROM (OLD.real_name,OLD.student_level,OLD.directory_managed,OLD.migrated) THEN RETURN NEW; END IF;
+   k:='user'; n:=NEW.id;
+ ELSIF TG_TABLE_NAME='directory_group_imports' THEN
+   k:='group'; n:=NEW.group_id;
+ ELSE
+   IF (NEW.name,NEW.description) IS NOT DISTINCT FROM (OLD.name,OLD.description)
+      OR NOT EXISTS(SELECT 1 FROM directory_group_imports WHERE group_id=NEW.id) THEN RETURN NEW; END IF;
+   k:='group'; n:=NEW.id;
+ END IF;
+ INSERT INTO directory_link_jobs(kind,entity_id) VALUES(k,n)
+ ON CONFLICT(kind,entity_id) DO UPDATE SET next_try=now();
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER directory_link_user AFTER INSERT OR UPDATE OF real_name,student_level,directory_managed,migrated
+ ON users FOR EACH ROW EXECUTE FUNCTION enqueue_directory_link();
+CREATE OR REPLACE TRIGGER directory_link_group AFTER UPDATE OF name,description
+ ON resource_groups FOR EACH ROW EXECUTE FUNCTION enqueue_directory_link();
+CREATE OR REPLACE TRIGGER directory_link_import AFTER INSERT OR UPDATE OF group_id,gid_number
+ ON directory_group_imports FOR EACH ROW EXECUTE FUNCTION enqueue_directory_link();

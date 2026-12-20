@@ -200,8 +200,14 @@ pub async fn profile(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
         .transpose()?;
     let shell = check_shell(&s, &v).await?;
     let mut tx = s.pool.begin().await?;
+    let directory = if name.is_some() && crate::directory_editor::enabled() {
+        Some(crate::directory_editor::lock_user(&mut tx,id).await?)
+    } else { None };
     sqlx::query("UPDATE users SET real_name=COALESCE($1,real_name),shell=CASE WHEN $2 THEN $3 ELSE shell END WHERE id=$4").bind(name).bind(v.get("shell").is_some()).bind(shell).bind(id).execute(&mut *tx).await?;
     audit(&mut tx, Some(id), "profile.updated", id).await?;
+    if let Some(req) = directory {
+        crate::directory_editor::sync_profile(&mut tx,id,req,&json!({"real_name":true})).await?;
+    }
     tx.commit().await?;
     Ok(Json(user_json(&s, id).await?))
 }

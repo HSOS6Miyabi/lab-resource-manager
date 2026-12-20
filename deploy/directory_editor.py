@@ -234,7 +234,7 @@ def execute(c, base, req):
         if after["loginShell"] != req["shell"] or set(after["sshPublicKey"]) != desired:
             raise Conflict()
         return {"ok": True, "shell": "applied", "ssh_public_keys": "applied"}
-    if req["op"]=="profile" and not group:
+    if req["op"]=="profile":
         req.update(op="write",revision=rev,changes={})
     if req.get("revision")!=rev:
         raise Conflict()
