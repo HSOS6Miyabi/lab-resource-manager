@@ -87,6 +87,9 @@ impl Dataset {
     }
     // Only call this after the field was checked against spec's static whitelist.
     fn col(self, k: &str) -> String {
+        if k == "state" && matches!(self, Self::Users) {
+            return "CASE WHEN t.state='active' AND t.expires_on < (now() AT TIME ZONE 'UTC')::date THEN 'expired' ELSE t.state END".into();
+        }
         if k == "posix_gid" && matches!(self, Self::Groups) {return "t.effective_gid".into();}
         if k == "department_name" && matches!(self, Self::Apps | Self::MyApps) {
             return "(t.snapshot->>'department_name')".into();
@@ -135,6 +138,9 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         ),
         _ => row,
     };
+    let row = if matches!(d, Dataset::Users) {
+        format!("({row}) || jsonb_build_object('effective_state',{})", d.col("state"))
+    } else { row };
     let audit_projection;
     let projected = if matches!(d,Dataset::Audit) {
         audit_projection=include_str!("audit_display.sql").replace("GLOBAL_SCOPE",if uid.is_none() {"true"} else {"false"});

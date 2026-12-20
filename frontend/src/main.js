@@ -1108,6 +1108,9 @@ document.addEventListener("submit", async (e) => {
       delete o._id;
       if ("active" in o) o.active = o.active === "true";
       if (k === "users") {
+        const enabled = f.querySelector("[data-account-enabled]");
+        if (enabled && (!n || enabled.dataset.manual !== (enabled.defaultChecked ? "active" : "disabled")))
+          o.state = enabled.dataset.manual;
         const picker=f.querySelector('[data-user-grants] lab-grant-picker');
         delete o.resource_ids;
         if (picker) {

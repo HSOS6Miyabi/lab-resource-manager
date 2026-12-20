@@ -8,7 +8,7 @@ const col = (key, label, opt = {}) => ({ key, label, ...opt }),
   opts = (o) => Object.entries(o),
   lookup = (o, k) => o[k] || k;
 const st = { pending: "待审批", approved: "已通过", rejected: "未通过" },
-  us = { active: "已启用", disabled: "已停用", deleted: "已删除" },
+  us = { active: "已启用", disabled: "已停用", expired: "已到期" },
   at = { new: "首次申请", renewal: "延期申请" },
   rl = { member: "成员", lab_admin: "课题组管理员", department_admin: "部门管理员", admin: "全局管理员" },
   enabled = { true: "已启用", false: "已停用" };
@@ -24,7 +24,7 @@ const al = {
     options: opts(enabled),
     fmt: (v) => esc(lookup(enabled, v)),
   }),
-  state: col("state", "账号状态", { options: opts(us), fmt: (v) => badge(v) }),
+  state: col("state", "账号状态", { options: opts(us), fmt: (v, row) => badge(row.effective_state || v) }),
   role: col("role", "角色", {
     options: opts(rl),
     fmt: (v) => esc(lookup(rl, v)),

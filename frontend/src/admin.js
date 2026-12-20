@@ -362,14 +362,11 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         attrs: 'inputmode="numeric" pattern="[0-9]{4}" maxlength="4"',
       }) +
       "</div><h3>账号状态与有效期</h3><div class=\"cols\">" +
-      field("state", "账号状态", {
-        type: "select",
-        value: v.state || "active",
-        options: [
-          ["active", "已启用"],
-          ...(directory?.creating && directory.managed ? [] : [["disabled", "已停用"]]),
-        ],
-      }) +
+      '<div class="account-status"><strong>账号状态</strong>' +
+      '<label><input type="checkbox" role="switch" aria-label="启用账号" data-account-enabled' +
+      (v.state === "disabled" ? "" : " checked") +
+      (directory?.creating && directory.managed ? " disabled" : "") +
+      '><span data-state-caption></span></label><small data-state-help></small></div>' +
       termControl(n ? v.expires_on : null) + "</div>" +
       '<div class="directory-actions">' + roleAction +
       (n && isGlobalAdmin(actor) ? button("directory-reset", "重置密码", "secondary", dataid(n)) : "") +
@@ -500,6 +497,29 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         : ""),
   );
   void refreshResourceToken(d.querySelector("[data-resource-token=host]"));
+  if (k === "users") {
+    const toggle = d.querySelector("[data-account-enabled]");
+    const f = toggle.form;
+    const updateStatus = () => {
+      const until = f.elements.expires_on.value;
+      const expired = !f.querySelector("[data-term-unlimited]").checked && until &&
+        until < new Date().toISOString().slice(0,10);
+      toggle.disabled = Boolean(expired || (directory?.creating && directory.managed));
+      toggle.checked = !expired && toggle.dataset.manual === "active";
+      d.querySelector("[data-state-caption]").textContent = toggle.checked ? "已启用" :
+        expired && toggle.dataset.manual === "active" ? "已到期" : "已停用";
+      d.querySelector("[data-state-help]").textContent = expired
+        ? (toggle.dataset.manual === "active" ? "账号已自动停用。延长有效期后即可恢复使用。" : "管理员已停用账号。续期后仍需手动启用。")
+        : directory?.creating && directory.managed ? "新建 LDAP 账号后可手动停用。" :
+          "截止日期当天仍可使用，次日零时（UTC）自动停用。";
+    };
+    toggle.dataset.manual = v.state || "active";
+    toggle.addEventListener("change", () => {
+      toggle.dataset.manual = toggle.checked ? "active" : "disabled";
+    });
+    f.addEventListener("change", updateStatus);
+    updateStatus();
+  }
   if (k === "users" && isGlobalAdmin(actor)) {
     const r = d.querySelector("[name=role]"),
       s = d.querySelector("[name=department_id]"),
@@ -540,8 +560,8 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       if (changedLab && r.value === "lab_admin") r.value = "member";
       l.required = r.value === "lab_admin";
       s.required = l.required || r.value === "department_admin";
-      const state = f.elements.state;
-      state.setCustomValidity(l.required && state.value !== "active"
+      const state = f.querySelector("[data-account-enabled]");
+      state.setCustomValidity(l.required && !state.checked
         ? "课题组管理员须使用已启用的账号。" : "");
       let warning = f.querySelector("[data-department-change]");
       if (moved && !warning) {
@@ -554,10 +574,10 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       }
       if (!moved) warning?.remove();
     };
-    r.addEventListener("change", sync);
-    s.addEventListener("change", sync);
-    l.addEventListener("change", sync);
-    f.elements.state.addEventListener("change", sync);
+    for (const control of [r, s, l]) control.addEventListener("change", sync);
+    f.addEventListener("change", ({target}) => {
+      if (target.matches("[data-account-enabled], [data-term-unlimited], [name=expires_on]")) sync();
+    });
     sync();
     // A historical orphan remains stored, but is not a current selectable lab.
     // If no actual choice changes, omit lab_id rather than erasing history.
