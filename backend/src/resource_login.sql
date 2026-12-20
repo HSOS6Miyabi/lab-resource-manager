@@ -79,6 +79,17 @@ CREATE OR REPLACE FUNCTION public.audit_action_code(action_label text)
 RETURNS smallint LANGUAGE plpgsql VOLATILE STRICT SET search_path=pg_catalog,public AS $$
 DECLARE code_value smallint;
 BEGIN
+  -- These five codes are seeded and checked above before any writer can
+  -- start. Avoid an extra dictionary query on the frequent canonical auth
+  -- paths; keep all other labels on the original lookup/insert path.
+  CASE action_label COLLATE pg_catalog."C"
+    WHEN 'host.pam.allowed' THEN RETURN 1;
+    WHEN 'host.pam.denied' THEN RETURN 2;
+    WHEN 'auth.login' THEN RETURN 3;
+    WHEN 'auth.passkey.login' THEN RETURN 4;
+    WHEN 'sso.login' THEN RETURN 5;
+    ELSE NULL;
+  END CASE;
   SELECT code INTO code_value FROM public.audit_action_labels WHERE label=action_label;
   IF FOUND THEN RETURN code_value; END IF;
   INSERT INTO public.audit_action_labels(label) VALUES(action_label)

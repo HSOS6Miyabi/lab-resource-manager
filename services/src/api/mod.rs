@@ -124,6 +124,11 @@ impl ServiceState {
         self
     }
     pub async fn migrate(&self) -> crate::Result<()> {
+        // This library also exposes its migration entry point to native
+        // callers. It must not create service state on a plain database.
+        let supported: bool = sqlx::query_scalar(include_str!("../../../backend/src/timescale_required.sql"))
+            .fetch_one(&self.pool).await.map_err(db)?;
+        if !supported { return Err(ServiceError::Config); }
         sqlx::raw_sql(include_str!("schema.sql"))
             .execute(&self.pool)
             .await

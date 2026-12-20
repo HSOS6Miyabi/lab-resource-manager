@@ -18,6 +18,10 @@ SELECT pg_temp.require((SELECT count(*)=1 FROM audit_action_labels WHERE label='
 SELECT pg_temp.require(public.audit_action_code('host.pam.allowed')=1
  AND public.audit_action_code('fixture.旧动作')=public.audit_action_code('fixture.旧动作'),
  'canonical_action_codes_fixed_and_custom_label_stable');
+SELECT pg_temp.require(
+  count(*)=5 AND bool_and(public.audit_action_code(label)=code),
+  'all_canonical_fast_codes_match_the_real_label_dictionary')
+FROM public.audit_action_labels WHERE code BETWEEN 1 AND 5;
 SELECT pg_temp.require(EXISTS(SELECT FROM audit_chunk_files_before)
  AND NOT EXISTS (SELECT FROM audit_chunk_files_before WHERE inode=pg_relation_filenode(name::regclass)),
  'actual_existing_Timescale_audit_chunks_rewrote_storage');

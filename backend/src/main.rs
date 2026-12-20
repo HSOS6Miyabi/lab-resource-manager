@@ -115,7 +115,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .fetch_one(&pool)
         .await?;
     if !compatible_timescale {
-        return Err("需要安装并启用 TimescaleDB 2.13 或更新的 2.x 版本；请先由数据库管理员完成迁移".into());
+        return Err("站点数据库须安装 TimescaleDB 2.18 或更新的 2.x 版本，并在 PostgreSQL 启动时预加载；请先由数据库管理员完成迁移".into());
     }
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(12239472)")

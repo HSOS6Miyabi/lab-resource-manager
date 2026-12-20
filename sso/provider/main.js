@@ -7,6 +7,7 @@ import { createPrivateKey } from "node:crypto";
 import { storage, accessContext } from "./store.js";
 import { federation } from "./saml.js";
 import { server } from "./server.js";
+import { requireTimescaleRuntime } from "./runtime-db.js";
 
 const read = (name) => readFileSync("/run/provider/" + name, "utf8").trim();
 const issuer = process.env.LAB_ISSUER;
@@ -20,6 +21,7 @@ const db = new Pool({
   max: 8,
   statement_timeout: 5000,
 });
+await requireTimescaleRuntime(db);
 const jwk = {
   ...createPrivateKey(read("oidc.key")).export({ format: "jwk" }),
   kid: read("kid"),
