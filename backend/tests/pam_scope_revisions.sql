@@ -109,13 +109,13 @@ INSERT INTO resource_login_events(occurred_at,user_id,username,user_department_i
  ) incoming(h,s,k) JOIN resources r ON r.id=h
  ON CONFLICT DO NOTHING;
 SELECT pg_temp.assert_scope('bulk healthy and stale pairs with ignored replay',8);
-DO $ BEGIN
+DO $$ BEGIN
  IF (SELECT count(*) FROM resource_login_events WHERE user_id IN(97201,97202))<>15
  OR EXISTS(
    SELECT FROM pam_rollup_pair_state b JOIN pam_scope_revisions v ON v.scope_kind=2 AND v.scope_id=b.resource_id
    WHERE b.resource_id=97301 AND b.user_id IN(97201,97202) AND b.resource_generation<>v.generation
  ) THEN RAISE EXCEPTION 'duplicate consumed or stale pair basis survived mixed batch'; END IF;
-END $;
+END $$;
 UPDATE resource_login_events SET occurrences=occurrences+1
  WHERE event_id IN('pam-bulk-new-stale','pam-bulk-new-healthy');
 SELECT pg_temp.assert_scope('multi-pair update uses exact per-pair summaries',8);

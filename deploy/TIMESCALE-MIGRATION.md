@@ -1,4 +1,4 @@
-# TimescaleDB database upgrade (preparation only)
+# TimescaleDB database upgrade
 
 The API now requires an installed TimescaleDB 2.x extension, version 2.13 or later, in its actual database. It checks before migration locks or application DDL and never installs the extension. The floor is the modern hypertable API baseline, not a claim that every server/extension release pair has been tested. Check Tiger Data’s PostgreSQL compatibility matrix for the exact installed pair. The initial compatibility fixture used PostgreSQL 18.6 and TimescaleDB 2.29.1 separately from production.
 
@@ -10,4 +10,12 @@ New Compose deployments use a digest-pinned official TimescaleDB PostgreSQL 17 i
 2. Build and test against the isolated target. Verify primary/replay uniqueness, account/session permissions, SID/POSIX identity and LDAP mapping, retention, audit/log ordering and scope. Reconcile row counts and ID/sequence continuity plus schema constraints. Verify the old database without Timescale is rejected before application DDL.
 3. At cutover only, stop writers or use an approved replication-and-reconciliation procedure. Verify the final delta before changing the app connection. Keep an independent recovery route per operator policy.
 
-Raw resource events remain relational in TimescaleDB. Their sole sequence ID and replay key (resource_id,source,event_id) deliberately have no time component; mutating occurred_at during PAM coalescing and running groups across time windows must not change. Do not replace these keys with time-qualified keys or convert this table in place. No duplicate aggregate store is installed on startup; only add a separate aggregate hypertable when a measured, explicit report can use it without exposing identities or changing replay semantics.
+## Log storage
+
+At startup the API converts public.audit and public.resource_login_events to seven-day hypertables in the schema transaction. Schedule the first startup during a quiet period. The conversion takes exclusive table locks. Before upgrading, save a private backup of both tables, their sequences, and dependent schema, and rehearse restoration. Deploy the matching API image on every writer before restarting any instance.
+
+Audit entries use occurred_at. Login receipts use recorded_at, initialized from the earliest known event time during migration and from statement time for new receipts. PAM can advance occurred_at across a chunk boundary while the receipt stays in its original chunk. User-facing time filters and retention use occurred_at.
+
+The ordinary tables audit_event_keys and login_event_keys enforce global ID uniqueness, one audit entry per login receipt and one receipt per (resource_id, source, event_id). Row triggers maintain the keys in the same transaction as the log entries. Keep these tables together with their hypertables in backups and restores. Use the application retention worker for deletion so that key cleanup and PAM summaries run. Direct chunk removal bypasses row triggers.
+
+Run backend/tests/timescale_logs.sql, backend/tests/pam_rollups.sql and backend/tests/pam_scope_revisions.sql on a disposable lrm_wvm_ database with the application schema. Verify both log tables appear in timescaledb_information.hypertables and compare raw rows, rollups and both history views with the source.

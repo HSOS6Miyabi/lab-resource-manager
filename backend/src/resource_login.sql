@@ -45,8 +45,6 @@ CREATE TABLE IF NOT EXISTS resource_login_events (
     CHECK ((user_id IS NULL) = (username IS NULL)),
     CHECK (kind<>'session' OR (user_id IS NOT NULL AND source='pam'))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS resource_login_event_replay
- ON resource_login_events(resource_id,source,event_id) WHERE event_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS resource_login_by_time
  ON resource_login_events(occurred_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS resource_login_by_user
@@ -64,7 +62,6 @@ CREATE INDEX IF NOT EXISTS pam_recent ON resource_login_events(resource_id,user_
  WHERE source='pam' AND event_id IS NULL;
 
 ALTER TABLE audit ADD COLUMN IF NOT EXISTS login_event_id bigint;
-CREATE UNIQUE INDEX IF NOT EXISTS audit_login_event ON audit(login_event_id) WHERE login_event_id IS NOT NULL;
 ALTER TABLE audit ADD COLUMN IF NOT EXISTS source_ip inet, ADD COLUMN IF NOT EXISTS client text;
 ALTER TABLE resource_login_events ADD COLUMN IF NOT EXISTS client text;
 -- Aggregate only overlapping PAM intervals. Raw receipts remain authoritative.
