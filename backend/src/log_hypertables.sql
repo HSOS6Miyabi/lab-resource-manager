@@ -102,7 +102,7 @@ $compact_receipt_keys$;
 -- Labels and shape only. Do not expose opaque event IDs or grant new readers.
 CREATE OR REPLACE VIEW public.login_event_keys_readable WITH (security_invoker=true) AS
   SELECT id, resource_id, source::text AS source_label, event_id IS NOT NULL AS replay_keyed
-  FROM public.login_event_keys;
+  FROM public.login_event_keys OFFSET 0;
 REVOKE ALL ON public.login_event_keys_readable FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION public.reserve_login_key() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
