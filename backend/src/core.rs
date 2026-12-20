@@ -10,7 +10,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{
-    collections::HashMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -23,7 +22,7 @@ pub struct App {
     pub sites: crate::sites::Sites,
     #[cfg(feature = "sso")]
     pub secure: bool,
-    pub lim: Arc<Mutex<HashMap<String, (Instant, usize)>>>,
+    pub(crate) lim: Arc<Mutex<crate::traffic_limit::Limiter>>,
     pub hash_slots: Arc<tokio::sync::Semaphore>,
     pub dummy_hash: Arc<String>,
 }
@@ -293,24 +292,13 @@ pub async fn audit(
     Ok(())
 }
 pub fn throttle(s: &App, key: String, max: usize, seconds: u64) -> Result<(), Error> {
-    let mut map = s.lim.lock().map_err(|_| Error::internal())?;
-    let now = Instant::now();
-    if map.len() > 10000 {
-        map.retain(|_, (i, _)| now.duration_since(*i) < Duration::from_secs(900));
-        if map.len() > 10000 && !map.contains_key(&key) {
-            return Err(Error::new(429, "rate_limited", "请求太频繁"));
-        }
+    let mut limiter = s.lim.lock().map_err(|_| Error::internal())?;
+    if !limiter.allow(key, max, Duration::from_secs(seconds), Instant::now()) {
+        return Err(Error::new(429, "rate_limited", "请求太频繁"));
     }
-    let x = map.entry(key).or_insert((now, 0));
-    if now.duration_since(x.0) >= Duration::from_secs(seconds) {
-        *x = (now, 0);
-    }
-    if x.1 >= max {
-        return Err(Error::new(429, "rate_limited", "请求太频繁，请稍后再试"));
-    }
-    x.1 += 1;
     Ok(())
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
