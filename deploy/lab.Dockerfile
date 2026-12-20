@@ -10,6 +10,7 @@ WORKDIR /opt/provider
 COPY sso/provider/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY sso/provider/*.js ./
+COPY sso/provider/provider.sql ./provider.sql
 RUN node --test *.test.js
 
 FROM rust:1.100.1-trixie AS toolchain

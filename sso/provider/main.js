@@ -1,3 +1,4 @@
+import { providerAccountLookup } from "./accounts.js";
 import { gateway } from "./management.js";
 import { get } from "node:http";
 import { Pool } from "pg";
@@ -68,6 +69,12 @@ async function remember(id) {
   return result.rowCount === 1;
 }
 await db.query("select 1 from provider_accounts,provider_state limit 0");
+const schema = await db.query(`select coalesce(has_function_privilege(
+  to_regprocedure('public.reserve_provider_portal_subject(bigint,text,text,bigint)'), 'EXECUTE'),
+  false) as provider_subjects_ready`);
+if (!schema.rows[0]?.provider_subjects_ready) {
+  throw new Error("Provider database migration required: apply the matching provider.sql before starting the provider");
+}
 setInterval(
   () =>
     db
@@ -86,17 +93,7 @@ function build(clients) {
     read("saml.crt"),
     clients.filter((c) => c.protocol === "saml"),
   );
-  async function account(client, { id, sub }) {
-    const registration = clients.find((c) => c.client_id === client);
-    if (!registration) return;
-    const result = await db.query(
-      `select user_id,subject,username,real_name,email,email_verified,uid_number,picture
-    from provider_accounts where resource_id=$1 and issuer=$2 and client_id=$3
-    and (user_id=$4 or subject=$5)`,
-      [registration.resource_id, issuer, client, id, sub],
-    );
-    if (result.rowCount === 1) return result.rows[0];
-  }
+  const account = providerAccountLookup(db, issuer, clients);
   return server({
     issuer,
     clients,

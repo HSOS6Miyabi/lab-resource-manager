@@ -76,3 +76,8 @@ assert session["role"] == "admin" and api("/me")["username"] == "imageqa"
 assert api("/setup")["initialized"] is True
 print("PASS: PostgreSQL/API/Web boots; both services use tested image; gateway serves built SPA; setup, login, and authenticated reads work.")
 PY
+
+# This supplemental check deliberately does not run on any publishing invocation.
+if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+  bash "$root/e2e/provider_continuity.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)" "$expected"
+fi

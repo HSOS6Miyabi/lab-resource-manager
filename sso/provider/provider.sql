@@ -16,7 +16,126 @@ CREATE TABLE IF NOT EXISTS provider_admin_grants (
   PRIMARY KEY(user_id,resource_id)
 );
 REVOKE ALL ON provider_admin_grants FROM PUBLIC,lab_provider;
-ALTER TABLE users ADD COLUMN IF NOT EXISTS portal_subject uuid NOT NULL DEFAULT gen_random_uuid();
+-- Registry covers only the provider's reserved subject namespace, never passwords or directory data.
+DO $portal_subject_migration$
+DECLARE
+  had_fallback boolean := EXISTS(SELECT 1 FROM pg_attribute
+    WHERE attrelid='public.users'::regclass AND attname='portal_subject' AND NOT attisdropped);
+  first_install boolean := to_regclass('public.provider_portal_subjects') IS NULL;
+BEGIN
+  ALTER TABLE public.users ADD COLUMN IF NOT EXISTS portal_subject uuid NOT NULL DEFAULT gen_random_uuid();
+  CREATE TABLE IF NOT EXISTS public.provider_portal_subjects (
+    issuer text NOT NULL,
+    user_id bigint REFERENCES public.users(id) ON DELETE SET NULL,
+    subject text NOT NULL CHECK (subject ~ '^portal:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'),
+    kind text NOT NULL CHECK (kind IN ('fallback','directory')),
+    PRIMARY KEY (issuer,subject)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS provider_portal_fallback_actor
+    ON public.provider_portal_subjects(issuer,user_id) WHERE kind='fallback';
+  IF first_install THEN
+    INSERT INTO public.provider_portal_subjects(issuer,user_id,subject,kind)
+    SELECT issuer,user_id,subject,'directory' FROM public.oidc_subject_link
+    WHERE subject ~ '^portal:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  END IF;
+  IF first_install AND had_fallback THEN
+    -- Old providers could issue these exact deterministic subjects. Preserve
+    -- still-unlinked admins' candidates; never infer a history for linked users.
+    INSERT INTO public.provider_portal_subjects(issuer,user_id,subject,kind)
+    SELECT i.issuer,u.id,'portal:'||u.portal_subject::text,'fallback'
+    FROM (
+      SELECT DISTINCT c.issuer
+      FROM public.sso_imported_client c JOIN public.resources r ON r.id=c.resource_id
+      WHERE c.protocol='oidc' AND r.kind='application' AND r.active
+    ) i CROSS JOIN public.users u
+    WHERE u.role='admin' AND u.state='active'
+      AND (NOT u.require_verified_email OR u.email_verified)
+      AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)
+      AND NOT EXISTS(SELECT 1 FROM public.oidc_subject_link l WHERE l.issuer=i.issuer
+        AND (l.user_id=u.id OR l.subject='portal:'||u.portal_subject::text));
+  END IF;
+END
+$portal_subject_migration$;
+ALTER TABLE public.provider_portal_subjects OWNER TO lab_app;
+REVOKE ALL ON public.provider_portal_subjects FROM PUBLIC,lab_provider;
+
+CREATE OR REPLACE FUNCTION public.reserve_provider_portal_subject(
+  app bigint, i text, client_key text, actor bigint
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE
+  name text;
+BEGIN
+  -- Don't select a new subject from an intentionally older transaction snapshot.
+  IF current_setting('transaction_isolation') <> 'read committed' THEN RETURN; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.users WHERE id=actor AND role='admin') THEN RETURN; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('provider-portal-actor',i,actor)::text,0));
+  SELECT 'portal:'||u.portal_subject::text INTO name
+  FROM public.users u JOIN public.sso_imported_client c ON c.resource_id=app
+  JOIN public.resources r ON r.id=c.resource_id
+  WHERE u.id=actor AND u.role='admin' AND u.state='active' AND c.issuer=i AND c.client_id=client_key
+    AND c.protocol='oidc' AND r.kind='application' AND r.active
+    AND (NOT u.require_verified_email OR u.email_verified)
+    AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)
+    AND EXISTS(SELECT 1 FROM public.effective_grants g WHERE g.user_id=u.id AND g.resource_id=r.id)
+    AND NOT EXISTS(SELECT 1 FROM public.provider_portal_subjects p
+      WHERE p.issuer=i AND p.user_id=u.id AND p.kind='fallback');
+  IF name IS NULL OR EXISTS(SELECT 1 FROM public.oidc_subject_link l
+    WHERE l.issuer=i AND (l.user_id=actor OR l.subject=name))
+  THEN RETURN; END IF;
+  INSERT INTO public.provider_portal_subjects(issuer,user_id,subject,kind)
+  VALUES(i,actor,name,'fallback') ON CONFLICT (issuer,subject) DO NOTHING;
+END
+$$;
+ALTER FUNCTION public.reserve_provider_portal_subject(bigint,text,text,bigint) OWNER TO lab_app;
+REVOKE ALL ON FUNCTION public.reserve_provider_portal_subject(bigint,text,text,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reserve_provider_portal_subject(bigint,text,text,bigint) TO lab_provider;
+
+CREATE OR REPLACE FUNCTION public.guard_provider_portal_link() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
+DECLARE
+  before_actor bigint;
+  after_actor bigint;
+  lock_key bigint;
+  reserved integer;
+BEGIN
+  IF TG_OP <> 'INSERT' THEN
+    before_actor := hashtextextended(jsonb_build_array('provider-portal-actor',OLD.issuer,OLD.user_id)::text,0);
+  END IF;
+  IF TG_OP <> 'DELETE' THEN
+    after_actor := hashtextextended(jsonb_build_array('provider-portal-actor',NEW.issuer,NEW.user_id)::text,0);
+  END IF;
+  FOR lock_key IN SELECT DISTINCT k FROM unnest(ARRAY[before_actor,after_actor]) AS t(k) WHERE k IS NOT NULL ORDER BY k
+  LOOP
+    PERFORM pg_advisory_xact_lock(lock_key);
+  END LOOP;
+  IF TG_OP <> 'INSERT' THEN
+    IF TG_OP='DELETE' OR (OLD.issuer,OLD.subject,OLD.user_id)
+      IS DISTINCT FROM (NEW.issuer,NEW.subject,NEW.user_id) THEN
+      DELETE FROM public.provider_portal_subjects
+      WHERE issuer=OLD.issuer AND subject=OLD.subject AND user_id=OLD.user_id AND kind='directory';
+    END IF;
+    IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+  END IF;
+  IF NEW.subject ~ '^portal:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    -- This is an atomic shared key even when both writers run concurrently.
+    INSERT INTO public.provider_portal_subjects AS p(issuer,user_id,subject,kind)
+    VALUES(NEW.issuer,NEW.user_id,NEW.subject,'directory')
+    ON CONFLICT (issuer,subject) DO UPDATE SET user_id=p.user_id
+      WHERE p.user_id=EXCLUDED.user_id
+    RETURNING 1 INTO reserved;
+    IF reserved IS NULL THEN
+      RAISE EXCEPTION 'provider subject is reserved for a different portal identity' USING ERRCODE='23505';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+ALTER FUNCTION public.guard_provider_portal_link() OWNER TO lab_app;
+REVOKE ALL ON FUNCTION public.guard_provider_portal_link() FROM PUBLIC,lab_provider;
+DROP TRIGGER IF EXISTS provider_portal_link_guard ON public.oidc_subject_link;
+CREATE TRIGGER provider_portal_link_guard
+BEFORE INSERT OR UPDATE OF issuer,subject,user_id OR DELETE ON public.oidc_subject_link
+FOR EACH ROW EXECUTE FUNCTION public.guard_provider_portal_link();
 CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
  SELECT DISTINCT c.resource_id,c.client_id,l.issuer,l.subject,u.id AS user_id,
    u.username,u.real_name,
@@ -29,12 +148,19 @@ CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
  JOIN resources r ON r.id=c.resource_id AND r.active AND r.kind='application'
  JOIN effective_grants g ON g.resource_id=r.id
  JOIN users u ON u.id=g.user_id
+ LEFT JOIN provider_portal_subjects pinned ON pinned.issuer=c.issuer AND pinned.user_id=u.id AND pinned.kind='fallback'
  JOIN LATERAL (
    SELECT link.issuer,link.subject FROM oidc_subject_link link
    WHERE link.issuer=c.issuer AND link.user_id=u.id
+     AND NOT (c.protocol='oidc' AND u.role='admin' AND pinned.subject IS NOT NULL)
+   UNION ALL
+   SELECT c.issuer,pinned.subject
+   WHERE c.protocol='oidc' AND u.role='admin' AND pinned.subject IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM oidc_subject_link link
+       WHERE link.issuer=c.issuer AND link.subject=pinned.subject AND link.user_id<>u.id)
    UNION ALL
    SELECT c.issuer,'portal:'||u.portal_subject::text
-   WHERE u.role='admin' AND NOT EXISTS (
+   WHERE c.protocol='saml' AND u.role='admin' AND NOT EXISTS (
      SELECT 1 FROM oidc_subject_link link WHERE link.issuer=c.issuer AND link.user_id=u.id)
      AND NOT EXISTS (
      SELECT 1 FROM oidc_subject_link link WHERE link.issuer=c.issuer AND link.subject='portal:'||u.portal_subject::text)
