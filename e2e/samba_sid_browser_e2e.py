@@ -182,7 +182,7 @@ def main():
                                                    "document_overflow":False}
                         before=replacement
                         keep.append((context,page,errs,width,theme))
-                    assert sql("SELECT count(*) FROM audit WHERE action='system.samba_sid.updated'")=="2"
+                    assert sql("SELECT count(*) FROM audit_actions_readable WHERE action='system.samba_sid.updated'")=="2"
 
                     admin=keep[1][0]
                     d=req(admin,"POST","/api/v1/admin/departments",{"name":"测试权限范围"})
@@ -256,7 +256,7 @@ def main():
                         assert box.evaluate("e=>e.value.substring(e.selectionStart,e.selectionEnd)")==before
                         assert not errors
                         panel.screenshot(path=str(a.out/f"{width}-{theme}-locked.png"),animations="disabled")
-                    assert sql("SELECT count(*) FROM audit WHERE action='system.samba_sid.updated'")=="2"
+                    assert sql("SELECT count(*) FROM audit_actions_readable WHERE action='system.samba_sid.updated'")=="2"
                     assert sql("SELECT prefix FROM samba_sid_profile WHERE id=1")==before
                     checks.update(persisted_process_restart=True,pinned_readonly_and_selectable=True,
                                   stale_submit_real_status=409,total_successful_audit_rows=2)

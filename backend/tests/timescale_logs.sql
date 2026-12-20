@@ -57,8 +57,8 @@ BEGIN
  -- Reusing an existing row ID in another time partition must fail even
  -- when its other values and replay key are different.
  BEGIN
-  INSERT INTO audit(id,occurred_at,action,target)
-  VALUES (receipt_audit_id,later,'timescale.fixture','different-audit');
+  INSERT INTO audit(id,occurred_at,action_code,target)
+  VALUES (receipt_audit_id,later,public.audit_action_code('timescale.fixture'),'different-audit');
   RAISE EXCEPTION 'duplicate audit ID was accepted';
  EXCEPTION WHEN unique_violation THEN NULL;
  END;

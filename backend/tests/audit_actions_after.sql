@@ -1,0 +1,31 @@
+SELECT pg_temp.require(NOT EXISTS(
+  (SELECT a.id,a.occurred_at,a.actor_id,l.label,a.target,a.department_id,a.login_event_id,a.source_ip,a.client
+   FROM audit a JOIN audit_action_labels l ON l.code=a.action_code EXCEPT ALL TABLE old_action_rows)
+  UNION ALL (TABLE old_action_rows EXCEPT ALL
+   SELECT a.id,a.occurred_at,a.actor_id,l.label,a.target,a.department_id,a.login_event_id,a.source_ip,a.client
+   FROM audit a JOIN audit_action_labels l ON l.code=a.action_code)),
+ 'exact_all_old_values_IP_scope_timestamp_links_and_opaque_labels_preserved');
+SELECT pg_temp.require(NOT EXISTS((TABLE audit_history EXCEPT ALL TABLE old_audit_history)
+ UNION ALL (TABLE old_audit_history EXCEPT ALL TABLE audit_history)),
+ 'old_scoped_history_projection_exact_including_condensation_IPs_nulls');
+SELECT pg_temp.require(NOT EXISTS((TABLE audit_event_keys EXCEPT ALL TABLE old_audit_keys)
+ UNION ALL (TABLE old_audit_keys EXCEPT ALL TABLE audit_event_keys)), 'audit_global_identity_keys_unchanged');
+SELECT pg_temp.require((SELECT count(*)=1 FROM audit_action_labels WHERE label='fixture.旧动作')
+ AND (SELECT occurrences=2 AND action='host.pam.denied' FROM audit_history WHERE target='fixture.aggregate')
+ AND (SELECT pg_get_expr(indpred,indrelid) LIKE '%action_code%' FROM pg_index
+       WHERE indexrelid='audit_pam_legacy_retention_by_code'::regclass AND indisvalid),
+ 'duplicates_interned_and_numeric_retention_index_matches_legacy_condensation');
+SELECT pg_temp.require(public.audit_action_code('host.pam.allowed')=1
+ AND public.audit_action_code('fixture.旧动作')=public.audit_action_code('fixture.旧动作'),
+ 'canonical_action_codes_fixed_and_custom_label_stable');
+DO $invalid$
+BEGIN
+  BEGIN
+    INSERT INTO audit(action_code,target) VALUES(32767,'synthetic unknown action must reject');
+    RAISE EXCEPTION 'unknown action id was accepted';
+  EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+END
+$invalid$;
+INSERT INTO audit(action_code,target) VALUES(public.audit_action_code('fixture.旧动作'),'fixture.after');
+SELECT pg_temp.require((SELECT action='fixture.旧动作' FROM audit_actions_readable r JOIN audit a USING(id) WHERE a.target='fixture.after'),
+ 'new_write_resolves_same_label_in_readable_view');

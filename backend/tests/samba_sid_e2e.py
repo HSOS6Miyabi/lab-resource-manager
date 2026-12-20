@@ -108,7 +108,7 @@ def main():
             assert sql("SELECT pin_samba_sid_prefix('S-1-5-21-1-2-3')")=="f"
             assert admin.call("PUT",ROUTE,{"prefix":requested})=={"prefix":requested,"locked":False}
             assert admin.call("PUT",ROUTE,{"prefix":requested})=={"prefix":requested,"locked":False}
-            assert sql("SELECT count(*) FROM audit WHERE action='system.samba_sid.updated'")=="1"
+            assert sql("SELECT count(*) FROM audit_actions_readable WHERE action='system.samba_sid.updated'")=="1"
             assert sql("SELECT to_jsonb(u) FROM users u WHERE username='sidimported'")==imported_before
             sql("UPDATE samba_sid_profile SET prefix=E'S-1-5-21-1-2-3\\n' WHERE id=1",False)
             print("PASS: generated singleton stored in PG, global-only read/edit, exact unsigned bounds, no partial/invalid writes, idempotent update, imported identity preserved.")

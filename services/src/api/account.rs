@@ -298,7 +298,7 @@ async fn reset_directory(s: &ServiceState, d: &[u8], pwd: &str) -> Out {
         .execute(&mut *tx)
         .await?;
     let (ip,agent)=crate::request_client();
-    sqlx::query("INSERT INTO audit(actor_id,action,target,source_ip,client) VALUES($1,$2,$3,$4::text::inet,$5)")
+    sqlx::query("INSERT INTO audit(actor_id,action_code,target,source_ip,client) VALUES($1,public.audit_action_code($2::text),$3,$4::text::inet,$5)")
         .bind(uid)
         .bind(if done {
             "directory.password_recovery.applied"

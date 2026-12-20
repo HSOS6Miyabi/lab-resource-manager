@@ -240,9 +240,9 @@ def acceptance(root, bootstrap):
       (occurred_at,resource_id,resource_name,resource_kind,source,kind,result,service)
       VALUES (now()-interval '3 days',999999,'Expired fixture','server','pam','authorization','denied','pam'),
              (now()-interval '2 hours',888888,'Recent fixture','server','pam','authorization','denied','pam');
-      INSERT INTO audit(occurred_at,action,target) VALUES
-      (now()-interval '3 days','host.pam.allowed','exp-old-audit'),
-      (now()-interval '3 days','other.audit.event','other-old-audit');""")
+      INSERT INTO audit(occurred_at,action_code,target) VALUES
+      (now()-interval '3 days',public.audit_action_code('host.pam.allowed'),'exp-old-audit'),
+      (now()-interval '3 days',public.audit_action_code('other.audit.event'),'other-old-audit');""")
     for _ in range(85):
         if sql("SELECT count(*) FROM resource_login_events WHERE resource_id=999999")=="0": break
         time.sleep(1)

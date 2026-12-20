@@ -481,7 +481,7 @@ async fn cleanup_once(pool: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
     // Keep that anchor until the raw receipt has actually expired and been removed.
     let legacy = sqlx::query(
         "WITH picked AS (
-      SELECT a.id FROM audit a WHERE a.action IN ('host.pam.allowed','host.pam.denied')
+      SELECT a.id FROM audit a WHERE a.action_code IN (1,2)
         AND a.occurred_at < statement_timestamp() - make_interval(days => (
           SELECT days FROM resource_login_retention WHERE id=1
         ))

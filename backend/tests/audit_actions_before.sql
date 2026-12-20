@@ -1,0 +1,50 @@
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL ROLE lab_app;
+SET LOCAL statement_timeout='45s';
+CREATE FUNCTION pg_temp.require(ok boolean,label text) RETURNS text LANGUAGE plpgsql AS $$
+BEGIN IF ok IS DISTINCT FROM true THEN RAISE EXCEPTION 'typed audit assertion failed: %',label; END IF; RETURN label; END $$;
+SELECT pg_temp.require((SELECT atttypid='smallint'::regtype AND attnotnull FROM pg_attribute
+   WHERE attrelid='audit'::regclass AND attname='action_code' AND NOT attisdropped)
+ AND NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='audit'::regclass AND attname='action' AND NOT attisdropped),
+ 'native_application_fresh_audit_uses_one_smallint_not_repeated_text');
+SELECT pg_temp.require(EXISTS(SELECT 1 FROM audit a JOIN audit_action_labels c ON c.code=a.action_code
+ WHERE c.label='auth.login' AND a.actor_id=(SELECT id FROM users WHERE username='imageqa')),
+ 'existing_real_HTTP_password_login_wrote_exact_typed_audit');
+SELECT pg_temp.require(NOT has_table_privilege('lab_provider','audit_actions_readable','SELECT')
+ AND NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='audit_actions_readable'
+ AND column_name IN('actor_id','target','source_ip','client'))
+ AND (SELECT reloptions @> ARRAY['security_invoker=true'] FROM pg_class WHERE oid='audit_actions_readable'::regclass),
+ 'readable_db_projection_has_invoker_permissions_no_personal_fields');
+-- Test historical shape in this one disposable transaction. Restore the exact
+-- legacy scope view while adding the duplicated strings for migration.
+ALTER TABLE audit ADD COLUMN action text;
+UPDATE audit a SET action=l.label FROM audit_action_labels l WHERE l.code=a.action_code;
+ALTER TABLE audit ALTER COLUMN action SET NOT NULL;
+CREATE OR REPLACE VIEW audit_history AS
+ SELECT a.id,coalesce(e.occurred_at,a.occurred_at) AS occurred_at,a.actor_id,a.action,a.target,a.department_id,
+        coalesce(e.occurrences,1::bigint) AS occurrences,coalesce(e.first_occurred_at,a.occurred_at) AS first_occurred_at,
+        coalesce(e.source_ip,a.source_ip) AS source_ip,coalesce(e.client,a.client) AS client
+ FROM audit a LEFT JOIN resource_login_events e ON e.id=a.login_event_id
+ WHERE (a.login_event_id IS NOT NULL OR a.action NOT IN ('host.pam.allowed','host.pam.denied','auth.login','auth.passkey.login','sso.login'))
+   AND (e.source IS DISTINCT FROM 'pam' OR e.user_id IS NULL)
+ UNION ALL
+ SELECT a.id,p.occurred_at,a.actor_id,a.action,a.target,a.department_id,p.occurrences,p.first_occurred_at,
+        coalesce(e.source_ip,a.source_ip),coalesce(e.client,a.client)
+ FROM pam_activity p JOIN audit a ON a.login_event_id=p.id JOIN resource_login_events e ON e.id=p.id
+ UNION ALL
+ SELECT max(id),max(occurred_at),actor_id,action,target,department_id,count(*),min(occurred_at),source_ip,client
+ FROM audit WHERE login_event_id IS NULL AND action IN ('host.pam.allowed','host.pam.denied','auth.login','auth.passkey.login','sso.login')
+ GROUP BY actor_id,action,target,department_id,source_ip,client,date_bin('5 minutes',occurred_at,timestamptz '2000-01-01 00:00:00+00');
+DROP VIEW public.audit_actions_readable;
+ALTER TABLE public.audit DROP COLUMN action_code;
+CREATE INDEX IF NOT EXISTS resource_login_pam_legacy_retention
+ ON audit(occurred_at,id) WHERE action IN ('host.pam.allowed','host.pam.denied');
+INSERT INTO audit(occurred_at,actor_id,action,target,client,source_ip)
+ VALUES ('2025-07-15T03:02:00Z',NULL,'fixture.旧动作','fixture.legacy',NULL,'2001:db8::85'),
+        ('2025-07-15T03:03:00Z',NULL,'fixture.旧动作','fixture.legacy2','synthetic',NULL),
+        ('2025-07-15T03:12:00Z',NULL,'host.pam.denied','fixture.aggregate',NULL,NULL),
+        ('2025-07-15T03:12:01Z',NULL,'host.pam.denied','fixture.aggregate',NULL,NULL);
+CREATE TEMP TABLE old_action_rows ON COMMIT DROP AS SELECT id,occurred_at,actor_id,action,target,department_id,login_event_id,source_ip,client FROM audit;
+CREATE TEMP TABLE old_audit_history ON COMMIT DROP AS SELECT * FROM audit_history;
+CREATE TEMP TABLE old_audit_keys ON COMMIT DROP AS SELECT * FROM audit_event_keys;
