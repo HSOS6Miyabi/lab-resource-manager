@@ -25,7 +25,7 @@
 .passkeys-editor h3 { font-size:1.05rem; line-height:1.5; }
 .passkeys-editor label.field { gap:6px; font-size:14px; font-weight:600; }
 .passkeys-editor .field :is(input,small) { font-weight:400; }
-.passkeys-editor .field input { font-size:16px; }
+.passkeys-editor .field input:not([type="range"]) { min-height:44px; font-size:16px; }
 .passkeys-editor .field small { line-height:1.5; }
 .passkeys-editor .passkeys-row-actions { gap:10px; }
 @media (max-width:520px) {

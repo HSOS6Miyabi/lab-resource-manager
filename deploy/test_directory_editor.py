@@ -69,6 +69,15 @@ if __name__=='__main__':
     row=editor.execute(c,base,dict(req,op="read"))
     editor.execute(c,base,dict(req,op="write",revision=row["revision"],changes={"loginShell":"/bin/sh"}))
     assert editor.execute(c,base,dict(req,op="read"))["fields"]["loginShell"]=="/bin/sh"
+    login = dict(req, op="sync_login", shell="/bin/bash", keys=[], expected=[])
+    assert editor.execute(c,base,login)["shell"] == "applied"
+    assert editor.execute(c,base,dict(req,op="read"))["fields"]["loginShell"] == "/bin/bash"
+    try:
+        editor.execute(c,base,dict(login, keys=["new"], expected=["stale"]))
+    except editor.Conflict:
+        pass
+    else:
+        raise AssertionError("unexpected directory key changes must require review")
     editor.execute(c,base,dict(req,op="delete"))
     try:
         editor.execute(c,base,dict(req,op="read"))

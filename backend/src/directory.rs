@@ -327,9 +327,22 @@ pub async fn profile_tick(s: &App) -> Result<bool, Error> {
         return Ok(false);
     };
     let (name,uid,shell,keys,baseline):(String,i64,String,Vec<String>,Option<Value>)=sqlx::query_as("SELECT p.username,p.uid_number,p.effective_shell,ARRAY(SELECT public_key FROM ssh_keys WHERE user_id=p.id ORDER BY id),b.ssh_public_keys FROM public_users p LEFT JOIN directory_key_shadow b ON b.user_id=p.id WHERE p.id=$1").bind(id).fetch_one(&mut *tx).await?;
+    let uuid: Option<String> = sqlx::query_scalar(
+        "SELECT attributes->'entryuuid'->>0 FROM directory_source_profiles WHERE user_id=$1"
+    ).bind(id).fetch_optional(&mut *tx).await?.flatten();
     tx.commit().await?;
     let (state, success) = if let Some(baseline) = baseline {
-        match request("profile-sync",json!({"username":name,"uid_number":uid,"shell":shell,"expected_ssh_public_keys":baseline,"ssh_public_keys":&keys})).await{
+        let result = if crate::directory_editor::enabled() {
+            match crate::accounts::check_shell(s, &json!({"shell":shell})).await {
+                Ok(Some(_)) => crate::directory_editor::sync_login_profile(
+                    &name, uid, &shell, &keys, &baseline, uuid.as_deref()
+                ).await,
+                _ => Err(Error::conflict("请检查允许使用的登录 Shell")),
+            }
+        } else {
+            request("profile-sync",json!({"username":name,"uid_number":uid,"shell":shell,"expected_ssh_public_keys":baseline,"ssh_public_keys":&keys})).await
+        };
+        match result {
   Ok(v) if v["shell"]=="applied"&&v["ssh_public_keys"]=="applied"=>("applied",true),
   Err(e) if e.0.as_u16()==409=>("needs_review",false),_=>("pending",false)}
     } else {

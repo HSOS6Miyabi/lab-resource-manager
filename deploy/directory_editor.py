@@ -183,6 +183,18 @@ def execute(c, base, req):
                 status[k]=values(attrs,k)
                 result.pop(k,None)
         return dict(name=req["name"],dn=dn,revision=rev,fields=result,status=status)
+    if req["op"] == "sync_login" and not group:
+        desired = set(req["keys"])
+        current = set(values(attrs, "sshPublicKey"))
+        if current != desired and current != set(req["expected"]):
+            raise Conflict()
+        execute(c, base, dict(req, op="write", revision=rev, changes={
+            "loginShell": req["shell"], "sshPublicKey": req["keys"]
+        }))
+        after = execute(c, base, dict(req, op="read"))["fields"]
+        if after["loginShell"] != req["shell"] or set(after["sshPublicKey"]) != desired:
+            raise Conflict()
+        return {"ok": True, "shell": "applied", "ssh_public_keys": "applied"}
     if req["op"]=="profile" and not group:
         req.update(op="write",revision=rev,changes={})
     if req.get("revision")!=rev:

@@ -46,6 +46,21 @@ async fn ldap(req: Value) -> Result<Value, Error> {
         None => Ok(result),
     }
 }
+pub async fn sync_login_profile(
+    name: &str, uid: i64, shell: &str, keys: &[String], expected: &Value, uuid: Option<&str>,
+) -> Result<Value, Error> {
+    if uid < 1000 || !shell.starts_with('/') || keys.len() > 100 {
+        return Err(Error::conflict("目录登录属性无效"));
+    }
+    for key in keys {
+        crate::accounts::canonical_key(key)?;
+    }
+    ldap(json!({
+        "op":"sync_login", "kind":"user", "name":name, "number":uid, "uuid":uuid,
+        "shell":shell, "keys":keys, "expected":expected
+    })).await
+}
+
 pub async fn groups(State(s): State<App>, h: HeaderMap) -> R {
     administrator(&s, &h).await?;
     let items:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('name',name,'gid',gid_number) FROM directory_groups WHERE provenance='imported' ORDER BY lower(name)").fetch_all(&s.pool).await?;
