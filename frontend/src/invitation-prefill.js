@@ -2,7 +2,7 @@
 // below contains optional *editable* form suggestions and is never an API body.
 const keys = {
   lab_id: (v) => /^[1-9]\d{0,14}$/.test(v),
-  student_level: (v) => v === "undergraduate" || v === "graduate",
+  student_level: (v) => ["undergraduate","graduate","teacher","contractor","other"].includes(v),
   enrollment_year: (v) => /^[1-9]\d{3}$/.test(v),
   expires_on: (v) => {
     if (v === "unlimited") return true;

@@ -266,6 +266,9 @@ export const levels = [
   ["", "请选择"],
   ["undergraduate", "本科生"],
   ["graduate", "研究生"],
+  ["teacher", "教师"],
+  ["contractor", "外包人员"],
+  ["other", "其他"],
 ];
 export const mailTypes = [
   ["new_application", "新账号申请"],

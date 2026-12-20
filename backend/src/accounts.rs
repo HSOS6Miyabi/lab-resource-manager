@@ -309,6 +309,7 @@ pub fn student_meta(v: &Value) -> Result<(Option<&str>, Option<i32>), Error> {
     };
     Ok((n, y))
 }
+pub(crate) const LEVELS: &[&str] = &["undergraduate", "graduate", "teacher", "contractor", "other"];
 pub(crate) async fn snapshot(tx: &mut Tx<'_>, v: &Value, department: Option<i64>) -> Result<Value, Error> {
     let real = txt(v, "real_name", 200)?;
     let mail = txt(v, "email", 254)?;
@@ -316,8 +317,8 @@ pub(crate) async fn snapshot(tx: &mut Tx<'_>, v: &Value, department: Option<i64>
         return Err(Error::bad("邮箱格式无效"));
     }
     let level = txt(v, "student_level", 20)?;
-    if !["undergraduate", "graduate"].contains(&level) {
-        return Err(Error::bad("请选择本科生或研究生"));
+    if !LEVELS.contains(&level) {
+        return Err(Error::bad("请选择学生类别"));
     }
     let lab = match (department, v.get("lab_id")) {
         (None, None | Some(Value::Null)) => None,

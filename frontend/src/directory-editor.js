@@ -25,7 +25,8 @@ export function renderFields({fields,shells=[],creating=false,groups=[],status={
     "<dt>"+esc(k)+"</dt><dd>"+v.map(x=>esc(x)).join("<br>")+"</dd>").join("");
   return (passwordInfo ? '<p class="muted">'+esc(passwordInfo)+'</p>' : "") + sections.map(([title,labels]) => {
     const inputs = Object.entries(labels).filter(([k])=>Object.hasOwn(fields,k)).map(([k,label])=>{
-      if (k==="description" && !Object.hasOwn(fields,"uidNumber")) label="组说明";
+      if (["displayName","sn","givenName","employeeType"].includes(k) ||
+          (k==="description" && !Object.hasOwn(fields,"uidNumber"))) return "";
       const value = fields[k];
       const opt = {value, attrs:'autocomplete="off" maxlength="1024"'};
       if (k==="sshPublicKey") return field(k,label,{value:value.join("\n"), type:"textarea",attrs:'spellcheck="false"'});
@@ -42,7 +43,6 @@ export function renderFields({fields,shells=[],creating=false,groups=[],status={
       if (creating && k==="sambaSID") opt.placeholder="按域 SID 和 UID 自动生成";
       if (creating && k==="sambaPrimaryGroupSID") opt.placeholder="使用所选主组的 SID";
       if (creating && k==="homeDirectory") opt.placeholder="按用户名自动生成";
-      if (creating && ["sn","displayName"].includes(k)) opt.placeholder="默认使用真实姓名";
       if (k==="gidNumber" && groups.length) {
         opt.type="select";
         opt.options=groups.map(g=>[String(g.gid),g.name+" · "+g.gid]);

@@ -1131,7 +1131,8 @@ document.addEventListener("submit", async (e) => {
         if (f.groupDirectory) {
           const {revision,fields}=f.groupDirectory,changes={};
           for(const [key,old] of Object.entries(fields)){
-            const name=key==="description"?"ldap_description":key;
+            if(key==="description" || key==="displayName") continue;
+            const name=key;
             if(name in o && o[name]!==old) changes[key]=o[name];
             delete o[name];
           }

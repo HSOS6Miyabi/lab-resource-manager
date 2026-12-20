@@ -468,7 +468,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
     groupDirectory=await api("/admin/directory/groups/"+id(v.directory_gid));
     out='<section class="user-basics"><h3>用户组信息</h3>'+out+'</section>'+
       '<section class="user-directory"><h3>LDAP 属性</h3>'+
-      renderFields(groupDirectory).replaceAll('name="description"', 'name="ldap_description"')+'</section>';
+      renderFields(groupDirectory)+'</section>';
   }
   const div=form("entity",out,"保存"+itemName,k==="users" || groupDirectory ? 'class="user-form"' : "");
   if (!current()) return;

@@ -50,6 +50,16 @@ if __name__=='__main__':
     assert row["fields"]["sambaSID"]=="S-1-5-21-12345-12345-12345-22100"
     assert row["fields"]["sambaPrimaryGroupSID"]=="S-1-5-21-12345-12345-12345-2002"
     assert row["fields"]["gidNumber"]=="10012"
+    assert (row["fields"]["sn"],row["fields"]["givenName"]) == ("Demo","New")
+    for display, surname, given in [("张斌","张","斌"),("欧阳明","欧阳","明"),
+                                    ("Alice Mary Smith","Smith","Alice Mary"),
+                                    ("Ludwig van Beethoven","van Beethoven","Ludwig"),
+                                    ("Smith, Jane","Smith","Jane"),("Jiahui","Jiahui","")]:
+        assert editor.name_fields(display) == {"displayName":display,"sn":surname,"givenName":given}
+    for level, label in [("teacher","教师"),("contractor","外包人员"),("other","其他"),("","")]:
+        editor.execute(c,base,dict(req,op="profile",profile={"displayName":"张斌","student_level":level}))
+        fields=editor.execute(c,base,dict(req,op="read"))["fields"]
+        assert (fields["displayName"],fields["sn"],fields["givenName"],fields["employeeType"]) == ("张斌","张","斌",label)
     assert row["status"]["shadowLastChange"]==[str(int(time.time()//86400))]
     assert row["status"]["apple-generateduid"] and row["status"]["shadowExpire"]==["-1"]
     assert row["fields"]["shadowWarning"]=="7" and row["fields"]["gecos"]=="New Demo"

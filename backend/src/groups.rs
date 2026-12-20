@@ -257,9 +257,11 @@ pub async fn patch(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json
     posix_gid(&mut tx, scope, id, v.get("posix_gid")).await?;
     replace_group(&mut tx, scope, id, &dep, &v).await?;
     audit(&mut tx, Some(scope.actor()), "group.updated", id).await?;
-    if let Some(directory)=v.get("directory") {
-        if scope.department().is_some() {return Err(Error::forbidden());}
-        crate::directory_editor::edit_group(&mut tx,id,scope.actor(),directory).await?;
+    if v.get("directory").is_some() && scope.department().is_some() {
+        return Err(Error::forbidden());
+    }
+    if v.get("directory").is_some() || v.get("name").is_some() || v.get("description").is_some() {
+        crate::directory_editor::edit_group(&mut tx,id,scope.actor(),v.get("directory")).await?;
     }
     tx.commit().await?;
     Ok(ok())

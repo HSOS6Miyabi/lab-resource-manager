@@ -76,6 +76,11 @@ async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String, directory: 
         return Err(Error::bad("邮箱格式无效"));
     }
     let real = txt(v, "real_name", 200)?;
+    if !v["student_level"].is_null()
+        && !v["student_level"].as_str().is_some_and(|level| crate::accounts::LEVELS.contains(&level))
+    {
+        return Err(Error::bad("学生类别无效"));
+    }
     let ext = if v["expires_on"].is_null() {
         None
     } else {
@@ -453,8 +458,8 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
         Some(Value::Null) | None => None,
         Some(x) => Some(
             x.as_str()
-                .filter(|x| ["undergraduate", "graduate"].contains(x))
-                .ok_or_else(|| Error::bad("培养层次无效"))?,
+                .filter(|x| crate::accounts::LEVELS.contains(x))
+                .ok_or_else(|| Error::bad("学生类别无效"))?,
         ),
     };
     sqlx::query("UPDATE users SET student_number=CASE WHEN $1 THEN $2 ELSE student_number END,enrollment_year=CASE WHEN $3 THEN $4 ELSE enrollment_year END,lab_id=CASE WHEN $5 THEN $6 ELSE lab_id END,student_level=CASE WHEN $7 THEN $8 ELSE student_level END WHERE id=$9").bind(v.get("student_number").is_some()).bind(sn).bind(v.get("enrollment_year").is_some()).bind(ey).bind(v.get("lab_id").is_some()).bind(lab).bind(v.get("student_level").is_some()).bind(lvl).bind(id).execute(&mut *tx).await?;

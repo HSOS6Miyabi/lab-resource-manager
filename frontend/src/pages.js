@@ -341,13 +341,7 @@ export function histItem(h) {
     "</p><p>课题组：" +
     esc(h.lab_name || "—") +
     " · 学生类别：" +
-    esc(
-      h.student_level === "graduate"
-        ? "研究生"
-        : h.student_level === "undergraduate"
-          ? "本科生"
-          : "—",
-    ) +
+    esc(levels.find(([key]) => key && key === h.student_level)?.[1] ?? "—") +
     "</p><p>预计使用时长：" +
     esc(termLabel(h.expires_on)) +
     (h.status === "approved" && Object.hasOwn(h.decision_term || {}, "expires_on")

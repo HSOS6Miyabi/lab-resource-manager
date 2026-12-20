@@ -89,18 +89,46 @@ def verify_initialization(dn, password, uri, changes):
     finally:
         user.unbind_s()
 
+COMPOUND_SURNAMES = set("""
+欧阳 歐陽 司马 司馬 上官 诸葛 諸葛 司徒 司空 夏侯 皇甫 尉迟 尉遲 公孙 公孫
+慕容 令狐 东方 東方 独孤 獨孤 端木 南宫 南宮 轩辕 軒轅 宇文 长孙 長孫
+闻人 聞人 司寇 澹台 公羊 仲孙 仲孫 钟离 鍾離 申屠 百里 东郭 東郭 西门 西門
+左丘 梁丘 公冶 濮阳 濮陽 太史 万俟 萬俟 赫连 赫連 闾丘 閭丘 鲜于 鮮于
+""".split())
+
+def name_fields(name):
+    display = name.strip()
+    if not display:
+        raise ValueError()
+    parts = display.split()
+    family, given = display, ""
+    if re.fullmatch(r"[㐀-鿿𠀀-𯿿]+", "".join(parts)):
+        compact = "".join(parts)
+        n = 2 if len(compact) > 2 and compact[:2] in COMPOUND_SURNAMES else 1
+        family, given = compact[:n], compact[n:]
+    elif "," in display:
+        family, given = (s.strip() for s in display.split(",", 1))
+    elif len(parts) > 1:
+        i = len(parts)-1
+        while i > 1 and parts[i-1].lower() in {"de","da","del","van","von","der","la","di","dos","den"}:
+            i -= 1
+        family, given = " ".join(parts[i:]), " ".join(parts[:i])
+    return {"displayName":display, "sn":family or display, "givenName":given}
+
+LEVELS = {"undergraduate":"本科生","graduate":"研究生","teacher":"教师","contractor":"外包人员","other":"其他","":""}
+
 def portal_changes(req, attrs):
     profile = dict(req.get("profile", {}))
     state = profile.pop("state", None)
     level = profile.pop("student_level",None)
-    if level is not None and first(attrs,"employeeType") in ("","本科生","研究生","硕士研究生","博士研究生"):
-        profile["employeeType"]={"undergraduate":"本科生","graduate":"研究生","":""}[level]
+    if level is not None:
+        profile["employeeType"]=LEVELS[level]
     if not profile.keys() <= {"displayName","mail","employeeNumber","departmentNumber","shadowExpire","loginShell","employeeType"}:
         raise ValueError()
     if "displayName" in profile and first(attrs,"gecos") == first(attrs,"displayName"):
         profile["gecos"]=profile["displayName"].replace(":"," ")
-    if "displayName" in profile and first(attrs,"sn") == first(attrs,"displayName"):
-        profile["sn"] = profile["displayName"]
+    if "displayName" in profile:
+        profile.update(name_fields(profile["displayName"]))
     if state is not None:
         flags = first(attrs,"sambaAcctFlags")
         if flags and state in ("active","disabled"):
@@ -132,6 +160,8 @@ def execute(c, base, req):
         if c.search_s(root,scope,"(uid="+escape(name)+")",["1.1"]):
             raise Conflict()
         changes=dict(req["changes"])
+        changes.update(name_fields(req["real_name"]))
+        changes.pop("employeeType", None)
         if changes.get("uidNumber")!=str(req["number"]) or not all(changes.get(k) for k in ("loginShell","uidNumber","gidNumber","homeDirectory","sn")):
             raise ValueError()
         dn="uid="+name+","+root
@@ -153,7 +183,7 @@ def execute(c, base, req):
                 entry[k]=[v.encode()]
         level=req.get("profile",{}).get("student_level")
         if level and "employeeType" not in entry:
-            entry["employeeType"]=[{"undergraduate":"本科生","graduate":"研究生"}[level].encode()]
+            entry["employeeType"]=[LEVELS[level].encode()]
         c.add_s(dn,list(entry.items()))
         try:
             c.passwd_s(dn,None,req["password"])
@@ -214,6 +244,13 @@ def execute(c, base, req):
     if req["op"]!="write":
         raise ValueError()
     changes = dict(req["changes"])
+    linked = {"description","displayName"} if group else {"sn","givenName","displayName","employeeType"}
+    if linked.intersection(changes):
+        raise ValueError()
+    if group and "profile" in req:
+        if set(req["profile"]) != linked:
+            raise ValueError()
+        changes.update(req["profile"])
     if not changes.keys() <= set(allowed):
         raise ValueError()
     if not group:
@@ -270,7 +307,7 @@ def modifications(c,base,root,scope,group,allowed,attrs,changes):
                 raise ValueError()
             new=v
         else:
-            if not isinstance(v,str) or len(v)>1024 or any(ord(ch)<32 for ch in v) or (not v and k in REQUIRED):
+            if not isinstance(v,str) or len(v)>1024 or any(ord(ch)<32 and not (group and k=="description" and ch in "\r\n\t") for ch in v) or (not v and k in REQUIRED):
                 raise ValueError()
             if len(old)>1:
                 raise Conflict()

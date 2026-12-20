@@ -18,12 +18,12 @@ await new Promise((resolve, reject) => {
   server.listen(0, "127.0.0.1", resolve);
 });
 const base = "http://127.0.0.1:" + server.address().port;
-const group = { id: 501, name: "成像门户组", department_ids: [10], directory_gid: 2001, posix_gid: 2001 };
+const group = { id: 501, name: "成像门户组", description: "原组说明", department_ids: [10], directory_gid: 2001, posix_gid: 2001 };
 const user = { id: 21, username: "fixture_member", real_name: "示例成员", email: "member@example.test", role: "member", state: "active", department_id: 10, lab_id: 11, expires_on: null, directory_managed: true };
-const groupData = { name: "成像目录组", dn: "cn=fixture-group", revision: "group-1", fields: { gidNumber: "2001", description: "原组说明" } };
+const groupData = { name: "成像目录组", dn: "cn=fixture-group", revision: "group-1", fields: { gidNumber: "2001", displayName: "成像目录组", description: "目录组说明" } };
 const userData = {
   name: "示例成员", dn: "uid=fixture-member", revision: "user-1", shells: ["/bin/sh", "/bin/bash"],
-  fields: { uidNumber: "1000002", gidNumber: "1000001", homeDirectory: "/home/fixture_member", displayName: "示例成员", sn: "示例", givenName: "成员", loginShell: "/bin/sh", sshPublicKey: ["ssh-ed25519 FIXTURE-OLD"] },
+  fields: { uidNumber: "1000002", gidNumber: "1000001", homeDirectory: "/home/fixture_member", displayName: "示例成员", sn: "示例", givenName: "成员", employeeType: "member", loginShell: "/bin/sh", sshPublicKey: ["ssh-ed25519 FIXTURE-OLD"] },
 };
 const writes = [];
 const errors = [];
@@ -35,6 +35,11 @@ async function checkLabels(editor) {
       return matches.length !== 1 || !dialog.contains(label.control) ? [label.htmlFor] : [];
     }));
   assert.deepEqual(invalid, [], "Directory labels must reference unique controls in their dialog");
+}
+async function checkHiddenFields(editor, names) {
+  for (const name of names) {
+    assert.equal(await editor.locator('[name="' + name + '"]').count(), 0, name + " must not be editable");
+  }
 }
 let browser;
 let page;
@@ -61,9 +66,11 @@ try {
         Object.assign(groupData.fields, writes.at(-1).body.changes);
         groupData.revision = "group-2";
       }
+      if (path === "/admin/groups/501" && method === "PATCH") Object.assign(group, writes.at(-1).body);
       if (path === "/admin/users/21" && method === "PATCH" && writes.at(-1).body.directory) {
         Object.assign(userData.fields, writes.at(-1).body.directory.changes);
         if (writes.at(-1).body.email) user.email = writes.at(-1).body.email;
+        if (writes.at(-1).body.real_name) user.real_name = writes.at(-1).body.real_name;
         userData.revision = "user-2";
       }
       body = {};
@@ -90,33 +97,33 @@ try {
   let editor = page.getByRole("dialog", { name: "LDAP 属性 · 成像目录组" });
   await editor.waitFor();
   await checkLabels(editor);
-  await editor.getByLabel("组说明").fill("目录组说明已更新");
-  await editor.getByRole("button", { name: "保存更改" }).click();
-  await editor.waitFor({ state: "hidden" });
-  assert.deepEqual(writes.at(-1), { path: "/admin/directory/groups/2001", method: "PUT", body: { revision: "group-1", changes: { description: "目录组说明已更新" } } });
+  await checkHiddenFields(editor, ["displayName", "description"]);
+  await editor.getByRole("button", { name: "关闭" }).click();
   await list.getByRole("button", { name: "关闭" }).click();
 
   const groupRow = page.locator("tr").filter({ hasText: group.name });
   await groupRow.getByRole("button", { name: "编辑", exact: true }).click();
   const groupForm = page.getByRole("dialog", { name: "编辑用户组" });
-  await groupForm.getByRole("button", { name: "编辑 LDAP 属性" }).click();
-  editor = page.getByRole("dialog", { name: "LDAP 属性 · 成像目录组" });
-  await editor.waitFor();
-  await checkLabels(editor);
-  await editor.getByLabel("组说明").fill("直接编辑组说明");
-  await editor.getByRole("button", { name: "保存更改" }).click();
-  await editor.waitFor({ state: "hidden" });
-  assert.deepEqual(writes.at(-1), { path: "/admin/directory/groups/2001", method: "PUT", body: { revision: "group-2", changes: { description: "直接编辑组说明" } } });
-  await groupForm.getByRole("button", { name: "关闭" }).click();
+  await groupForm.waitFor();
+  await checkLabels(groupForm);
+  await checkHiddenFields(groupForm.locator(".user-directory"), ["displayName", "description"]);
+  await groupForm.getByLabel("简要说明").fill("用户组说明已更新");
+  await groupForm.getByRole("button", { name: "保存用户组" }).click();
+  await groupForm.waitFor({ state: "hidden" });
+  assert.equal(writes.at(-1).path, "/admin/groups/501");
+  assert.equal(writes.at(-1).method, "PATCH");
+  assert.equal(writes.at(-1).body.description, "用户组说明已更新");
+  assert.equal(Object.hasOwn(writes.at(-1).body, "directory"), false);
 
   await page.goto(base + "/#/admin/users");
   await page.locator("tr").filter({ hasText: user.username }).getByRole("button", { name: "编辑", exact: true }).click();
   const userForm = page.getByRole("dialog", { name: "编辑用户" });
   await userForm.waitFor();
   await checkLabels(userForm);
+  await checkHiddenFields(userForm, ["displayName", "sn", "givenName", "employeeType"]);
   assert.equal(await userForm.getByRole("button", { name: "LDAP 属性与 SSH 公钥" }).count(), 0);
-  await userForm.getByLabel("邮箱").fill("updated@example.test");
-  await userForm.getByLabel("显示名称").fill("更新成员");
+  await userForm.locator('[name="email"]').fill("updated@example.test");
+  await userForm.getByLabel("真实姓名").fill("更新成员");
   await userForm.getByLabel("登录 Shell").selectOption("/bin/bash");
   await userForm.getByLabel("每行一条 OpenSSH 公钥").fill("ssh-ed25519 FIXTURE-NEW");
   await userForm.getByRole("button", { name: "保存用户" }).click();
@@ -125,14 +132,15 @@ try {
   assert.equal(saved.path, "/admin/users/21");
   assert.equal(saved.method, "PATCH");
   assert.equal(saved.body.email, "updated@example.test");
+  assert.equal(saved.body.real_name, "更新成员");
   assert.deepEqual(saved.body.directory, { revision: "user-1", changes: {
-    loginShell: "/bin/bash", displayName: "更新成员", sshPublicKey: ["ssh-ed25519 FIXTURE-NEW"],
+    loginShell: "/bin/bash", sshPublicKey: ["ssh-ed25519 FIXTURE-NEW"],
   } });
 
   await page.locator("tr").filter({ hasText: user.username }).getByRole("button", { name: "编辑", exact: true }).click();
   await userForm.waitFor();
   await userForm.getByRole("button", { name: "重置密码" }).click();
-  const reset = page.getByRole("dialog", { name: "重置密码 · 示例成员" });
+  const reset = page.getByRole("dialog", { name: "重置密码 · 更新成员" });
   await reset.waitFor();
   await checkLabels(reset);
   await reset.getByLabel(/^新密码/).fill("SyntheticOnly1!");
@@ -152,6 +160,7 @@ try {
     const create = page.getByRole("dialog", { name: "新增用户" });
     await create.waitFor();
     await checkLabels(create);
+    await checkHiddenFields(create, ["displayName", "sn", "givenName", "employeeType"]);
     for (const name of ["username", "student_number", "loginShell", "uidNumber", "gidNumber", "sshPublicKey"]) {
       assert.equal(await create.locator('[name="' + name + '"]').isVisible(), true, width + " " + name + " must be visible");
     }
@@ -173,7 +182,7 @@ try {
       await create.getByLabel("真实姓名").fill("新建成员");
       await create.getByLabel("用户名").fill("fixture_new");
       await create.getByLabel("初始密码").fill("SyntheticOnly1!");
-      await create.getByLabel("邮箱").fill("new@example.test");
+      await create.locator('[name="email"]').fill("new@example.test");
       await create.getByLabel("学号").fill("20260001");
       await create.getByLabel("登录 Shell").selectOption("/bin/sh");
       await create.getByLabel("每行一条 OpenSSH 公钥").fill("ssh-ed25519 FIXTURE-CREATE");

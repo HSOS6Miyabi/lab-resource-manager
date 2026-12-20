@@ -235,14 +235,25 @@ async fn save(s: App, h: HeaderMap, id: i64, v: Value, group: bool, password: bo
     Ok(ok())
 }
 
-pub async fn edit_group(tx:&mut Tx<'_>,group:i64,who:i64,v:&Value)->Result<(),Error> {
-    let rev=secret(v,"revision")?;
-    let changes=&v["changes"];
-    if changes.as_object().is_none_or(|m|m.is_empty()){return Err(Error::bad("请选择要修改的目录属性"));}
+pub async fn edit_group(tx:&mut Tx<'_>,group:i64,who:i64,v:Option<&Value>)->Result<(),Error> {
+    let linked: Option<(i64,String,String)> = sqlx::query_as(
+        "SELECT i.gid_number,g.name,g.description FROM directory_group_imports i
+         JOIN resource_groups g ON g.id=i.group_id WHERE i.group_id=$1 FOR UPDATE OF i"
+    ).bind(group).fetch_optional(&mut **tx).await?;
+    let Some((id,name,description)) = linked else {
+        return if v.is_none() { Ok(()) } else { Err(Error::bad("该用户组没有关联目录")) };
+    };
     sqlx::query("SELECT pg_advisory_xact_lock(73452029)").execute(&mut **tx).await?;
-    let id:i64=sqlx::query_scalar("SELECT gid_number FROM directory_group_imports WHERE group_id=$1 FOR UPDATE").bind(group).fetch_one(&mut **tx).await?;
     let mut req=target(tx,id,true).await?;
-    if let Some(gid)=number(changes,"gidNumber")? {
+    let (rev,changes) = if let Some(input) = v {
+        if !input["changes"].is_object() { return Err(Error::bad("目录属性无效")); }
+        (json!(secret(input,"revision")?), input["changes"].clone())
+    } else {
+        let current = ldap(req.clone()).await?;
+        (current["revision"].clone(), json!({}))
+    };
+    req["profile"]=json!({"displayName":name,"description":description});
+    if let Some(gid)=number(&changes,"gidNumber")? {
         if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM users WHERE gid_number=$1)").bind(id).fetch_one(&mut **tx).await? {
             return Err(Error::conflict("该组仍是用户的主组"));
         }
