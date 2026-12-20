@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS service_events (
  sealed BYTEA,stage TEXT NOT NULL,until TIMESTAMPTZ NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS service_events_pending ON service_events(stage,until);
+CREATE INDEX IF NOT EXISTS service_events_user_kind ON service_events(user_id,kind,created_at DESC);
+CREATE INDEX IF NOT EXISTS service_events_queue ON service_events(created_at) WHERE stage='pending';
+CREATE INDEX IF NOT EXISTS service_events_retention ON service_events(created_at) WHERE sealed IS NULL;
 CREATE TABLE IF NOT EXISTS service_gc(id UUID PRIMARY KEY,profile_id BIGINT NOT NULL REFERENCES service_stores(id), created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 
 CREATE TABLE IF NOT EXISTS service_application_emails(application_id BIGINT PRIMARY KEY REFERENCES applications(id),address TEXT NOT NULL, digest BYTEA UNIQUE,until TIMESTAMPTZ NOT NULL,verified_at TIMESTAMPTZ);

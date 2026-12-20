@@ -67,33 +67,129 @@ ALTER TABLE audit ADD COLUMN IF NOT EXISTS login_event_id bigint;
 CREATE UNIQUE INDEX IF NOT EXISTS audit_login_event ON audit(login_event_id) WHERE login_event_id IS NOT NULL;
 ALTER TABLE audit ADD COLUMN IF NOT EXISTS source_ip inet, ADD COLUMN IF NOT EXISTS client text;
 ALTER TABLE resource_login_events ADD COLUMN IF NOT EXISTS client text;
--- Session receipts retain their replay IDs. Build runs in event time so
--- delayed delivery and retries cannot inflate the displayed totals.
-CREATE OR REPLACE VIEW pam_activity AS
- WITH scoped AS (
-   SELECT e.id, e.occurred_at, coalesce(e.first_occurred_at,e.occurred_at) AS started,
-          e.occurrences,
-          ROW(e.user_id,e.username,e.user_department_id,e.user_lab_id,e.resource_id,
+-- Aggregate only overlapping PAM intervals. Raw receipts remain authoritative.
+CREATE INDEX IF NOT EXISTS audit_recent ON audit(occurred_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS pam_pair ON resource_login_events(resource_id,user_id,occurred_at,id)
+ WHERE source='pam' AND user_id IS NOT NULL;
+
+CREATE OR REPLACE VIEW pam_intervals AS
+ SELECT e.id,e.resource_id,e.user_id,e.occurred_at,
+        coalesce(e.first_occurred_at,e.occurred_at) AS started,e.occurrences,
+        jsonb_build_array(e.username,e.user_department_id,e.user_lab_id,
               e.resource_name,e.resource_kind,e.kind,e.result,e.service,e.source_ip,e.client,
               a.department_id,coalesce(e.first_occurred_at,e.occurred_at)>=rd.resource_log_associated_since,
               coalesce(e.first_occurred_at,e.occurred_at)>=u.resource_log_scope_since) AS series
-   FROM resource_login_events e
-   LEFT JOIN audit a ON a.login_event_id=e.id
-   LEFT JOIN users u ON u.id=e.user_id
-   LEFT JOIN resource_departments rd ON rd.resource_id=e.resource_id AND rd.department_id=e.user_department_id
-   WHERE e.source='pam' AND e.user_id IS NOT NULL
- ), spans AS (
-   SELECT *,max(occurred_at) OVER (PARTITION BY series ORDER BY started,id
+ FROM resource_login_events e
+ LEFT JOIN audit a ON a.login_event_id=e.id
+ LEFT JOIN users u ON u.id=e.user_id
+ LEFT JOIN resource_departments rd ON rd.resource_id=e.resource_id AND rd.department_id=e.user_department_id
+ WHERE e.source='pam' AND e.user_id IS NOT NULL;
+
+CREATE OR REPLACE VIEW pam_recomputed AS
+ WITH spans AS (
+   SELECT *,max(occurred_at) OVER (PARTITION BY resource_id,user_id,series ORDER BY started,id
            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous_end
-   FROM scoped
+   FROM pam_intervals
  ), runs AS (
    SELECT *,count(*) FILTER (WHERE started > previous_end + interval '5 minutes')
-          OVER (PARTITION BY series ORDER BY started,id ROWS UNBOUNDED PRECEDING) AS run_id
+          OVER (PARTITION BY resource_id,user_id,series ORDER BY started,id ROWS UNBOUNDED PRECEDING) AS run_id
    FROM spans
  )
- SELECT min(id) AS id,max(occurred_at) AS occurred_at,min(started) AS first_occurred_at,
-        sum(occurrences)::bigint AS occurrences
- FROM runs GROUP BY series,run_id;
+ SELECT min(id) AS id, resource_id,user_id,max(occurred_at) AS occurred_at,
+        min(started) AS first_occurred_at,sum(occurrences)::bigint AS occurrences
+ FROM runs GROUP BY resource_id,user_id,series,run_id;
+
+DO $$
+BEGIN
+ IF to_regclass('public.pam_rollups') IS NULL THEN
+   CREATE TABLE pam_rollups (
+     id bigint PRIMARY KEY,resource_id bigint NOT NULL,user_id bigint NOT NULL,
+     occurred_at timestamptz NOT NULL,first_occurred_at timestamptz NOT NULL,
+     occurrences bigint NOT NULL CHECK (occurrences>0)
+   );
+   INSERT INTO pam_rollups SELECT * FROM pam_recomputed;
+ END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS pam_run_lookup ON pam_rollups(resource_id,user_id,occurred_at DESC);
+CREATE INDEX IF NOT EXISTS pam_run_recent ON pam_rollups(occurred_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS pam_run_user ON pam_rollups(user_id,occurred_at DESC,id DESC);
+CREATE OR REPLACE VIEW pam_activity AS
+ SELECT id,occurred_at,first_occurred_at,occurrences FROM pam_rollups;
+
+CREATE OR REPLACE FUNCTION rebuild_pam_pair(r bigint,u bigint) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+ PERFORM pg_advisory_xact_lock(73249,(r % 2147483647)::int);
+ DELETE FROM pam_rollups WHERE resource_id=r AND user_id=u;
+ INSERT INTO pam_rollups SELECT * FROM pam_recomputed WHERE resource_id=r AND user_id=u;
+END $$;
+
+CREATE OR REPLACE FUNCTION maintain_pam_rollup() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+ incoming pam_intervals%ROWTYPE;
+ current_run pam_rollups%ROWTYPE;
+ first_id bigint := NEW.id;
+ run_start timestamptz := coalesce(NEW.first_occurred_at,NEW.occurred_at);
+ run_end timestamptz := NEW.occurred_at;
+ total bigint := NEW.occurrences;
+BEGIN
+ IF TG_OP='UPDATE' THEN
+   IF OLD.source='pam' AND OLD.user_id IS NOT NULL AND
+     (NEW.source<>'pam' OR NEW.user_id IS DISTINCT FROM OLD.user_id OR NEW.resource_id<>OLD.resource_id) THEN
+     PERFORM rebuild_pam_pair(OLD.resource_id,OLD.user_id);
+   END IF;
+ END IF;
+ IF NEW.source<>'pam' OR NEW.user_id IS NULL THEN RETURN NULL; END IF;
+ PERFORM pg_advisory_xact_lock(73249,(NEW.resource_id % 2147483647)::int);
+ IF TG_OP='UPDATE' THEN
+   IF (to_jsonb(OLD)-ARRAY['occurrences','occurred_at','first_occurred_at']) IS DISTINCT FROM
+      (to_jsonb(NEW)-ARRAY['occurrences','occurred_at','first_occurred_at'])
+      OR run_start<>coalesce(OLD.first_occurred_at,OLD.occurred_at) OR run_end<OLD.occurred_at THEN
+     PERFORM rebuild_pam_pair(NEW.resource_id,NEW.user_id);
+     RETURN NULL;
+   END IF;
+   total:=total-OLD.occurrences;
+ END IF;
+ SELECT * INTO STRICT incoming FROM pam_intervals WHERE id=NEW.id;
+ -- A delayed interval can join two previously separate runs.
+ FOR current_run IN
+   SELECT p.* FROM pam_rollups p JOIN pam_intervals anchor ON anchor.id=p.id
+   WHERE p.resource_id=NEW.resource_id AND p.user_id=NEW.user_id
+     AND p.occurred_at>=run_start-interval '5 minutes'
+     AND p.first_occurred_at<=run_end+interval '5 minutes'
+     AND anchor.series=incoming.series ORDER BY p.id
+ LOOP
+   first_id:=least(first_id,current_run.id);
+   run_start:=least(run_start,current_run.first_occurred_at);
+   run_end:=greatest(run_end,current_run.occurred_at);
+   total:=total+current_run.occurrences;
+   IF current_run.id<>first_id THEN DELETE FROM pam_rollups WHERE id=current_run.id; END IF;
+ END LOOP;
+ INSERT INTO pam_rollups VALUES(first_id,NEW.resource_id,NEW.user_id,run_end,run_start,total)
+ ON CONFLICT (id) DO UPDATE SET occurred_at=excluded.occurred_at,
+    first_occurred_at=excluded.first_occurred_at,occurrences=excluded.occurrences;
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER update_pam_rollup AFTER INSERT OR UPDATE ON resource_login_events
+ FOR EACH ROW EXECUTE FUNCTION maintain_pam_rollup();
+
+CREATE OR REPLACE FUNCTION prune_pam_rollups() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE pair record;
+BEGIN
+ IF TG_OP='TRUNCATE' THEN
+   TRUNCATE pam_rollups;
+ ELSE
+   FOR pair IN SELECT DISTINCT resource_id,user_id FROM removed
+      WHERE source='pam' AND user_id IS NOT NULL ORDER BY resource_id,user_id
+   LOOP
+     PERFORM rebuild_pam_pair(pair.resource_id,pair.user_id);
+   END LOOP;
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER prune_pam_rollups AFTER DELETE ON resource_login_events
+ REFERENCING OLD TABLE AS removed FOR EACH STATEMENT EXECUTE FUNCTION prune_pam_rollups();
+CREATE OR REPLACE TRIGGER truncate_pam_rollups AFTER TRUNCATE ON resource_login_events
+ FOR EACH STATEMENT EXECUTE FUNCTION prune_pam_rollups();
 
 CREATE OR REPLACE VIEW audit_history AS
  SELECT a.id,coalesce(e.occurred_at,a.occurred_at) AS occurred_at,a.actor_id,a.action,a.target,a.department_id,
@@ -125,12 +221,13 @@ CREATE OR REPLACE VIEW resource_history AS
 CREATE OR REPLACE FUNCTION audit_access_event() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  INSERT INTO audit(occurred_at,actor_id,action,target,login_event_id,source_ip,client)
- VALUES(NEW.occurred_at,NEW.user_id,
+ VALUES(NEW.occurred_at,CASE WHEN NEW.source='pam' AND NEW.result='denied' THEN NULL ELSE NEW.user_id END,
     CASE WHEN NEW.kind='session' THEN 'host.session.open'
+         WHEN NEW.source='pam' THEN 'host.pam.'||NEW.result
          WHEN NEW.kind='authorization' THEN 'app.check.'||NEW.result
          ELSE 'app.'||NEW.service||'.'||NEW.result END,
     NEW.resource_id::text,NEW.id,NEW.source_ip,NEW.client);
  RETURN NEW;
 END$$;
 CREATE OR REPLACE TRIGGER audit_access_event AFTER INSERT ON resource_login_events
- FOR EACH ROW WHEN (NEW.source='sso_gate' OR NEW.kind='session') EXECUTE FUNCTION audit_access_event();
+ FOR EACH ROW EXECUTE FUNCTION audit_access_event();

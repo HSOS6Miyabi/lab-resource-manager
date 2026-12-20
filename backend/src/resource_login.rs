@@ -187,29 +187,15 @@ pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, 
                     .execute(&mut *tx).await?;
                 if updated.rows_affected()==1 {return tx.commit().await;}
             }
-            let event:Option<i64>=sqlx::query_scalar("INSERT INTO resource_login_events
+            sqlx::query("INSERT INTO resource_login_events
                 (occurred_at,first_occurred_at,user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,source,kind,result,service,source_ip,client)
                 SELECT $7,$7,u.id,u.username,
                   CASE WHEN u.resource_log_scope_since <= $7::timestamptz THEN lab_membership(u.role,u.department_id) END,
                   CASE WHEN u.resource_log_scope_since <= $7::timestamptz THEN u.lab_id END,
                   r.id,r.name,r.kind,$2,$3,$4,$5,$8::text::inet,$9
-                FROM resources r LEFT JOIN users u ON u.id=$6 WHERE r.id=$1 RETURNING id")
+                FROM resources r LEFT JOIN users u ON u.id=$6 WHERE r.id=$1")
                 .bind(resource).bind(source).bind(phase).bind(result).bind(service).bind(user).bind(occurred_at).bind(&ip).bind(&client)
-                .fetch_optional(&mut *tx).await?;
-            // Keep the old audit report compatible; retention uses the same
-            // time cutoff for this precise legacy PAM action family only.
-            if source == "pam" {
-                sqlx::query("INSERT INTO audit(actor_id,action,target,login_event_id,source_ip,client) VALUES($1,$2,$3,$4,$5::text::inet,$6)")
-                    .bind(if allowed { user } else { None })
-                    .bind(if allowed {
-                        "host.pam.allowed"
-                    } else {
-                        "host.pam.denied"
-                    })
-                    .bind(resource.to_string()).bind(event).bind(&ip).bind(&client)
-                    .execute(&mut *tx)
-                    .await?;
-            }
+                .execute(&mut *tx).await?;
             tx.commit().await
         };
         if !matches!(

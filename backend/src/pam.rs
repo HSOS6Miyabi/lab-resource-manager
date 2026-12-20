@@ -135,7 +135,7 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
     if auth && (p.is_empty() || p.len() > 1024 || p.contains('\0')) || !auth && !p.is_empty() {
         return Err(denied());
     }
-    let candidate:Option<(i64,i64,bool,Option<String>)>=sqlx::query_as("SELECT u.id,u.auth_epoch,(u.migrated OR u.directory_managed),u.password_hash FROM users u JOIN effective_grants g ON g.user_id=u.id WHERE g.resource_id=$1 AND u.username=$2 AND u.uid_number=$3 AND u.gid_number=$4 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)").bind(rid).bind(&q.username).bind(q.uid_number).bind(q.gid_number).fetch_optional(&s.pool).await.map_err(|_|offline())?;
+    let candidate:Option<(i64,i64,bool,Option<String>)>=sqlx::query_as("SELECT u.id,u.auth_epoch,(u.migrated OR u.directory_managed),u.password_hash FROM users u JOIN LATERAL (SELECT 1 FROM effective_grants g WHERE g.user_id=u.id AND g.resource_id=$1 LIMIT 1) grant_check ON true WHERE u.username=$2 AND u.uid_number=$3 AND u.gid_number=$4 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)").bind(rid).bind(&q.username).bind(q.uid_number).bind(q.gid_number).fetch_optional(&s.pool).await.map_err(|_|offline())?;
     let Some((id, epoch, managed, phc)) = candidate else {
         if auth {
             let _ = verify(s, p.to_string(), (*s.dummy_hash).clone()).await?;

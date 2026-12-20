@@ -255,7 +255,13 @@ CREATE OR REPLACE VIEW group_resource_access AS
  WHERE u.role<>'admin' AND u.state<>'deleted'
  AND (EXISTS(SELECT 1 FROM group_departments gd WHERE gd.group_id=gm.group_id AND gd.department_id=u.department_id)
       OR (u.department_id IS NULL AND NOT EXISTS(SELECT 1 FROM group_departments gd WHERE gd.group_id=gm.group_id)))
- AND resource_available_to_group(gg.resource_id,gm.group_id);
+ AND NOT EXISTS (
+   SELECT 1 FROM group_departments scope
+   WHERE scope.group_id=gg.group_id AND NOT EXISTS (
+     SELECT 1 FROM resource_departments rd
+     WHERE rd.resource_id=gg.resource_id AND rd.department_id=scope.department_id))
+ AND (u.department_id IS NOT NULL OR NOT EXISTS (
+   SELECT 1 FROM resource_departments rd WHERE rd.resource_id=gg.resource_id));
 ALTER TABLE users ADD COLUMN IF NOT EXISTS require_verified_email boolean NOT NULL DEFAULT false;
 CREATE OR REPLACE VIEW effective_grants AS
  SELECT ug.user_id,ug.resource_id FROM user_grants ug JOIN users u ON u.id=ug.user_id
