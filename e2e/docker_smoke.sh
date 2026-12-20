@@ -36,7 +36,7 @@ for service in api web; do
   test "$(docker inspect --format '{{.Image}}' "$cid")" = "$expected"
 done
 
-# Test one actual email-verification flow only in this disposable PR project.
+# Exercise email verification only in this disposable PR project.
 if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
   target="$("${compose[@]}" ps -q api)"
   [[ "$target" =~ ^[a-f0-9]{12,64}$ ]]
@@ -62,7 +62,16 @@ if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request 
   fi
 fi
 
-python3 - "$fixture/.secrets/bootstrap-token" "$PUBLIC_ORIGIN" "$capture" <<'PY'
+# SQL evidence is only against the same disposable project as the fixture SMTP.
+postgres=
+if [[ -n "$capture" ]]; then
+  postgres="$("${compose[@]}" ps -q postgres)"
+  [[ "$postgres" =~ ^[a-f0-9]{12,64}$ ]]
+  test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$postgres")" = "$project"
+  test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$postgres")" = postgres
+fi
+python3 - "$fixture/.secrets/bootstrap-token" "$PUBLIC_ORIGIN" "$capture" "$postgres" <<'PY'
+from concurrent.futures import ThreadPoolExecutor
 import email
 import email.policy
 import http.cookiejar
@@ -110,29 +119,86 @@ if sys.argv[3]:
     capture=sys.argv[3]
     api("/admin/settings/smtp",{"host":"127.0.0.1","port":32187,"mode":"local_capture","from":"lab@example.invalid"},method="PUT")
     api("/admin/settings/notifications",{"email_verification":True},method="PUT")
+    def captured_mail():
+        message = subprocess.check_output(["docker","exec",capture,"/usr/local/bin/node","-e",
+            "fetch('http://127.0.0.1:32188/next').then(async r=>{if(!r.ok) throw Error('synthetic mail missing'); process.stdout.write(await r.text())}).catch(()=>process.exit(2))"],timeout=8)
+        parsed = email.message_from_bytes(message,policy=email.policy.default)
+        return parsed.get_body(preferencelist=("plain",)).get_content() if parsed.is_multipart() else parsed.get_content()
+
+    def anonymous():
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def expect_422(path, payload):
+        try:
+            api(path,payload,opener=anonymous())
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 422, (path, exc.code)
+        else:
+            raise AssertionError(f"{path}: expected HTTP 422 for the synthetic negative case")
+
     assert api("/me/email",{"email":"qa-verified@example.invalid"})["ok"] is True
-    message = subprocess.check_output(["docker","exec",capture,"/usr/local/bin/node","-e",
-        "fetch('http://127.0.0.1:32188/next').then(async r=>{if(!r.ok) throw Error('synthetic mail missing'); process.stdout.write(await r.text())}).catch(()=>process.exit(2))"],timeout=8)
-    parsed=email.message_from_bytes(message,policy=email.policy.default)
-    text=parsed.get_body(preferencelist=("plain",)).get_content() if parsed.is_multipart() else parsed.get_content()
-    signed=re.search(r"#verify_email=([a-f0-9]{146,2048})",text).group(1)
-    anon=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    assert api("/auth/verify-email",{"token":signed},opener=anon)["ok"] is True
+    signed=re.search(r"#verify_email=([a-f0-9]{146,2048})",captured_mail()).group(1)
+    assert api("/auth/verify-email",{"token":signed},opener=anonymous())["ok"] is True
     assert api("/me")["email"]=="qa-verified@example.invalid"
-    try:
-        api("/auth/verify-email",{"token":signed},opener=anon)
-    except urllib.error.HTTPError as e:
-        assert e.code==422
-    else:
-        raise AssertionError("previous email proof reused")
+    expect_422("/auth/verify-email", {"token":signed})
     print("PASS: real isolated SMTP and anonymous portal email confirmation; explicit replay rejected.")
+
+    def fixture_sql(statement):
+        command = 'export PGPASSWORD="$(cat /run/secrets/pg_root_password)"; exec psql -XqAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d lab -c "$1"'
+        return subprocess.check_output(["docker","exec",sys.argv[4],"sh","-ec",command,"sh",statement],
+                                       timeout=8,encoding="utf-8").strip()
+
+    api("/admin/settings",{"invite_email_policy":"before"},method="PATCH")
+    department = api("/admin/departments",{"name":"Synthetic mail verification department"})["id"]
+    lab = api("/admin/labs",{"name":"Synthetic mail verification group","department_id":department})["id"]
+    invitation = api("/admin/invitations",{"department_id":department,"valid_days":2})
+    invite_id = int(invitation["id"])
+    mailbox = "invite-assertion@example.invalid"
+    sequence_and_state = f"""SELECT json_build_array(
+      (SELECT json_build_array(last_value,is_called) FROM applications_id_seq),
+      (SELECT uses FROM invitations WHERE id={invite_id}),
+      (SELECT count(*) FROM applications),
+      (SELECT count(*) FROM service_tokens),
+      (SELECT count(*) FROM service_application_emails))"""
+    before = json.loads(fixture_sql(sequence_and_state))
+    assert before[1:] == [0,0,0,0], "mail smoke must start from a fresh project"
+    assert api("/public/invitations/email",{"token":invitation["token"],"email":mailbox},opener=anonymous())["ok"] is True
+    link = re.search(r"#apply=([a-f0-9]{64})&proof=([a-f0-9]{146,2048})",captured_mail())
+    assert link and link[1] == invitation["token"]
+    assert json.loads(fixture_sql(sequence_and_state)) == before, "issuance created business/verification state or allocated application IDs"
+
+    request = {"invite_token":link[1],"email_proof":link[2],"real_name":"Synthetic Applicant",
+               "email":mailbox,"student_level":"graduate","lab_id":lab,"expires_on":None,
+               "reason":"Synthetic mail verification fixture"}
+    expect_422("/applications",dict(request,email="wrong-assertion@example.invalid"))
+    expect_422("/auth/verify-email",{"token":link[2]})
+    def submit(_):
+        try:
+            result = api("/applications",request,opener=anonymous())
+        except urllib.error.HTTPError as exc:
+            return exc.code
+        assert result == {"ok":True,"status":"submitted"}
+        return 200
+
+    with ThreadPoolExecutor(max_workers=2) as runner:
+        assert sorted(runner.map(submit,range(2))) == [200,422]
+    rows = json.loads(fixture_sql(f"""SELECT json_build_array(
+      (SELECT uses FROM invitations WHERE id={invite_id}),
+      (SELECT count(*) FROM applications),
+      (SELECT min(id) FROM applications WHERE invitation_id={invite_id}
+         AND lower(snapshot->>'email')='invite-assertion@example.invalid'
+         AND email_confirmation_issued_at IS NOT NULL))"""))
+    assert rows[:2] == [1,1] and isinstance(rows[2],int)
+    assert api(f"/admin/applications/{rows[2]}/reject",{"reason":"Synthetic replay control"})["ok"] is True
+    expect_422("/applications",request)
+    assert fixture_sql(f"SELECT status FROM applications WHERE id={rows[2]}") == "rejected"
+    final = json.loads(fixture_sql(sequence_and_state))
+    assert final[1:] == [1,1,0,0], "a second application or verification row was written"
+    print("PASS: invite email issuance is datastore- and sequence-free; wrong email/purpose rejected, one concurrent application, rejected-application replay blocked.")
 
 PY
 
 if [[ -n "$capture" ]]; then
-  postgres="$("${compose[@]}" ps -q postgres)"
-  [[ "$postgres" =~ ^[a-f0-9]{12,64}$ ]]
-  test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$postgres")" = "$project"
   test "$(docker exec -i "$postgres" sh -ec 'export PGPASSWORD="$(cat /run/secrets/pg_root_password)"; exec psql -XqAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d lab' <<'SQL_CHECK'
 SELECT NOT EXISTS(SELECT 1 FROM service_tokens WHERE purpose<>'reset')
  AND NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public'
