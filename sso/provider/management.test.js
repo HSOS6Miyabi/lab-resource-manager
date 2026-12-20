@@ -59,6 +59,7 @@ const seeds = [
 test("configuration encryption authenticates payload and associated data", () => {
   const key = randomBytes(32);
   const encoded = seal(key, "issuer:1:1", seeds[0]);
+  assert.ok(Buffer.isBuffer(encoded));
   assert.ok(!encoded.includes(secret));
   assert.deepEqual(unseal(key, "issuer:1:1", encoded), seeds[0]);
   assert.throws(() => unseal(key, "issuer:2:1", encoded));
@@ -127,6 +128,7 @@ test("administrator edits are persisted, copied, and reloaded", async t => {
   assert.equal(JSON.parse(saved.body).revision, 1);
   assert.ok(!saved.body.includes(secret));
   assert.equal(db.overrides.size, 1);
+  assert.ok(Buffer.isBuffer(db.overrides.get(1).payload));
   assert.ok(!db.overrides.get(1).payload.includes(secret));
   assert.deepEqual(db.changes, [[42, 1, "save", 1]]);
   assert.equal(db.inventory.find(c => c.resource_id === 1).client_id, "renamed");

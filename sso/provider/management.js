@@ -9,10 +9,11 @@ export function seal(key, aad, client) {
     cipher.update(JSON.stringify(client), "utf8"),
     cipher.final(),
   ]);
-  return Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
+  return Buffer.concat([iv, cipher.getAuthTag(), data]);
 }
 export function unseal(key, aad, payload) {
-  const data = Buffer.from(payload, "base64");
+  if (!Buffer.isBuffer(payload) || payload.length < 28) throw new TypeError("Invalid stored ciphertext");
+  const data = payload;
   const cipher = createDecipheriv("aes-256-gcm", key, data.subarray(0, 12));
   cipher.setAAD(Buffer.from(aad));
   cipher.setAuthTag(data.subarray(12, 28));
