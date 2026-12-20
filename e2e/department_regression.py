@@ -131,7 +131,14 @@ def invite_lifecycle(i,d,token,application):
     endpoint_denied(api,f,'POST','/applications',{**second,'email':'qa-after-revoke@example.invalid'},codes=(410,))
     after=j(da,'GET','/admin/applications')['items']
     assert first['id'] in [x['id'] for x in after] and second_id in [x['id'] for x in after], 'revoke edited submitted historical applications'
-    endpoint_denied(api,da,'POST','/admin/invitations',{'valid_days':91},codes=(400,422))
+    endpoint_denied(api,da,'POST','/admin/invitations',{'valid_days':0},codes=(400,422))
+    extended=j(da,'POST','/admin/invitations',{'valid_days':999999})
+    assert extended['expires_at']
+    permanent=j(da,'POST','/admin/invitations',{'permanent':True})
+    assert permanent['expires_at'] is None
+    assert j(f,'POST','/public/invitations/resolve',{'token':permanent['token']})['expires_at'] is None
+    j(da,'DELETE',f"/admin/invitations/{permanent['id']}",{})
+    endpoint_denied(api,f,'POST','/public/invitations/resolve',{'token':permanent['token']},codes=(410,))
     short=j(da,'POST','/admin/invitations',{'valid_days':1})
     q=urlsplit(os.environ['DATABASE_URL'])
     assert os.environ.get('LAB_E2E_EPHEMERAL')=='1' and q.hostname=='127.0.0.1' and q.path=='/lab_acceptance'

@@ -787,18 +787,24 @@ document.addEventListener("click", async (e) => {
             : '<p class="notice">受邀部门：' +
               esc(user.department_name || "本部门") +
               "</p>") +
+            '<label class="check"><input type="checkbox" name="permanent"> 永久有效</label>' +
             field("valid_days", "有效天数", {
               type: "number",
               value: 7,
               required: true,
-              attrs: 'min="1" max="90" step="1"',
-              help: "有效期内可多次使用。撤销后立即停止接受新申请。",
+              attrs: 'min="1" step="1"',
             }) +
             invitationBuilder(isGlobalAdmin(user) ? "" : user.department_id, false, isLabAdmin(user) ? user.lab_id : "") +
-            "<p>创建后请复制并自行发送，系统不会代发。</p>",
+            "<p>链接可重复使用，撤销后立即失效。创建后请复制并自行发送。</p>",
           "生成邀请链接",
         ),
       );
+      const permanent = dialog.querySelector('[name="permanent"]');
+      const days = dialog.querySelector('[name="valid_days"]');
+      permanent.onchange = () => {
+        days.disabled = permanent.checked;
+        days.closest(".field").hidden = permanent.checked;
+      };
     } else if (a === "invite-revoke") {
       modal(
         "撤销邀请链接",
@@ -888,7 +894,7 @@ async function issueInvitation(data, autoCopy, suggestions = {}, current = begin
         ? "<p>有效期至：" +
           esc(new Date(v.expires_at).toLocaleString("zh-CN")) +
           "</p>"
-        : "") +
+        : "<p>永久有效，撤销后失效。</p>") +
       field("invitation_link", "邀请链接", {
         value: u.href,
         attrs: 'readonly spellcheck="false" autocomplete="off" data-copy-value',
@@ -1215,7 +1221,8 @@ document.addEventListener("submit", async (e) => {
     }
     if (a === "invite-create" || a === "invite-copy") {
       const data = {
-        ...(a === "invite-create" ? { valid_days: Number(o.valid_days) } : {}),
+        ...(a === "invite-create" ? (f.elements.permanent.checked
+          ? { permanent: true } : { valid_days: Number(o.valid_days) }) : {}),
         ...(isGlobalAdmin(user)
           ? { department_id: Number(o.invite_department) }
           : {}),

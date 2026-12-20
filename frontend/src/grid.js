@@ -88,7 +88,7 @@ const defs = {
       }),
       col("uses","已使用次数",{numeric:true}),
       col("created_at", "创建时间", { fmt: dateFmt }),
-      col("expires_at", "有效期至", { fmt: dateFmt }),
+      col("expires_at", "有效期至", { fmt: v => v == null ? "永久有效" : dateFmt(v) }),
       col("status", "状态", {
         options: [
           ["active", "可用"],

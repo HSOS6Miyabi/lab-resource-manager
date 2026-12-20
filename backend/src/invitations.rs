@@ -15,15 +15,16 @@ pub async fn create(
 ) -> R {
     let sc = management_scope(&s, &h).await?;
     let dep = management::new_dep(sc, &v)?.ok_or_else(|| Error::bad("请选择邀请所属部门"))?;
-    let days = v
-        .get("valid_days")
-        .map(|v| {
-            v.as_i64()
-                .filter(|d| (1..=90).contains(d))
-                .ok_or_else(|| Error::bad("有效天数应为 1–90 天"))
-        })
-        .transpose()?
-        .unwrap_or(7);
+    let expires = match (v.get("permanent"), v.get("valid_days")) {
+        (Some(Value::Bool(true)), None) => None,
+        (None | Some(Value::Bool(false)), days) => {
+            let days = days.map_or(Some(7), Value::as_u64).filter(|d| *d > 0)
+                .ok_or_else(|| Error::bad("有效天数应为正整数"))?;
+            Some(Utc::now().checked_add_days(chrono::Days::new(days))
+                .ok_or_else(|| Error::bad("到期日期超出可用范围，请选择永久有效"))?)
+        }
+        _ => return Err(Error::bad("请选择永久有效或指定有效天数")),
+    };
     let mut tx = s.pool.begin().await?;
     management::check_actor(&mut tx, sc).await?;
     let name: String = sqlx::query_scalar("SELECT name FROM departments WHERE id=$1 FOR SHARE")
@@ -31,7 +32,7 @@ pub async fn create(
         .fetch_one(&mut *tx)
         .await?;
     let t = token();
-    let(id,expires):(i64,DateTime<Utc>)=sqlx::query_as("INSERT INTO invitations(digest,department_id,created_by,expires_at,lab_id) VALUES($1,$2,$3,now()+$4::double precision*interval '1 day',$5) RETURNING id,expires_at").bind(digest(&t)).bind(dep).bind(sc.actor()).bind(days as f64).bind(sc.lab()).fetch_one(&mut *tx).await?;
+    let id:i64=sqlx::query_scalar("INSERT INTO invitations(digest,department_id,created_by,expires_at,lab_id) VALUES($1,$2,$3,$4,$5) RETURNING id").bind(digest(&t)).bind(dep).bind(sc.actor()).bind(expires).bind(sc.lab()).fetch_one(&mut *tx).await?;
     #[cfg(feature="services")]
     {
         let suggestions = v.get("suggestions").filter(|x| x.is_object() && x.to_string().len() <= 1024).cloned().unwrap_or(json!({}));
@@ -47,7 +48,7 @@ pub async fn create(
 pub async fn checked(
     tx: &mut Tx<'_>,
     t: Option<&str>,
-) -> Result<(i64, i64, String, DateTime<Utc>, Option<i64>), Error> {
+) -> Result<(i64, i64, String, Option<DateTime<Utc>>, Option<i64>), Error> {
     let t = t
         .filter(|s| {
             s.len() == 64
@@ -55,7 +56,7 @@ pub async fn checked(
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
         .ok_or_else(|| Error::new(403, "invite_required", "请使用管理员提供的邀请链接"))?;
-    let row:Option<(i64,i64,String,DateTime<Utc>,bool,bool,Option<i64>)>=sqlx::query_as("SELECT i.id,i.department_id,d.name,i.expires_at,i.expires_at<=now(),i.revoked_at IS NOT NULL,i.lab_id FROM invitations i JOIN departments d ON d.id=i.department_id WHERE i.digest=$1 FOR UPDATE OF i").bind(digest(t)).fetch_optional(&mut **tx).await?;
+    let row:Option<(i64,i64,String,Option<DateTime<Utc>>,bool,bool,Option<i64>)>=sqlx::query_as("SELECT i.id,i.department_id,d.name,i.expires_at,coalesce(i.expires_at<=now(),false),i.revoked_at IS NOT NULL,i.lab_id FROM invitations i JOIN departments d ON d.id=i.department_id WHERE i.digest=$1 FOR UPDATE OF i").bind(digest(t)).fetch_optional(&mut **tx).await?;
     let (id,d,n,e,expired,revoked,lab)=row.ok_or_else(||Error::new(410,"invite_invalid","邀请链接无效"))?;
     if revoked {return Err(Error::new(410,"invite_revoked","邀请链接已撤销"));}
     if expired {return Err(Error::new(410,"invite_expired","邀请链接已过期"));}
