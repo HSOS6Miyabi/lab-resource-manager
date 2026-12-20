@@ -32,7 +32,7 @@ access to dn.subtree="{base}" attrs=entry,objectClass,uid,cn,entryUUID,entryCSN,
 access to * by dn.exact="{dn}" none by * break
 """
 cfg=cfg.replace('access to attrs=sambaPasswordHistory',acl+'access to attrs=sambaPasswordHistory',1)
-cfg=cfg.replace('overlay syncprov','overlay smbk5pwd\nsmbk5pwd-enable samba\noverlay syncprov',1)
+cfg=cfg.replace('overlay syncprov','overlay smbk5pwd\nsmbk5pwd-enable samba\nsmbk5pwd-enable shadow\noverlay syncprov',1)
 cfg+=f'\ndatabase null\nsuffix "dc=directory-editor"\nrootdn "{dn}"\nrootpw {verifier}\naccess to * by * none\n'
 p=Path('ldap/editor.conf')
 p.write_text(cfg)

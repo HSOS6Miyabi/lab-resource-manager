@@ -50,6 +50,7 @@ if __name__=='__main__':
     assert row["fields"]["sambaSID"]=="S-1-5-21-12345-12345-12345-22100"
     assert row["fields"]["sambaPrimaryGroupSID"]=="S-1-5-21-12345-12345-12345-2002"
     assert row["fields"]["gidNumber"]=="10012"
+    assert row["status"]["shadowLastChange"]==[str(int(time.time()//86400))]
     assert row["status"]["apple-generateduid"] and row["status"]["shadowExpire"]==["-1"]
     assert row["fields"]["shadowWarning"]=="7" and row["fields"]["gecos"]=="New Demo"
     assert not any(k.lower().endswith("password") for k in row["status"])
@@ -61,6 +62,7 @@ if __name__=='__main__':
     client.simple_bind_s(row["dn"],password)
     replacement=secrets.token_urlsafe(30)
     client.passwd_s(None,password,replacement)
+    assert editor.execute(c,base,dict(req,op="read"))["status"]["shadowLastChange"]==[str(int(time.time()//86400))]
     client.simple_bind_s(row["dn"],replacement)
     editor.execute(c,base,dict(req,op="password",revision=editor.execute(c,base,dict(req,op="read"))["revision"],password=password))
     client.simple_bind_s(row["dn"],password)

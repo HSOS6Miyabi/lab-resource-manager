@@ -1,5 +1,5 @@
 """Restricted LDAPS operations for the portal's administrator endpoints."""
-import json, os, re, sys, uuid, time
+import json, os, re, sys, uuid
 from pathlib import Path
 import ldap
 from ldap.controls import AssertionControl
@@ -92,8 +92,13 @@ def verify_initialization(dn, password, uri, changes):
 def portal_changes(req, attrs):
     profile = dict(req.get("profile", {}))
     state = profile.pop("state", None)
-    if not profile.keys() <= {"displayName","mail","employeeNumber","departmentNumber","shadowExpire","loginShell"}:
+    level = profile.pop("student_level",None)
+    if level is not None and first(attrs,"employeeType") in ("","本科生","研究生","硕士研究生","博士研究生"):
+        profile["employeeType"]={"undergraduate":"本科生","graduate":"研究生","":""}[level]
+    if not profile.keys() <= {"displayName","mail","employeeNumber","departmentNumber","shadowExpire","loginShell","employeeType"}:
         raise ValueError()
+    if "displayName" in profile and first(attrs,"gecos") == first(attrs,"displayName"):
+        profile["gecos"]=profile["displayName"].replace(":"," ")
     if "displayName" in profile and first(attrs,"sn") == first(attrs,"displayName"):
         profile["sn"] = profile["displayName"]
     if state is not None:
@@ -138,7 +143,6 @@ def execute(c, base, req):
         entry={"objectClass":[b"inetOrgPerson",b"posixAccount",b"shadowAccount",b"sambaIdmapEntry",b"apple-user"],
                "apple-generateduid":[str(uuid.uuid4()).upper().encode()],
                "authAuthority":[b";basic;"],"shadowExpire":[b"-1"],"shadowFlag":[b"0"],
-               "shadowLastChange":[str(int(time.time()//86400)).encode()],
                "sambaAcctFlags":[b"[U          ]"],"uid":[name.encode()],
                "cn":[req["real_name"].encode()],"mail":[req["email"].encode()]}
         for _,k,vals in mods:
@@ -147,6 +151,9 @@ def execute(c, base, req):
         for k,v in req.get("profile",{}).items():
             if k in ("departmentNumber","employeeNumber","shadowExpire") and v:
                 entry[k]=[v.encode()]
+        level=req.get("profile",{}).get("student_level")
+        if level and "employeeType" not in entry:
+            entry["employeeType"]=[{"undergraduate":"本科生","graduate":"研究生"}[level].encode()]
         c.add_s(dn,list(entry.items()))
         try:
             c.passwd_s(dn,None,req["password"])
@@ -189,6 +196,17 @@ def execute(c, base, req):
     if not changes.keys() <= set(allowed):
         raise ValueError()
     if not group:
+        if "gidNumber" in changes or "sambaPrimaryGroupSID" in changes:
+            gid=changes.get("gidNumber",first(attrs,"gidNumber"))
+            if not isinstance(gid,str) or not re.fullmatch(r"[1-9][0-9]{0,9}",gid):
+                raise ValueError()
+            groups=c.search_s(base,ldap.SCOPE_SUBTREE,f"(&(objectClass=posixGroup)(objectClass=sambaGroupMapping)(gidNumber={gid}))",["sambaSID"])
+            if len(groups)!=1:
+                raise Conflict()
+            sid=first({k.lower():v for k,v in groups[0][1].items()},"sambaSID")
+            if not sid or changes.get("sambaPrimaryGroupSID",sid)!=sid:
+                raise Conflict()
+            changes["sambaPrimaryGroupSID"]=sid
         profile = portal_changes(req,attrs)
         changes.update(profile)
         allowed = (*allowed,*profile)

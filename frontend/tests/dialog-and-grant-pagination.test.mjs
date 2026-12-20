@@ -27,6 +27,10 @@ function fakePage() {
     open: false, innerHTML: "",
     classList: { remove() {}, contains: () => false },
     querySelector: selector => selector === ".dialog-head" ? { append() {}, lastElementChild: {} } : null,
+    querySelectorAll(selector) {
+      if (selector === "[data-resource-secret]") return [];
+      throw Error("fixture does not recognize " + selector);
+    },
     showModal() { this.open = true; },
   };
   const rows = [11, 12].map((id) => ({

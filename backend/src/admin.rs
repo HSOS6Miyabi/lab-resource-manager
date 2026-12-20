@@ -184,7 +184,7 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
         editor::create(&mut tx, uid, &defaults, secret(&v, "password")?).await?;
     } else if k != "new" && editor::enabled() {
         let req=editor::lock_user(&mut tx,uid).await?;
-        editor::sync_profile(&mut tx,uid,req,&json!({"real_name":true,"student_number":true,"enrollment_year":true,"expires_on":true})).await?;
+        editor::sync_profile(&mut tx,uid,req,&json!({"real_name":true,"student_number":true,"student_level":true,"enrollment_year":true,"expires_on":true})).await?;
     }
     tx.commit().await?;
     let directory_status = if automatic {

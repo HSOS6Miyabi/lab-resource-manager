@@ -256,6 +256,7 @@ pub fn profile_changed(v: &Value) -> bool {
         "real_name",
         "email",
         "student_number",
+        "student_level",
         "enrollment_year",
         "expires_on",
         "state",
@@ -266,8 +267,8 @@ pub fn profile_changed(v: &Value) -> bool {
 }
 async fn profile(tx: &mut Tx<'_>, id: i64, input: Option<&Value>) -> Result<Value, Error> {
     let row: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object('real_name',real_name,'email',email,'student_number',student_number,
-         'enrollment_year',enrollment_year::text,'expires_on',coalesce((expires_on-date '1970-01-01')::text,'-1'),
+        "SELECT jsonb_build_object('real_name',real_name,'email',email,'student_number',student_number,'student_level',student_level,
+         'enrollment_year',enrollment_year::text,'expires_on',coalesce((expires_on-date '1970-01-01'+1)::text,'-1'),
          'state',state,'shell',effective_shell) FROM public_users WHERE id=$1"
     ).bind(id).fetch_one(&mut **tx).await?;
     let mut out = json!({});
@@ -275,6 +276,7 @@ async fn profile(tx: &mut Tx<'_>, id: i64, input: Option<&Value>) -> Result<Valu
         ("real_name", "displayName"),
         ("email", "mail"),
         ("student_number", "employeeNumber"),
+        ("student_level", "student_level"),
         ("enrollment_year", "departmentNumber"),
         ("expires_on", "shadowExpire"),
         ("state", "state"),

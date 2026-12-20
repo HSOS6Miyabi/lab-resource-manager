@@ -6,6 +6,10 @@ function field(name,label,options){
   return inputField(name,label,{...options,fieldId:"directory-"+name});
 }
 
+function formatTimestamp(value) {
+  const date=new Date(Number(value)*1000);
+  return Number.isFinite(date.getTime()) && Number(value)>0 ? date.toISOString().slice(0,19).replace("T"," ") : "未知";
+}
 const sections = [
   ["POSIX", {uidNumber:"用户编号 UID", gidNumber:"组编号 GID", homeDirectory:"主目录", loginShell:"登录 Shell", gecos:"账号说明（GECOS）"}],
   ["Samba", {sambaSID:"SMB SID", sambaPrimaryGroupSID:"主组 SID", sambaGroupType:"组类型", sambaHomePath:"网络主目录",sambaHomeDrive:"网络驱动器",sambaProfilePath:"配置文件路径",sambaLogonScript:"登录脚本"}],
@@ -14,9 +18,12 @@ const sections = [
   ["SSH 公钥", {sshPublicKey:"每行一条 OpenSSH 公钥"}],
 ];
 export function renderFields({fields,shells=[],creating=false,groups=[],status={}}) {
+  const passwordInfo=status.objectClass?.some(x=>x.toLowerCase()==="sambasamaccount")
+    ? (status.sambaPwdLastSet?.length ? "SMB 密码最近更新时间（UTC）"+formatTimestamp(status.sambaPwdLastSet[0]) : "暂无 SMB 密码更新时间。请在门户修改密码以初始化 SMB 凭据。")
+    : "";
   const rows=Object.entries(status).filter(([,v])=>v.length).map(([k,v])=>
     "<dt>"+esc(k)+"</dt><dd>"+v.map(x=>esc(x)).join("<br>")+"</dd>").join("");
-  return sections.map(([title,labels]) => {
+  return (passwordInfo ? '<p class="muted">'+esc(passwordInfo)+'</p>' : "") + sections.map(([title,labels]) => {
     const inputs = Object.entries(labels).filter(([k])=>Object.hasOwn(fields,k)).map(([k,label])=>{
       if (k==="description" && !Object.hasOwn(fields,"uidNumber")) label="组说明";
       const value = fields[k];
