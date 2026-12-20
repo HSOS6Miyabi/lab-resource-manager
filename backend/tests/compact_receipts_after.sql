@@ -28,9 +28,3 @@ INSERT INTO resource_login_events(occurred_at,user_id,username,resource_id,resou
 VALUES ('2025-07-10T00:00:00Z',:uid,'compact_fixture_user',:rid,'Synthetic compact mirror host','server','pam','session','success','sshd','ci-compact-new-key');
 SELECT pg_temp.require((SELECT count(*)=1 FROM resource_login_events WHERE event_id='ci-compact-new-key'),
  'exact_replay_can_be_inserted_after_real_retention_delete');
-SELECT pg_temp.run_compact_perf('new',:uid,:rid);
-
-SELECT variant,operation,count(*) AS samples,
- round(percentile_cont(.5) WITHIN GROUP (ORDER BY ms)::numeric,4) AS median_ms,
- round(percentile_cont(.95) WITHIN GROUP (ORDER BY ms)::numeric,4) AS p95_ms
- FROM compact_perf WHERE sample>25 GROUP BY variant,operation ORDER BY operation,variant;
