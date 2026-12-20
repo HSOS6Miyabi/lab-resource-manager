@@ -1,0 +1,25 @@
+[Unit]
+Description=Invalidate NSCD entries when the lab NSS lease changes
+Wants=nscd.service
+After=nscd.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/libexec/lab-host-policy watch-nscd
+Restart=always
+RestartSec=2s
+NoNewPrivileges=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

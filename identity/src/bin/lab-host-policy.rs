@@ -1,5 +1,4 @@
-// Linux resource-level gate. Side effects are limited to replacing the scoped
-// short-lived grant cache on "refresh". Auth errors never print grant content.
+// Linux host policy. Authentication errors never print grant content.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::{DateTime, Utc};
 use rand::{rngs::OsRng, RngCore};
@@ -17,6 +16,10 @@ use std::{
 use tokio::{process::Command, time::timeout};
 #[path = "../endpoint_failover.rs"]
 mod endpoint_failover;
+#[path = "../nscd.rs"]
+mod nscd;
+#[path = "../nss_snapshot.rs"]
+mod nss_snapshot;
 #[path = "../nss_wire.rs"]
 mod nss_wire;
 const CFG: &str = "/etc/lab-resource-manager/host.json";
@@ -366,7 +369,7 @@ async fn main() {
     if let Err(e) = run().await {
         if matches!(
             env::args().nth(1).as_deref(),
-            Some("home-check" | "home-policy")
+            Some("home-check" | "home-policy" | "watch-nscd")
         ) {
             eprintln!("{e}");
         }
@@ -374,6 +377,9 @@ async fn main() {
     }
 }
 async fn run() -> Result<(), Any> {
+    if env::args().skip(1).eq(["watch-nscd"]) {
+        return nscd::watch().await;
+    }
     let conf: Config = serde_json::from_slice(&read(Path::new(CFG), 16384, false)?)?;
     let args = env::args().skip(1).collect::<Vec<_>>();
     match args
