@@ -23,6 +23,7 @@ mod samba_sid;
 mod resource_login;
 mod group_directory;
 mod sync_wake;
+mod traffic_limit;
 #[cfg(feature = "services")]
 mod service_maintenance;
 use axum::{
