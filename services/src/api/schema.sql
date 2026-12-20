@@ -23,6 +23,24 @@ CREATE INDEX IF NOT EXISTS service_events_user_kind ON service_events(user_id,ki
 CREATE INDEX IF NOT EXISTS service_events_queue ON service_events(created_at) WHERE stage='pending';
 CREATE INDEX IF NOT EXISTS service_events_retention ON service_events(created_at) WHERE sealed IS NULL;
 CREATE TABLE IF NOT EXISTS service_gc(id UUID PRIMARY KEY,profile_id BIGINT NOT NULL REFERENCES service_stores(id), created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+-- Durable retry/lease queue; no listener trigger on claim/finish, so a worker
+-- cannot create its own notification loop. Existing queued objects are due.
+ALTER TABLE service_gc ADD COLUMN IF NOT EXISTS next_attempt_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE service_gc ADD COLUMN IF NOT EXISTS lease_token uuid;
+ALTER TABLE service_gc ADD COLUMN IF NOT EXISTS attempts smallint NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS service_gc_due ON service_gc(next_attempt_at,created_at,id);
+CREATE OR REPLACE FUNCTION public.wake_service_gc()
+RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public,pg_temp AS $service_gc_wake$
+BEGIN
+ IF EXISTS(SELECT FROM added_gc) THEN
+  PERFORM pg_notify('lab_service_gc','');
+ END IF;
+ RETURN NULL;
+END
+$service_gc_wake$;
+CREATE OR REPLACE TRIGGER service_gc_wake
+ AFTER INSERT ON service_gc REFERENCING NEW TABLE AS added_gc FOR EACH STATEMENT
+ EXECUTE FUNCTION public.wake_service_gc();
 
 CREATE TABLE IF NOT EXISTS service_application_emails(application_id BIGINT PRIMARY KEY REFERENCES applications(id),address TEXT NOT NULL,verified_at TIMESTAMPTZ NOT NULL);
 -- Keep each completed verification fact, not any obsolete challenge digest

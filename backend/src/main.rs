@@ -5,6 +5,7 @@ mod admin;
 mod core;
 mod client;
 mod directory;
+mod diagnostics;
 mod directory_editor;
 mod extensions;
 mod groups;
@@ -15,6 +16,7 @@ mod homes;
 mod invitations;
 mod lab_admin;
 mod listing;
+mod log_window;
 mod management;
 mod pam;
 mod posix_ids;
@@ -105,6 +107,7 @@ async fn request_guard(req: Request, next: Next, origin: Option<&str>) -> Respon
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    crate::diagnostics::start();
     let url = env::var("DATABASE_URL")?;
     let pool = PgPoolOptions::new()
         .min_connections(1)
@@ -223,7 +226,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hash_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         dummy_hash: Arc::new(hash_sync(&token()).unwrap()),
     };
-    let mut wake_channels = Vec::with_capacity(4);
+    let mut wake_channels = Vec::with_capacity(5);
     if std::env::var_os("LAB_IDENTITY_SOCKET").is_some() {
         wake_channels.push("lab_directory_profile");
     }
@@ -234,7 +237,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         wake_channels.push(group_directory::WAKE_CHANNEL);
     }
     #[cfg(feature = "services")]
-    wake_channels.push("lab_directory_portraits");
+    {
+        wake_channels.push("lab_directory_portraits");
+        wake_channels.push(lab_services::api::BLOB_GC_WAKE_CHANNEL);
+    }
     let mut wakes = sync_wake::channels(&s.pool, &wake_channels);
     if let Some(wake) = wakes.remove("lab_directory_profile") {
         let app = s.clone();
@@ -413,7 +419,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     #[cfg(feature = "services")]
-    let mut maintenance = service_maintenance::start(&s.svc);
+    let mut maintenance = service_maintenance::start(
+        &s.svc, wakes.remove(lab_services::api::BLOB_GC_WAKE_CHANNEL),
+    );
     let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),

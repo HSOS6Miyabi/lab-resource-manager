@@ -1,4 +1,6 @@
 import { ipCell, clientCell } from "./log-origin.js";
+import { checkLogTimeOrder, localLogTime, logWindowHint } from "./log-time.js";
+export { localLogTime } from "./log-time.js";
 import { personCell } from "./person-cell.js";
 import { pageSize, pager, updatePager } from "./pagination.js";
 import { api, esc, field, form, heading, empty as emptyState, icon } from "./ui.js";
@@ -74,26 +76,6 @@ const timeFormat = new Intl.DateTimeFormat("zh-CN", {
   hourCycle: "h23",
 });
 
-export function localLogTime(value) {
-  const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d))?$/.exec(value);
-  if (!m) throw Error("请输入有效的日期和时间。");
-  const [y, mo, d, h, min, sec] = m.slice(1).map((x) => Number(x || "0"));
-  const date = new Date(value.length === 16 ? value + ":00" : value);
-  if (
-    y < 1 ||
-    !Number.isFinite(+date) ||
-    date.getFullYear() !== y ||
-    date.getMonth() + 1 !== mo ||
-    date.getDate() !== d ||
-    date.getHours() !== h ||
-    date.getMinutes() !== min ||
-    date.getSeconds() !== sec
-  ) {
-    throw Error("请输入有效的本地日期和时间。");
-  }
-  return date.toISOString();
-}
-
 export function logFilterParams(data, admin, state) {
   const p = new URLSearchParams({
     page: String(state.page),
@@ -120,13 +102,7 @@ export function logFilterParams(data, admin, state) {
     }
     p.set("filter." + key, value);
   }
-  if (
-    p.has("filter.from") &&
-    p.has("filter.to") &&
-    Date.parse(p.get("filter.from")) > Date.parse(p.get("filter.to"))
-  ) {
-    throw Error("起始时间不能晚于截止时间。");
-  }
+  checkLogTimeOrder(p);
   return p;
 }
 
@@ -211,6 +187,7 @@ function searchControls(admin) {
     '<button type="submit" class="primary">应用筛选</button>' +
     '<button type="button" class="ghost" data-log-reset>清除筛选</button>' +
     '<button class="secondary" type="button" data-log-refresh>刷新日志</button></div></div>' +
+    '<p class="muted log-window-hint">' + esc(logWindowHint) + '</p>' +
     '<div class="filters" hidden>' +
     '<p class="muted">只显示同时满足所有条件的记录。</p><div class="login-log-filter-fields">' +
     (admin ? search("username", "按用户名查找") + ident("user_id") : "") +

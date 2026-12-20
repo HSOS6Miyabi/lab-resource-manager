@@ -7,6 +7,7 @@ export LAB_IMAGE="${LAB_IMAGE:-kenvix/lab-resource-manager:latest}"
 export LAB_HTTP_PORT=18080 PUBLIC_ORIGIN=http://127.0.0.1:18080 PUBLIC_BASE_PATH=/ PUBLIC_SITES='[]' LAB_COOKIE_SECURE=false
 project="lab-smoke-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-0}-$$"
 capture=
+target=
 compose=(docker compose --project-directory "$fixture" -p "$project" -f "$fixture/compose.yaml")
 
 cleanup() {
@@ -26,6 +27,15 @@ trap 'exit 143' TERM
 
 cp "$root"/deploy/{compose.yaml,init.sh,pg-init.sh} "$fixture/"
 sh "$fixture/init.sh" >/dev/null
+if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+  # Statistics are available solely in this disposable isolated test project.
+  cat > "$fixture/pgstat-compose.yaml" <<'YAML'
+services:
+  postgres:
+    command: ["postgres", "-c", "shared_preload_libraries=timescaledb,pg_stat_statements", "-c", "timescaledb.telemetry_level=off"]
+YAML
+  compose+=(-f "$fixture/pgstat-compose.yaml")
+fi
 expected="$(docker image inspect --format '{{.Id}}' "$LAB_IMAGE")"
 "${compose[@]}" config --quiet
 "${compose[@]}" pull postgres
@@ -70,8 +80,9 @@ if [[ -n "$capture" ]]; then
   test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$postgres")" = "$project"
   test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$postgres")" = postgres
 fi
-python3 - "$fixture/.secrets/bootstrap-token" "$PUBLIC_ORIGIN" "$capture" "$postgres" <<'PY'
+python3 - "$fixture/.secrets/bootstrap-token" "$PUBLIC_ORIGIN" "$capture" "$postgres" "$target" "$root" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
+import datetime as dt
 import email
 import email.policy
 import http.cookiejar
@@ -81,6 +92,8 @@ import re
 import secrets
 import subprocess
 import sys
+import time
+import uuid
 import urllib.parse
 import urllib.request
 
@@ -195,6 +208,164 @@ if sys.argv[3]:
     final = json.loads(fixture_sql(sequence_and_state))
     assert final[1:] == [1,1,0,0], "a second application or verification row was written"
     print("PASS: invite email issuance is datastore- and sequence-free; wrong email/purpose rejected, one concurrent application, rejected-application replay blocked.")
+
+
+    # Validate the product endpoints and pg_stat_statements only in this new
+    # fixture database, with synthetic resource/user/action input and no real logs.
+    fixture_sql("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+    assert set(fixture_sql("SHOW shared_preload_libraries").replace(" ","").split(",")) == {"timescaledb","pg_stat_statements"}
+    other_dept=int(api("/admin/departments",{"name":"Log range foreign department"})["id"])
+    other_lab=int(api("/admin/labs",{"name":"Log range foreign group","department_id":other_dept})["id"])
+    test_password=secrets.token_urlsafe(18)+"Qa8!"
+    def log_user(username, dept, group=None, role="member"):
+        payload={"username":username,"password":test_password,"real_name":username,
+                 "email":username+"@example.invalid","department_id":dept,"role":role}
+        if group is not None: payload["lab_id"]=group
+        ident=int(api("/admin/users",payload)["id"])
+        client=urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                       urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        api("/auth/login",{"username":username,"password":test_password},opener=client)
+        return ident,client
+    test_member, member_client=log_user("lograngeown",department,lab)
+    other_member, foreign_client=log_user("lograngeother",other_dept,other_lab)
+    _, local_department_client=log_user("lograngeadmin",department,role="department_admin")
+    first_resource=int(api("/admin/resources",{"name":"Range Window Resource A",
+        "kind":"application","department_ids":[department]})["id"])
+    second_resource=int(api("/admin/resources",{"name":"Range Window Resource B",
+        "kind":"application","department_ids":[other_dept]})["id"])
+    anchor=dt.datetime.now(dt.timezone.utc).replace(microsecond=0)-dt.timedelta(days=8)
+    latest=anchor+dt.timedelta(seconds=1)
+    def stamp(value):
+        # The API must normalize different UTC offsets to the same instants.
+        return value.astimezone(dt.timezone(dt.timedelta(hours=8))).isoformat()
+    fixture_sql(f"""UPDATE users SET resource_log_scope_since='{stamp(anchor-dt.timedelta(days=1))}'
+        WHERE id IN ({test_member},{other_member});
+        UPDATE resource_departments SET resource_log_associated_since='{stamp(anchor-dt.timedelta(days=1))}'
+        WHERE resource_id IN ({first_resource},{second_resource})""")
+    times=[anchor-dt.timedelta(seconds=1),anchor,latest,latest+dt.timedelta(seconds=1)]
+    inserted=[]
+    for index, moment in enumerate(times):
+        who,res,dep,group=(other_member,second_resource,other_dept,other_lab) if index==2 else (test_member,first_resource,department,lab)
+        inserted.append(int(fixture_sql(f"""INSERT INTO resource_login_events
+          (recorded_at,occurred_at,first_occurred_at,user_id,username,user_department_id,user_lab_id,
+           resource_id,resource_name,resource_kind,source,kind,result,service)
+          SELECT '{stamp(moment-dt.timedelta(seconds=1))}','{stamp(moment)}',
+           '{stamp(moment-dt.timedelta(seconds=1))}',u.id,u.username,{dep},{group},r.id,r.name,
+           'application','sso_gate','authorization','allowed','oidc'
+          FROM users u CROSS JOIN resources r WHERE u.id={who} AND r.id={res} RETURNING id""")))
+    def log_view(path, filters, client=browser):
+        return api(path+"?"+urllib.parse.urlencode(filters),opener=client)
+    from_to={"filter.from":stamp(anchor),"filter.to":stamp(latest)}
+    props={"filter.source":"oidc","filter.kind":"authorization","filter.result":"allowed",
+           "sort":"occurred_at","order":"asc","q":"Range Window",**from_to}
+    admin_logs="/admin/resource-login-logs"
+    mine_logs="/me/resource-login-logs"
+    # IDs of portal projections and positive resource receipts are separate
+    # sequences and the existing UI ID filter searches both absolute values.
+    default_read=log_view(admin_logs,{"filter.id":inserted[1],"filter.source":"oidc"})
+    assert default_read["total"] == 0, "a historical OIDC receipt slipped into the seven-day default"
+    assert dt.datetime.fromisoformat(default_read["time_range"]["from"]) > anchor
+    public=log_view(admin_logs,props)
+    assert public["total"] == 2 and [row["id"] for row in public["items"]]==inserted[1:3]
+    assert log_view(admin_logs,dict(props,page=2,page_size=1))["items"][0]["id"]==inserted[2]
+    local=log_view(admin_logs,props,local_department_client)
+    assert local["total"]==1 and local["items"][0]["id"]==inserted[1]
+    assert log_view(mine_logs,props,member_client)["total"]==1
+    assert log_view(mine_logs,dict(props,**{"filter.resource_id":first_resource}),foreign_client)["total"] == 0
+    # Audit mirror preserves authorization and exact same UTC endpoint inclusion.
+    ap={"filter.action":"app.check.allowed","filter.category":"gate","sort":"occurred_at","order":"desc",**from_to}
+    audit=log_view("/admin/audit",ap)
+    scoped_audit=log_view("/admin/audit",ap,local_department_client)
+    assert audit["total"]==2 and scoped_audit["total"]==1
+    assert [x["department_id"] for x in audit["items"]]==[other_dept,department]
+    for path in ("/admin/audit",admin_logs,mine_logs):
+        try:
+            log_view(path,{"filter.from":stamp(latest),"filter.to":stamp(anchor)},
+                     member_client if path==mine_logs else browser)
+        except urllib.error.HTTPError as exc:
+            assert exc.code==422
+        else:
+            raise AssertionError("backwards time range accepted: "+path)
+    def stats():
+        # Only numerical aggregates; never print the normalized statement or its params.
+        return json.loads(fixture_sql("""SELECT json_build_array(coalesce(sum(calls),0)::bigint,
+          round(coalesce(sum(total_exec_time),0)::numeric,3),
+          coalesce(sum(shared_blks_hit+shared_blks_read),0)::bigint)
+          FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+          AND userid=(SELECT oid FROM pg_roles WHERE rolname='lab_app')
+          AND (query LIKE 'WITH viewer AS MATERIALIZED%history AS NOT MATERIALIZED%'
+            OR (query LIKE 'WITH filtered AS MATERIALIZED%' AND query LIKE '%audit_history%'))"""))
+    prior=stats()
+    for _ in range(8):
+        assert log_view(admin_logs,props)["total"]==2
+        assert log_view("/admin/audit",ap)["total"]==2
+    post=stats()
+    assert post[0]-prior[0]==16
+    print("PASS: UTC closed log boundaries, historical override, counts/paging and department/member isolation; fixture pgstat calls=%d exec_ms=%.3f buffers=%d"
+          %(post[0]-prior[0],float(post[1])-float(prior[1]),post[2]-prior[2]))
+
+    # Protect the fixture from touching anything outside its verified disposable
+    # API/PG containers. Real HTTP creates and deletes a single synthetic file.
+    resource = int(api("/admin/resources",
+       {"name":"Synthetic blob cleanup", "kind":"server", "department_ids":[department]})["id"])
+    attach = urllib.request.Request(origin + f"/api/v1/resources/{resource}/attachments?name=cleanup.txt",
+        data=b"synthetic attachment eligible for removal", method="POST",
+        headers={"Content-Type":"application/octet-stream","Origin":origin})
+    with browser.open(attach,timeout=8) as response:
+        key=uuid.UUID(json.load(response)["id"])
+    def file_present():
+        command = 'test -f "${LAB_STORAGE_ROOT:-/var/lib/lab/blobs}/$1"'
+        result=subprocess.run(["docker","exec",sys.argv[5],"sh","-ec",command,"sh",key.hex],
+            timeout=8, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        assert result.returncode in (0,1), "fixture container storage path unavailable"
+        return result.returncode == 0
+    assert file_present(), "real attachment was not written to the isolated default file store"
+    # The old oldest-20 scan stalled indefinitely behind rows whose store could
+    # not open. Deliberately invalid synthetic store config, not a real secret.
+    broken=int(fixture_sql("INSERT INTO service_stores(sealed) VALUES(decode('00','hex')) RETURNING id"))
+    fixture_sql(f"""INSERT INTO service_gc(id,profile_id,created_at)
+       SELECT gen_random_uuid(),{broken},now()-interval '1 day' FROM generate_series(1,24)""")
+    assert api(f"/attachments/{key}",{},method="DELETE")=={"ok":True}
+    # Only the QA runner checks completion, before the old 60s cadence.
+    started=time.monotonic()
+    while time.monotonic()-started<10:
+        state=json.loads(fixture_sql(f"""SELECT json_build_array(
+           (SELECT count(*) FROM service_gc WHERE profile_id={broken} AND attempts>0),
+           NOT EXISTS(SELECT FROM service_gc WHERE id='{key}'::uuid))"""))
+        if state == [24,True] and not file_present():
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("committed attachment delete did not drain past broken profiles")
+    assert fixture_sql(f"SELECT count(*) FROM service_gc WHERE profile_id={broken}") == "24"
+    print("PASS: committed HTTP attachment delete wakes durable GC, removes physical bytes promptly, and backs off faulty older stores without starvation.")
+
+
+    # Exercise the exact queue migration block against a preexisting legacy
+    # relation with data. This shadows the app table in this psql transaction
+    # only; the app never sees an intermediate schema and no fixture change
+    # survives ROLLBACK.
+    root=Path(sys.argv[6])
+    repository_ddl=(root/"services/src/api/schema.sql").read_text()
+    a=repository_ddl.index("ALTER TABLE service_gc ADD COLUMN IF NOT EXISTS next_attempt_at")
+    b=repository_ddl.index("CREATE TABLE IF NOT EXISTS service_application_emails",a)
+    queue_migration=repository_ddl[a:b]
+    assert queue_migration.count("$service_gc_wake$")==2
+    test_key=uuid.uuid4()
+    preserved=json.loads(fixture_sql(f"""BEGIN;
+      CREATE TEMP TABLE service_gc (id uuid PRIMARY KEY,profile_id bigint NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now());
+      INSERT INTO service_gc(id,profile_id,created_at) VALUES ('{test_key}',{broken},'2020-01-01T00:00:00Z');
+      {queue_migration}
+      {queue_migration}
+      SELECT json_build_array(id::text,profile_id,created_at='2020-01-01T00:00:00Z'::timestamptz,
+        lease_token IS NULL, next_attempt_at<=now(),attempts,
+        (SELECT count(*) FROM pg_trigger WHERE tgrelid='service_gc'::regclass
+          AND tgname='service_gc_wake' AND NOT tgisinternal))
+      FROM service_gc;
+      ROLLBACK;"""))
+    assert preserved==[str(test_key),broken,True,True,True,0,1]
+    print("PASS: original queued object metadata survived actual additive SQL on PostgreSQL; immediate eligibility and repeated migration preserve one trigger.")
 
 PY
 

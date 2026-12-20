@@ -85,7 +85,7 @@ pub(crate) async fn run_worker<Run, RunFuture, RunError, Due, DueFuture, DueErro
                 Ok(false) => break,
                 Err(_) => {
                     failed = true;
-                    eprintln!("directory worker {label}: operation deferred");
+                    crate::diagnostics::warn_worker(label);
                     break;
                 }
             }
