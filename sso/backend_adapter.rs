@@ -4,8 +4,13 @@ mod legacy_migration;
 #[path = "legacy_application.rs"]
 mod legacy_application;
 pub use legacy_migration::bootstrap as bootstrap_legacy_migration;
-use crate::{core::*, sites::Site};
+use crate::{
+    admin::{check_resource_token_confirmation, resource_token_no_store},
+    core::*,
+    sites::Site,
+};
 use axum::{
+    body::Bytes,
     extract::{ConnectInfo, Path, Query, State},
     http::{header, HeaderMap},
     response::{IntoResponse, Redirect, Response},
@@ -296,17 +301,37 @@ async fn del_link(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R 
     Ok(ok())
 }
 /// An application is trusted to check its own signed assertion/token, then to query only *its own* grant.
-async fn app_token(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
-    let a = administrator(&s, &h).await?;
-    let token = token();
-    let mut tx = s.pool.begin().await?;
-    let n=sqlx::query("INSERT INTO sso_app_gate(resource_id,token_hash) SELECT id,$2 FROM resources WHERE id=$1 AND active AND kind='application' ON CONFLICT(resource_id) DO UPDATE SET token_hash=excluded.token_hash").bind(id).bind(digest(&token)).execute(&mut *tx).await?.rows_affected();
-    if n == 0 {
-        return Err(Error::missing());
+async fn app_token(
+    State(s): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let scope = management_scope(&s, &h).await?;
+    if scope.department().is_some() {
+        return Err(Error::forbidden());
     }
-    audit(&mut tx, Some(a), "sso.app.gate.rotated", id).await?;
+    let who = scope.actor();
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    let name: String = sqlx::query_scalar(
+        "SELECT name FROM resources WHERE id=$1 AND active AND kind='application' FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(Error::missing)?;
+    let version: Option<String> =
+        sqlx::query_scalar("SELECT xmin::text FROM sso_app_gate WHERE resource_id=$1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    check_resource_token_confirmation(&body, &name, version.as_deref())?;
+    let token = token();
+    sqlx::query("INSERT INTO sso_app_gate(resource_id,token_hash) VALUES($1,$2) ON CONFLICT(resource_id) DO UPDATE SET token_hash=excluded.token_hash").bind(id).bind(digest(&token)).execute(&mut *tx).await?;
+    audit(&mut tx, Some(who), "sso.app.gate.rotated", id).await?;
     tx.commit().await?;
-    Ok(Json(json!({"token":token,"resource_id":id})))
+    Ok(resource_token_no_store(json!({"token":token,"resource_id":id})))
 }
 async fn app_check(
     State(s): State<App>,
@@ -347,11 +372,12 @@ async fn app_check(
     Ok(Json(json!({"allowed":true})))
 }
 /// Receipts from this database, not a live assertion by the application or IdP.
-async fn integration_status(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+async fn integration_status(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> Result<Response, Error> {
     administrator(&s, &h).await?;
     let status: serde_json::Value = sqlx::query_scalar(
         "SELECT jsonb_build_object(
-          'gate_issued',EXISTS(SELECT 1 FROM sso_app_gate g WHERE g.resource_id=r.id),
+          'gate_issued',g.resource_id IS NOT NULL,
+          'name',r.name,'active',r.active,'version',g.xmin::text,
           'imported_client',(
             SELECT jsonb_build_object('protocol',c.protocol,'client_id',c.client_id,
                    'callback_url',c.callback_url,'secret_verified',c.secret_verified,
@@ -360,9 +386,9 @@ async fn integration_status(State(s): State<App>, h: HeaderMap, Path(id): Path<i
             WHERE c.resource_id=r.id AND c.imported
               AND NOT EXISTS(SELECT 1 FROM sso_legacy_migration m WHERE m.source_issuer=c.issuer)),
           'registration_receipts','[]'::jsonb,'client_management',false)
-         FROM resources r WHERE r.id=$1 AND r.kind='application'",
+         FROM resources r LEFT JOIN sso_app_gate g ON g.resource_id=r.id WHERE r.id=$1 AND r.kind='application'",
     ).bind(id).fetch_optional(&s.pool).await?.ok_or_else(Error::missing)?;
-    Ok(Json(status))
+    Ok(resource_token_no_store(status))
 }
 /// Reverse proxies may gate ordinary same-origin browser requests by sending the portal cookie
 /// and a private resource-scoped server credential. Never forward that credential to upstream.

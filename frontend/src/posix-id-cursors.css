@@ -1,0 +1,11 @@
+
+lab-posix-id-cursors { display:block; min-width:0; }
+.posix-id-inputs {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));
+  gap:12px;
+}
+lab-posix-id-cursors .posix-id-inputs .field input,
+lab-posix-id-cursors [data-posix-form] .form-actions button { min-height:44px; }
+lab-posix-id-cursors [role="status"]:empty { display:none; }
+lab-posix-id-cursors [hidden] { display:none; }

@@ -1,5 +1,6 @@
 import { api, esc, field, form, button, arr } from "./ui.js";
 import { sambaSidPanel } from "./samba-sid.js";
+import "./posix-id-cursors.js";
 
 const mailLabels = {
   new_application: "收到新账号申请",
@@ -141,7 +142,8 @@ export async function identityForm() {
       esc(error.message) + "</p>"
     ),
   ]);
-  return '<div class="stack">' + samba + '<hr class="divider">' + oidc + "</div>";
+  return '<div class="stack">' + samba + '<hr class="divider">' +
+    '<lab-posix-id-cursors></lab-posix-id-cursors><hr class="divider">' + oidc + "</div>";
 }
 // A migration inventory is not a sign-off for switching authentication or removing the old service.
 export function legacySsoMigrationPanel(result) {

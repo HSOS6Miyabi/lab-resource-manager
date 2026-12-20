@@ -56,6 +56,10 @@ import {
 } from "./admin.js";
 import { groupMutation } from "./group-admin.js";
 import { openAppSetup } from "./apps-console.js";
+import {
+  clearResourceTokenSecret, issueResourceToken, openResourceTokenConfirmation, paintResourceToken,
+  readResourceToken, resourceTokenPlan, showResourceToken, showResourceTokenFailure,
+} from "./resource-token-ui.js";
 import { wireAvatar, cleanAvatar } from "./avatar.js";
 import { allItems } from "./grid.js";
 import { wireHomeTemplate } from "./linux-home.js";
@@ -84,6 +88,7 @@ function go(p) {
 }
 function close() {
   invalidateDialogIntent();
+  clearResourceTokenSecret(dialog);
   if (dialog.open) dialog.close();
   dialog.replaceChildren();
 }
@@ -774,25 +779,24 @@ document.addEventListener("click", async (e) => {
         input.select();
         flash("已选中，请使用系统复制操作");
       }
-    } else if (a === "app-gate-confirm") {
-      modal(
-        "确认生成应用令牌",
-        form(
-          "app-gate",
-          hide("id", i) +
-            "<p>生成后旧令牌立即失效；新令牌只显示一次，请配置到应用服务器，不要分发给成员。</p>",
-          "确认生成令牌",
-        ),
-      );
-    } else if (a === "host-token-confirm") {
-      modal(
-        "生成主机接入令牌",
-        form(
-          "host-token",
-          hide("id", i) + "<p>生成新令牌会替换原令牌。仅交给这台服务器。</p>",
-          "生成令牌",
-        ),
-      );
+    } else if (a === "resource-token-confirm" && isGlobalAdmin(user)) {
+      const panel = b.closest("[data-resource-token]");
+      if (!panel) return;
+      const current = beginDialogIntent();
+      let status;
+      try {
+        status = await readResourceToken(panel.dataset.resourceToken, i);
+      } catch {
+        if (current()) paintResourceToken(panel, null);
+        return;
+      }
+      if (!current() || !isGlobalAdmin(user)) return;
+      if (!status.active || String(status.configured) !== b.dataset.tokenConfigured) {
+        paintResourceToken(panel, status);
+        flash("令牌配置已变化，请核对最新状态后再操作。");
+        return;
+      }
+      openResourceTokenConfirmation(modal, status);
     } else if (a === "manage-files") {
       await fileDialog(i);
     }
@@ -1249,30 +1253,15 @@ document.addEventListener("submit", async (e) => {
       flash("存储设置已保存");
       return render();
     }
-    if (a === "app-gate") {
-      const v = await post("/admin/sso/apps/" + id(o.id) + "/gate-token", {});
-      if (!current()) return;
-      modal(
-        "应用令牌，仅此次显示",
-        field("app_token", "权限检查令牌", {
-          value: v.token,
-          attrs: 'readonly autocomplete="off"',
-        }) +
-          "<p>授权资源才能通过：应用服务端校验身份后，用此令牌提交权限检查。</p>",
-      );
-      return;
-    }
-    if (a === "host-token") {
-      const x = await post("/admin/resources/" + id(o.id) + "/host-token", {});
-      if (!current()) return;
-      modal(
-        "主机令牌，仅此次显示",
-        "<p>复制后妥善保存。</p>" +
-          field("host_token", "主机令牌", {
-            value: x.token,
-            attrs: 'readonly autocomplete="off"',
-          }),
-      );
+    if (a === "resource-token-issue") {
+      if (!isGlobalAdmin(user)) throw Error("没有配置资源令牌的权限。");
+      const plan = resourceTokenPlan(f);
+      try {
+        const token = await issueResourceToken(plan);
+        if (current() && isGlobalAdmin(user)) showResourceToken(modal, plan, token);
+      } catch (error) {
+        if (current() && isGlobalAdmin(user)) showResourceTokenFailure(modal, plan, error);
+      }
       return;
     }
     if (a === "upload-file") {

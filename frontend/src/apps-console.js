@@ -1,6 +1,7 @@
 import { api, button, esc, field, heading, id } from "./ui.js";
 import { allItems, displayGrid } from "./grid.js";
 import { apiUrl } from "./app-location.js";
+import { paintResourceTokenRaw, resourceTokenPanel } from "./resource-token-ui.js";
 import "./apps-console.css";
 
 const protocols = [
@@ -95,8 +96,7 @@ export async function openAppSetup(resourceId, originButton, modal) {
       esc(apiUrl("/sso/grants/check")) +
       "</code></div>" +
       "<p>携带仅限本应用的 Bearer 令牌，提交已验证身份的 issuer 和 subject。只有返回 200 且 allowed 为 true 才放行；拒绝或超时均不放行。</p>" +
-      button("app-gate-confirm", "生成或轮换权限检查令牌", "secondary",
-        'data-id="' + esc(resourceId) + '"') +
+      resourceTokenPanel("app", resourceId) +
       "</details></div>",
   );
   const p = d.querySelector('select[name="protocol"]');
@@ -110,10 +110,13 @@ export async function openAppSetup(resourceId, originButton, modal) {
   update();
   const [provider, status] = await Promise.all([
     api("/admin/sso/config").catch(() => null),
-    api("/admin/sso/apps/" + id(resourceId) + "/status").catch(() => null),
+    api("/admin/sso/apps/" + id(resourceId) + "/status", {
+      headers: { "Cache-Control": "no-cache" },
+    }).catch(() => null),
   ]);
   if (!p.isConnected || !d.open) return;
   settings = provider;
   d.querySelector("[data-app-receipts]").textContent = grantStatus(status);
+  paintResourceTokenRaw(d.querySelector("[data-resource-token=app]"), status);
   update();
 }

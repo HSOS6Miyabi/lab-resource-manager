@@ -118,6 +118,10 @@ async fn save(s: App, h: HeaderMap, id: i64, v: Value, group: bool, password: bo
         crate::accounts::check_shell(&s, &json!({"shell": changes["loginShell"]})).await?;
     }
     let mut tx = s.pool.begin().await?;
+    if !password && (changes.get("uidNumber").is_some() || changes.get("gidNumber").is_some()) {
+        // Match the ordering used by member creation and directory imports.
+        crate::groups::graph_lock(&mut tx).await?;
+    }
     sqlx::query("SELECT pg_advisory_xact_lock(73452029)")
         .execute(&mut *tx)
         .await?;

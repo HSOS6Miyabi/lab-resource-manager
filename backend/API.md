@@ -21,7 +21,9 @@
 - `PUT /admin/users/:id/grants` 输入 group_ids, resource_ids，多选授权。 `GET/POST /admin/groups`，`PATCH/DELETE /admin/groups/:id`；`PUT /admin/groups/:id/grants` 输入 user_ids、resource_ids。新建/修改可同时传 `department_ids: [id, ...]`（旧客户端可用单数 `department_id`）、权限列表和 `posix_gid`。返回列表提供部门编号和名称数组、POSIX GID（可空）；兼容的 department_id 只在组属于单个部门时返回部门编号。授权集合为直接和组授权的并集。被禁用或到期用户即使仍在组中也无法取得本人会话/主机授权。
 - `GET/POST /admin/labs`，`PATCH/DELETE /admin/labs/:id`，删除仅下线申请选项，不破坏历史。 `GET/POST /admin/resources`，`PATCH/DELETE /admin/resources/:id`；name,kind(server|application),description,instructions,url,active。
 - `GET/PATCH /admin/settings` 设置 shells、default_shell。 `GET /admin/audit` 仅管理员只读，默认不含邮件正文、密码、token 或私钥。
-- `POST /admin/resources/:id/host-token` 生成/轮换单机专属随机身份（只回传一次）；`GET /host/grants` 使用 Authorization: Bearer，返回本机 resource_id、60 秒有效期限、获授权用户 username/uid_number/gid_number/home_directory/shell/ssh_public_keys。生产仅通过 TLS。返回 allowlist 不等同于主机已经落实授权；实际 SSH/Windows 会话由主机组件单独接受测试。
+- `POST /admin/resources/:id/host-token` 生成或确认后更换单机专属随机身份（只回传一次）；`GET /host/grants` 使用 Authorization: Bearer，返回本机 resource_id、60 秒有效期限、获授权用户 username/uid_number/gid_number/home_directory/shell/ssh_public_keys。生产仅通过 TLS。返回 allowlist 不等同于主机已经落实授权；实际 SSH/Windows 会话由主机组件单独接受测试。
+- 全局管理员可 GET `/admin/resources/:id/host-token`（服务器），回应 `{active,name,configured,version}`；GET `/admin/sso/apps/:id/status`（应用）保留 `gate_issued` 等既有状态，并增加 `active,name,version`。不返回令牌或摘要；首次未签发时版本为 null，签发后的版本是仅用于并发确认的非秘密标签。
+- POST `/admin/resources/:id/host-token` 或 `/admin/sso/apps/:id/gate-token` 首次仍可提交空正文或 `{}`。**更换会让旧令牌立即对新请求失效，可能中断访问**；先读当前状态，然后提交 `{"confirm_name":"当前资源完整名称","expected_version":"状态中的版本"}`。名称缺失或不匹配返回 409 `resource_token_confirmation_required`，快照已变化或版本不匹配返回 409 `resource_token_state_changed`；这些失败不会更换令牌。历史自动化不得再以空正文执行已配置轮换。仅活跃的正确类型资源可签发；明文只在成功响应中显示一次（`Cache-Control: no-store`），仅保存摘要。
 
 ## 列表
 上述域数据 GET 列表支持 `page`、`page_size=1..500`、`sort`、`order=asc|desc`、`q` 及任意组合 `filter.<field>`，结果 `{items,total,page,page_size}`。每个列表字段白名单；非白名单字段 422。筛选参数绑定，稳定以 id 破除同值排序。实名、用户名、邮箱、资源名称等文本字段不区分大小写包含；其他字段精确匹配。应用快照可筛学号和入学年份，顺序不合并重复项。

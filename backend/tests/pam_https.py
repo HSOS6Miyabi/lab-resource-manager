@@ -53,7 +53,18 @@ def run_tls(root, bootstrap):
     else: raise AssertionError("Untrusted cert accepted")
     admin.call("PUT",f"/admin/users/{u['id']}/grants",{"resource_ids":[]});assert request("/host/pam/account",identity,401)==bad
     admin.call("PUT",f"/admin/users/{u['id']}/grants",{"resource_ids":[server]})
-    rotated=admin.call("POST",f"/admin/resources/{server}/host-token",{})["token"];assert request("/host/pam/auth",creds,401)==bad
+    token_path=f"/admin/resources/{server}/host-token"
+    meta=admin.call("GET",token_path)
+    assert meta["configured"] and meta["active"] and meta["version"] and meta["name"]=="仅合成计算机"
+    assert {"token","token_digest"}.isdisjoint(meta)
+    assert admin.call("POST",token_path,{},409)["error"]["code"]=="resource_token_confirmation_required"
+    assert admin.call("POST",token_path,{"confirm_name":meta["name"]+" ","expected_version":meta["version"]},409)["error"]["code"]=="resource_token_confirmation_required"
+    assert admin.call("POST",token_path,{"confirm_name":meta["name"],"expected_version":meta["version"]+"0"},409)["error"]["code"]=="resource_token_state_changed"
+    assert request("/host/pam/auth",creds,200)==receipt
+    confirm={"confirm_name":meta["name"],"expected_version":meta["version"]}
+    rotated=admin.call("POST",token_path,confirm)["token"]
+    assert request("/host/pam/auth",creds,401)==bad
+    assert admin.call("POST",token_path,confirm,409)["error"]["code"]=="resource_token_state_changed"
     assert request("/host/pam/auth",creds,200,bearer=rotated)==receipt
     user=check.Client(root);user.call("POST","/auth/login",{"username":u["username"],"password":pw});user.call("POST","/me/password",{"current_password":pw,"new_password":"NewSyntheTic!67"}); assert request("/host/pam/auth",creds,401,bearer=rotated)==bad
     newcreds={**creds,"password":"NewSyntheTic!67"}; renewed=request("/host/pam/auth",newcreds,200,bearer=rotated); assert renewed["credential_epoch"]>receipt["credential_epoch"] and request("/host/grants",None,200,bearer=rotated)["users"][0]["credential_epoch"]==renewed["credential_epoch"]
