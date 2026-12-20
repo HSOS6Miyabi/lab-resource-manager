@@ -180,8 +180,41 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON provider_state TO lab_provider;
 GRANT SELECT,INSERT,UPDATE ON sso_provider_inventory TO lab_provider;
 CREATE TABLE IF NOT EXISTS provider_overrides (
  resource_id bigint PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,
- issuer text NOT NULL, revision integer NOT NULL, payload text NOT NULL
+ issuer text NOT NULL, revision integer NOT NULL, payload bytea NOT NULL
 );
+DO $provider_binary_payload$
+DECLARE old_type oid; former_lock_timeout text;
+BEGIN
+  SELECT atttypid INTO old_type FROM pg_attribute WHERE attrelid='public.provider_overrides'::regclass
+    AND attname='payload' AND NOT attisdropped;
+  IF old_type='text'::regtype THEN
+    former_lock_timeout := current_setting('lock_timeout');
+    PERFORM set_config('lock_timeout','8s',true);
+    LOCK TABLE public.provider_overrides IN ACCESS EXCLUSIVE MODE;
+    -- New rows were always canonical Node base64. Refuse junk rather than
+    -- quietly normalizing a stored credential or dropping an affected row.
+    IF EXISTS(SELECT 1 FROM public.provider_overrides
+          WHERE replace(encode(decode(payload,'base64'),'base64'),chr(10),'')<>payload
+          OR octet_length(decode(payload,'base64'))<28) THEN
+      RAISE EXCEPTION 'Invalid stored provider ciphertext encoding';
+    END IF;
+    ALTER TABLE public.provider_overrides
+      ALTER COLUMN payload TYPE bytea USING decode(payload,'base64');
+    PERFORM set_config('lock_timeout',former_lock_timeout,true);
+  ELSIF old_type IS DISTINCT FROM 'bytea'::regtype THEN
+    RAISE EXCEPTION 'Unexpected provider ciphertext column type';
+  END IF;
+  IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='public.provider_overrides'::regclass
+      AND conname='provider_overrides_payload_shape' AND convalidated AND contype='c') THEN
+    ALTER TABLE public.provider_overrides ADD CONSTRAINT provider_overrides_payload_shape CHECK(octet_length(payload)>=28);
+  END IF;
+END
+$provider_binary_payload$;
+
+CREATE OR REPLACE VIEW public.provider_override_storage_readable WITH (security_invoker=true) AS
+ SELECT resource_id,revision,octet_length(payload) AS stored_bytes FROM public.provider_overrides OFFSET 0;
+REVOKE ALL ON public.provider_override_storage_readable FROM PUBLIC,lab_provider;
+
 CREATE TABLE IF NOT EXISTS provider_changes (
  changed_at timestamptz NOT NULL DEFAULT now(), actor_id bigint NOT NULL,
  resource_id bigint NOT NULL, action text NOT NULL, revision integer NOT NULL
