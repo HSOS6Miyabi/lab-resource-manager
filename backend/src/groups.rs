@@ -45,6 +45,21 @@ pub async fn graph_lock(tx: &mut Tx<'_>) -> Result<(), Error> {
         .await?;
     Ok(())
 }
+// The established single-key graph lock still excludes imports, identity/cursor
+// edits, moves and shared-group/resource writers. A full-width department row
+// serializes only the proven department-local operations with each other.
+// Lock mode does not block ordinary foreign-key KEY SHARE on departments.
+pub async fn department_graph_lock(tx: &mut Tx<'_>, department: i64) -> Result<(), Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(6810379)")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query_scalar::<_, i64>("SELECT id FROM departments WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(department)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(Error::forbidden)?;
+    Ok(())
+}
 fn departments(
     scope: ManagementScope,
     v: &Value,

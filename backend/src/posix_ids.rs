@@ -28,6 +28,12 @@ pub async fn allocate(tx: &mut Tx<'_>, kind: &'static str) -> Result<i64, Error>
         .ok_or_else(exhausted)
 }
 
+pub async fn allocate_department_uid(tx: &mut Tx<'_>) -> Result<i64, Error> {
+    sqlx::query_scalar::<_, Option<i64>>("SELECT allocate_lab_department_uid()")
+        .fetch_one(&mut **tx)
+        .await?
+        .ok_or_else(exhausted)
+}
 pub async fn get(State(s): State<App>, h: HeaderMap) -> R {
     administrator(&s, &h).await?;
     let (uid, gid): (Option<i64>, Option<i64>) =
