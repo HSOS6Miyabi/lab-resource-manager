@@ -24,3 +24,7 @@ Rust 后端、PostgreSQL、Web 管理和成员面板。服务器及应用权限�
 不要把本地 .env、运行密钥、数据卷、目录导出、真实 SMTP 数据或浏览器截图中的登录信息提交到 Git。
 
 - [实施与验收标准](requirements-and-acceptance.zh-CN.md)
+
+### GitHub Release 二进制
+
+[Releases](https://github.com/HSOS6Miyabi/lab-resource-manager/releases) 提供与已测试镜像同提交的 Linux amd64（Debian 13）服务端工具包及 PAM/NSS 主机客户端包。请先用 `sha256sum -c SHA256SUMS` 校验附件。服务端包不含网页和依赖服务，完整部署仍使用上面的 Docker Compose；安装主机认证模块请先参考部署说明。
