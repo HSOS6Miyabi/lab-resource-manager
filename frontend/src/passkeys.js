@@ -92,18 +92,15 @@ async function ceremony(prefix, payload, { signal, create = false, onOptions } =
 }
 export function wireLoginPasskeys(form, signal, onAuthenticated) {
   if (!form || !capable()) return;
-  const username = form.elements.namedItem("username");
-  const anchor = username?.closest(".field");
+  const anchor = form.querySelector(".form-actions");
   if (!anchor) return;
   const control = button("使用通行密钥登录");
-  control.setAttribute("aria-describedby", "passkey-login-help");
-  const help = element("p", "请在上方填写用户名，不是邮箱。", "muted");
-  help.id = "passkey-login-help";
+  control.insertAdjacentHTML("afterbegin", '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="7" r="3.5"/><path d="M2 20v-2a6 6 0 0 1 10-4.5"/><circle cx="17.5" cy="11" r="3.5"/><path d="M17.5 14.5V21l2-1.5-1-1.5 1.5-1.5-2.5-2"/></svg>');
   const status = element("p", "", "muted");
   status.setAttribute("role", "status");
   status.setAttribute("aria-atomic", "true");
   const group = element("div", "", "passkey-signin");
-  group.append(control, help, status);
+  group.append(control, status);
   anchor.after(group);
   let pending = false;
   form.addEventListener("submit", (event) => {
@@ -113,16 +110,10 @@ export function wireLoginPasskeys(form, signal, onAuthenticated) {
   });
   control.addEventListener("click", async () => {
     if (pending || signal.aborted) return;
-    const value = username.value.trim();
-    if (!value) {
-      message(status, "请先填写账号的用户名。", true);
-      username.focus();
-      return;
-    }
     pending = control.disabled = true;
     message(status, "请在浏览器提示中使用通行密钥。");
     try {
-      const result = await ceremony("/auth/passkey", { username: value }, { signal });
+      const result = await ceremony("/auth/passkey", {}, { signal });
       if (!signal.aborted && form.isConnected) onAuthenticated(result);
     } catch (err) {
       if (!signal.aborted) message(status, errorText(err, "无法使用通行密钥，请重试或使用密码登录。"), true);

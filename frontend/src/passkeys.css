@@ -1,6 +1,6 @@
 
-.passkey-signin { display:grid; gap:5px; margin:0 0 12px; min-width:0; }
-.passkey-signin button { justify-self:start; min-height:44px; max-width:100%; }
+.passkey-signin { display:grid; gap:8px; margin:12px 0 0; min-width:0; }
+.passkey-signin button { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; min-height:46px; }
 .passkey-signin :is(p,[role=status]) { overflow-wrap:anywhere; }
 .passkey-signin [role=status]:empty, .passkeys-panel [role=status]:empty { display:none; }
 .passkeys-panel { display:grid; gap:12px; min-width:0; }

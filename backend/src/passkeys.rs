@@ -1,4 +1,4 @@
-//! Standard WebAuthn registration and username-first portal login.
+//! Standard WebAuthn registration and discoverable portal login.
 use crate::{accounts, core::*, sites::Site};
 use axum::{
     extract::{rejection::JsonRejection, ConnectInfo, DefaultBodyLimit, Path, State},
@@ -21,7 +21,7 @@ type H = Result<Response, Error>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Login {
-    username: String,
+    username: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,7 +58,7 @@ struct Sorting {
     order: Option<String>,
 }
 
-type Flow = (i64, i64, Value, Option<String>);
+type Flow = (Option<i64>, i64, Value, Option<String>);
 
 fn json_body<T>(input: Result<Json<T>, JsonRejection>) -> Result<T, Error> {
     input.map(|Json(v)| v).map_err(|err| {
@@ -293,7 +293,7 @@ async fn save_flow(
     purpose: &str,
     site: &Site,
     rp: &str,
-    user: i64,
+    user: Option<i64>,
     epoch: i64,
     state: Value,
     label: Option<&str>,
@@ -345,57 +345,33 @@ async fn begin_login(
     let (rp, service) = require_site(&site, Some(&headers))?;
     throttle(&app, format!("passkey-login:{}", ip.ip()), 120, 60)?;
     let Login { username } = json_body(input)?;
-    let username = username.trim();
-    if username.is_empty() || username.len() > 254 || username.chars().any(char::is_control) {
+    let hint = username.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    if hint.is_some_and(|v| v.len() > 254 || v.chars().any(char::is_control)) {
         return Err(cannot_verify());
     }
-    throttle(
-        &app,
-        format!("passkey-name:{}", hex::encode(digest(username))),
-        30,
-        300,
-    )?;
-    let found = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT id,auth_epoch FROM users WHERE username=$1 AND state='active'
-         AND (expires_on IS NULL OR expires_on >= (now() AT TIME ZONE 'UTC')::date)",
-    )
-    .bind(username)
-    .fetch_optional(&app.pool)
-    .await?;
-    let creds = if let Some((id, _)) = found {
-        stored_credentials(&app, id, &rp).await?
-    } else {
-        Vec::new()
-    };
     let (mut options, state) = service
-        .start_passkey_authentication(&creds)
+        .start_discoverable_authentication()
         .map_err(|_| Error::internal())?;
-    // All new credentials are discoverable, but this is an explicit
-    // username-first prompt, not conditional mediation. Do not disclose the
-    // account's credential IDs in options. The server retains its exact user
-    // allowlist and always refuses login if there was no matching account.
-    options.public_key.allow_credentials.clear();
+    options.mediation = None;
     let flow_id = token();
     let browser = browser_name(&site);
     let bound = cookie_token(&headers, &browser)
         .filter(|s| valid_token(s))
         .map(str::to_owned)
         .unwrap_or_else(token);
-    if let Some((user, epoch)) = found.filter(|_| !creds.is_empty()) {
-        save_flow(
-            &app,
-            &flow_id,
-            &digest(&bound),
-            LOGIN,
-            &site,
-            &rp,
-            user,
-            epoch,
-            serde_json::to_value(state).map_err(|_| Error::internal())?,
-            None,
-        )
-        .await?;
-    }
+    save_flow(
+        &app,
+        &flow_id,
+        &digest(&bound),
+        LOGIN,
+        &site,
+        &rp,
+        None,
+        0,
+        serde_json::to_value(state).map_err(|_| Error::internal())?,
+        hint,
+    )
+    .await?;
     let mut message = serde_json::to_value(options).map_err(|_| Error::internal())?;
     message["flow_id"] = json!(flow_id);
     let mut res = Json(message).into_response();
@@ -428,21 +404,30 @@ async fn finish_login(
     let bound = cookie_token(&headers, &browser)
         .filter(|s| valid_token(s))
         .ok_or_else(cannot_verify)?;
-    let (id, epoch, state, _) =
+    let (owner, _, state, hint) =
         take_flow(&app, &flow_id, &digest(bound), LOGIN, &site, &rp, None).await?;
-    let state: PasskeyAuthentication =
-        serde_json::from_value(state).map_err(|_| Error::internal())?;
-    let proof = service
-        .finish_passkey_authentication(&credential, &state)
+    if owner.is_some() {
+        return Err(cannot_verify());
+    }
+    let state: DiscoverableAuthentication =
+        serde_json::from_value(state).map_err(|_| cannot_verify())?;
+    let (handle, raw_id) = service
+        .identify_discoverable_authentication(&credential)
         .map_err(|_| cannot_verify())?;
-    if !proof.user_verified() {
-        return Err(cannot_verify());
-    }
     let mut tx = app.pool.begin().await?;
-    if !locked_user(&mut tx, id, epoch).await? {
-        return Err(cannot_verify());
-    }
-    let raw_id = proof.cred_id().as_ref() as &[u8];
+    let (id, epoch) = sqlx::query_as::<_, (i64,i64)>(
+        "SELECT u.id,u.auth_epoch FROM portal_passkey_handle h
+         JOIN users u ON u.id=h.user_id
+         WHERE h.rp_id=$1 AND h.user_handle=$2 AND ($3::text IS NULL OR u.username=$3)
+           AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)
+         FOR UPDATE OF u",
+    )
+    .bind(&rp)
+    .bind(handle.to_string())
+    .bind(hint)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(cannot_verify)?;
     let (saved, counter) = sqlx::query_as::<_, (Value, i64)>(
         "SELECT credential,verified_counter FROM portal_passkey
         WHERE user_id=$1 AND rp_id=$2 AND credential_id=$3 FOR UPDATE",
@@ -454,6 +439,12 @@ async fn finish_login(
     .await?
     .ok_or_else(cannot_verify)?;
     let mut key: Passkey = serde_json::from_value(saved).map_err(|_| Error::internal())?;
+    let proof = service
+        .finish_discoverable_authentication_v2(&credential, state, &key)
+        .map_err(|_| cannot_verify())?;
+    if !proof.user_verified() || proof.cred_id() != key.cred_id() {
+        return Err(cannot_verify());
+    }
     // Check the latest locked counter as independent valid challenges may finish concurrently.
     let observed = i64::from(proof.counter());
     if observed > 0 && counter > 0 && observed <= counter {
@@ -540,9 +531,6 @@ async fn begin_register(
         )
         .map_err(|_| Error::internal())?;
     let mut message = serde_json::to_value(options).map_err(|_| Error::internal())?;
-    // The explicit username prompt uses standard discoverable credentials and
-    // no conditional/UI preview dependency. Browser resident-key requirements
-    // do not replace any of the library's attestation/assertion checks.
     let selection = message["publicKey"]["authenticatorSelection"]
         .as_object_mut()
         .ok_or_else(Error::internal)?;
@@ -556,7 +544,7 @@ async fn begin_register(
         REGISTER,
         &site,
         &rp,
-        id,
+        Some(id),
         epoch,
         serde_json::to_value(state).map_err(|_| Error::internal())?,
         Some(&name),

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS portal_passkey_flow (
   expires_at timestamptz NOT NULL,
   UNIQUE(binding,purpose,site_key)
 );
+ALTER TABLE portal_passkey_flow ALTER COLUMN user_id DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS portal_passkey_flow_expiry ON portal_passkey_flow(expires_at);
 CREATE TABLE IF NOT EXISTS portal_passkey_session_proof (
   session_digest bytea PRIMARY KEY REFERENCES sessions(token_digest) ON DELETE CASCADE,
