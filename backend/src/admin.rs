@@ -140,9 +140,6 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
     let explicit_term = v.get("expires_on").is_some();
     let until = crate::accounts::requested_term(if explicit_term { &v } else { &form })?;
     let automatic = k == "new" && editor::enabled();
-    if role == "lab_admin" && (lab.is_none() || state != "active") {
-        return Err(Error::bad("请为课题组管理员选择启用的账号和所属课题组"));
-    }
     let defaults = json!({"changes":{}});
     if automatic {
         sqlx::query("SELECT pg_advisory_xact_lock(73452029)").execute(&mut *tx).await?;
@@ -276,6 +273,9 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(mut v): J) -> 
     }
     if scope.department().is_some() && role != "member" {
         return Err(Error::forbidden());
+    }
+    if role == "lab_admin" && (lab.is_none() || state != "active") {
+        return Err(Error::bad("请为课题组管理员选择启用的账号和所属课题组"));
     }
     let defaults = json!({"changes":{"sshPublicKey":v.get("ssh_public_keys").cloned().unwrap_or_else(||json!([]))}});
     let directory = directory.or_else(|| editor::enabled().then_some(&defaults));
