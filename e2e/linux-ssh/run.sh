@@ -23,12 +23,19 @@ cp "$here/compose.qa.yaml" "$work/"
 sh "$work/init.sh" >/dev/null
 mkdir -p "$work/build"
 cp "$here"/{Dockerfile,host-setup.py} "$root/identity/host/pam.sshd.https.example" "$work/build/"
-docker build --build-arg "QA_BASE=kenvix/lab-resource-manager:latest" -t "$LAB_SSH_QA_IMAGE" "$work/build"
-python3 - "$LAB_SSH_QA_IMAGE" <<'PYVERIFY'
+candidate_tag=kenvix/lab-resource-manager:latest
+candidate_id="$(docker image inspect --format '{{.Id}}' "$candidate_tag")"
+if [[ -n ${GITHUB_SHA:-} ]]; then
+    candidate_revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$candidate_id")"
+    [[ "$candidate_revision" == "$GITHUB_SHA" ]]
+fi
+docker build --build-arg "QA_BASE=$candidate_tag" -t "$LAB_SSH_QA_IMAGE" "$work/build"
+qa_image_id="$(docker image inspect --format '{{.Id}}' "$LAB_SSH_QA_IMAGE")"
+python3 - "$qa_image_id" "$candidate_id" <<'PYVERIFY'
 import json,subprocess,sys
 def layers(img):
     return json.loads(subprocess.check_output(['docker','image','inspect','--format','{{json .RootFS.Layers}}',img],text=True))
-candidate=layers('kenvix/lab-resource-manager:latest')
+candidate=layers(sys.argv[2])
 assert candidate and layers(sys.argv[1])[:len(candidate)]==candidate, 'SSH fixture does not derive from candidate image'
 PYVERIFY
 (
@@ -44,3 +51,39 @@ PYVERIFY
 "${compose[@]}" pull postgres
 "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 180
 python3 "$here/journey.py" "$work" "$project"
+
+# Use a fresh container and only the exact checked-out fixture files. Do not
+# mount Compose's credentials or network: slapd and its sidecar use loopback/UDS.
+identity_fixture="$work/live-ldaps/identity"
+install -d -m 0755 "$identity_fixture/tests" "$identity_fixture/fixtures"
+install -m 0444 "$root/identity/tests/live_directory.py" "$identity_fixture/tests/live_directory.py"
+install -m 0444 "$root/identity/fixtures/lab.example.ldif" "$identity_fixture/fixtures/lab.example.ldif"
+install -m 0444 "$root/identity/ldif_import.py" "$identity_fixture/ldif_import.py"
+echo 'Verify isolated UID/GID provisioning over Unix socket and certificate-checked LDAPS'
+docker run --rm --pull=never --network=none --user=10001:10001 --read-only \
+    --cap-drop=ALL --security-opt=no-new-privileges \
+    --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=128m --env HOME=/tmp --env TMPDIR=/tmp \
+    --mount "type=bind,src=$identity_fixture,dst=/qa/identity,readonly" \
+    --entrypoint /usr/bin/python3 "$qa_image_id" \
+    -I /qa/identity/tests/live_directory.py --package-root / --sidecar /usr/local/bin/lab-identity \
+    > "$work/live-ldaps.json"
+python3 -I - "$work/live-ldaps.json" <<'PYLDAPS'
+import json, sys
+
+with open(sys.argv[1], encoding="utf-8") as report:
+    result = json.load(report)
+required = {
+    "distinctPrivateUIDGID",
+    "privateGroupOwnershipAndExternalGroupConflict",
+    "separateIDRetryNoPasswordReset",
+    "privateIDBounds",
+}
+if not (
+    result.get("ok") is True
+    and result.get("slapd") == "real-loopback-LDAPS"
+    and result.get("credential_transport") == "UDS end-to-end"
+    and required.issubset(result.get("passed", []))
+):
+    raise SystemExit("Missing isolated UDS/LDAPS private UID/GID regression evidence")
+print("LDAPS regression passed: " + ", ".join(sorted(required)))
+PYLDAPS
