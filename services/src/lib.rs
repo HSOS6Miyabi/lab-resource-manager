@@ -31,3 +31,10 @@ pub enum ServiceError {
     Address,
 }
 pub type Result<T> = std::result::Result<T, ServiceError>;
+
+tokio::task_local! {
+    pub static REQUEST_CLIENT: (Option<String>, Option<String>);
+}
+pub fn request_client() -> (Option<String>, Option<String>) {
+    REQUEST_CLIENT.try_with(Clone::clone).unwrap_or_default()
+}

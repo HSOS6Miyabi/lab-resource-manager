@@ -12,7 +12,17 @@ RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY sso/provider/*.js ./
 RUN node --test *.test.js
 
-FROM rust:1.100.1-trixie AS native
+FROM rust:1.100.1-trixie AS toolchain
+FROM ubuntu:22.04 AS pam
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential ca-certificates pkg-config libssl-dev
+COPY --from=toolchain /usr/local/rustup /usr/local/rustup
+COPY --from=toolchain /usr/local/cargo/bin /usr/local/cargo/bin
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH CARGO_TARGET_DIR=/out
+WORKDIR /src
+COPY identity ./identity
+RUN cargo build --manifest-path identity/Cargo.toml --release --locked --lib
+
+FROM toolchain AS native
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev \
  && rm -rf /var/lib/apt/lists/*
@@ -23,7 +33,7 @@ COPY identity ./identity
 COPY ldap-ha ./ldap-ha
 ENV CARGO_TARGET_DIR=/out
 RUN cargo build --manifest-path backend/Cargo.toml --release --locked --bin lab-resource-manager \
- && cargo build --manifest-path identity/Cargo.toml --release --locked --bin lab-identity --bin lab-host-policy --bin lab-ldif-preflight --bin lab-login-forwarder --lib \
+ && cargo build --manifest-path identity/Cargo.toml --release --locked --bin lab-identity --bin lab-host-policy --bin lab-ldif-preflight --bin lab-login-forwarder \
  && cargo build --manifest-path ldap-ha/Cargo.toml --release --locked --bin lab-ldap-ha
 
 FROM debian:trixie-slim
@@ -40,8 +50,8 @@ RUN echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections \
  && install -d -m 0700 -o 10001 -g 10001 /var/lib/ldap-ha /run/ldap-ha /run/lab-ldapi
 COPY --from=native /out/release/lab-resource-manager /out/release/lab-identity /out/release/lab-ldif-preflight /out/release/lab-login-forwarder /out/release/lab-ldap-ha /usr/local/bin/
 COPY --from=native /out/release/lab-host-policy /usr/local/share/lab/lab-host-policy
-COPY --from=native /out/release/libpam_lab_https.so /usr/local/share/lab/pam_lab_https.so
-COPY --from=native /out/release/libpam_lab_https.so /usr/local/share/lab/libnss_lab.so.2
+COPY --from=pam /out/release/libpam_lab_https.so /usr/local/share/lab/pam_lab_https.so
+COPY --from=pam /out/release/libpam_lab_https.so /usr/local/share/lab/libnss_lab.so.2
 COPY --from=provider /usr/local/bin/node /usr/local/bin/node
 COPY --from=provider /opt/provider /opt/provider
 RUN node --version

@@ -1,6 +1,6 @@
 (
 SELECT a.id, a.occurred_at,a.occurrences,a.first_occurred_at, a.actor_id, a.action, a.target, a.department_id,
-       d.name AS department_name,host(login.source_ip) AS source_ip,login.service,
+       d.name AS department_name,host(a.source_ip) AS source_ip,login.service,a.client,
        person.real_name AS actor_name, person.username AS actor_username,
        coalesce(nullif(concat_ws(' ',person.real_name,person.username),''),
                 CASE WHEN a.actor_id IS NULL THEN '未记录操作人' ELSE '账号 #' || a.actor_id END) AS actor_display,

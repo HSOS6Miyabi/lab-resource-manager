@@ -39,7 +39,8 @@ pub async fn create(
         let sealed = s.svc.seal_invitation(id, &json!({"token":t,"suggestions":suggestions})).map_err(|_|Error::internal())?;
         sqlx::query("UPDATE invitations SET sealed_link=$1 WHERE id=$2").bind(sealed).bind(id).execute(&mut *tx).await?;
     }
-    sqlx::query("INSERT INTO audit(actor_id,action,target,department_id) VALUES($1,'invitation.created',$2,$3)").bind(sc.actor()).bind(id.to_string()).bind(dep).execute(&mut *tx).await?;
+    let (ip,agent)=crate::client::request_client();
+    sqlx::query("INSERT INTO audit(actor_id,action,target,department_id,source_ip,client) VALUES($1,'invitation.created',$2,$3,$4::text::inet,$5)").bind(sc.actor()).bind(id.to_string()).bind(dep).bind(ip).bind(agent).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"id":id,"token":t,"url":format!("{}#apply={}",site.root_url(),t),"department_id":dep,"department_name":name,"lab_id":sc.lab(),"expires_at":expires}),
@@ -99,7 +100,8 @@ pub async fn revoke(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> 
     let mut tx = s.pool.begin().await?;
     management::check_actor(&mut tx, sc).await?;
     let d:i64=sqlx::query_scalar("DELETE FROM invitations WHERE id=$1 AND ($2::bigint IS NULL OR department_id=$2) AND ($3::bigint IS NULL OR lab_id=$3) RETURNING department_id").bind(id).bind(sc.department()).bind(sc.lab()).fetch_one(&mut *tx).await?;
-    sqlx::query("INSERT INTO audit(actor_id,action,target,department_id) VALUES($1,'invitation.revoked',$2,$3)").bind(sc.actor()).bind(id.to_string()).bind(d).execute(&mut *tx).await?;
+    let (ip,agent)=crate::client::request_client();
+    sqlx::query("INSERT INTO audit(actor_id,action,target,department_id,source_ip,client) VALUES($1,'invitation.revoked',$2,$3,$4::text::inet,$5)").bind(sc.actor()).bind(id.to_string()).bind(d).bind(ip).bind(agent).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(ok())
 }

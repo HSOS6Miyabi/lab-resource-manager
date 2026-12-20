@@ -64,12 +64,18 @@ tls_config() {
     printf '    http2 on;\n    ssl_certificate "%s";\n    ssl_certificate_key "%s";\n    ssl_protocols TLSv1.2 TLSv1.3;\n' "$cert" "$key"
   fi
 }
+realip=''
+if [ -n "${LAB_TRUSTED_PROXY_IP:-}" ]; then
+  case "$LAB_TRUSTED_PROXY_IP" in *[!0-9a-fA-F.:]*) die 'invalid trusted proxy IP';; esac
+  realip="set_real_ip_from $LAB_TRUSTED_PROXY_IP; real_ip_header X-Forwarded-For;"
+fi
 cat <<HEAD
 worker_processes 1;
 pid "$tmp/lab-nginx.pid";
 error_log stderr warn;
 events { worker_connections 1024; }
 http {
+  $realip
   include "$mime";
   default_type application/octet-stream;
   server_tokens off;

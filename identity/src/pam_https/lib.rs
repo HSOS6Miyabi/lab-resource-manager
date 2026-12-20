@@ -75,6 +75,8 @@ struct Ready {
 #[derive(Serialize)]
 struct Proof<'a> {
     username: &'a str,
+    service: &'a str,
+    source_ip: Option<std::net::IpAddr>,
     uid_number: u32,
     gid_number: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -336,9 +338,18 @@ fn dispatch(
     } else {
         None
     };
+    const PAM_RHOST: c_int = 4;
+    let mut remote = std::ptr::null();
+    let source_ip = if unsafe { item(pamh, PAM_RHOST, &mut remote) } == PAM_SUCCESS && !remote.is_null() {
+        unsafe { CStr::from_ptr(remote.cast()) }.to_str().ok().and_then(|value|value.parse().ok())
+    } else {
+        None
+    };
     trace.stage = "https";
     rt.block_on(client.check(
         &Proof {
+            service: &client.pam_service,
+            source_ip,
             username: &name,
             uid_number: uid,
             gid_number: gid,

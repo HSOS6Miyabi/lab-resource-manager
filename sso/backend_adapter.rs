@@ -362,7 +362,7 @@ async fn app_check(
          WHERE k.token_hash=$1")
         .bind(digest(t)).bind(issuer).bind(sub).fetch_optional(&s.pool).await?;
     let Some((resource,user,granted,generation,observed_at))=decision else {return Err(Error::forbidden());};
-    crate::resource_login::record_check(&s,crate::resource_login::CheckKind::SsoGate,user,resource,granted);
+    crate::resource_login::record_check(&s,crate::resource_login::CheckKind::SsoGate,user,resource,granted,None);
     if !granted {
         return Err(Error::forbidden());
     }

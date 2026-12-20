@@ -1,3 +1,4 @@
+import { ipCell, clientCell } from "./log-origin.js";
 import { appendPrefill } from "./invitation-prefill.js";
 import { invitationUrl } from "./app-location.js";
 import { actorLabel, actionLabel, targetLabel } from "./audit.js";
@@ -169,7 +170,7 @@ const defs = {
   },
   audit: {
     path: "/admin/audit",
-    cols: [al.time, al.actor, al.act, col("occurrences","次数"), al.tgt],
+    cols: [al.time, al.actor, al.act, col("occurrences","次数"), al.tgt, col("client","客户端",{fmt:clientCell}), col("source_ip","来源 IP",{fmt:ipCell})],
     filters: [
       col("from","起始时间",{datetime:true}),col("to","截止时间",{datetime:true}),
       col("category","操作类别",{options:opts({portal:"门户登录",pam:"PAM 检查",session:"服务器会话",oidc:"OIDC",oauth2:"OAuth2",saml:"SAML",gate:"应用授权检查",admin:"管理操作"})}),

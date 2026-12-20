@@ -65,28 +65,31 @@ CREATE INDEX IF NOT EXISTS pam_recent ON resource_login_events(resource_id,user_
 
 ALTER TABLE audit ADD COLUMN IF NOT EXISTS login_event_id bigint;
 CREATE UNIQUE INDEX IF NOT EXISTS audit_login_event ON audit(login_event_id) WHERE login_event_id IS NOT NULL;
+ALTER TABLE audit ADD COLUMN IF NOT EXISTS source_ip inet, ADD COLUMN IF NOT EXISTS client text;
+ALTER TABLE resource_login_events ADD COLUMN IF NOT EXISTS client text;
 CREATE OR REPLACE VIEW audit_history AS
  SELECT a.id,coalesce(e.occurred_at,a.occurred_at) AS occurred_at,a.actor_id,a.action,a.target,a.department_id,
-        coalesce(e.occurrences,1::bigint) AS occurrences,coalesce(e.first_occurred_at,a.occurred_at) AS first_occurred_at
+        coalesce(e.occurrences,1::bigint) AS occurrences,coalesce(e.first_occurred_at,a.occurred_at) AS first_occurred_at,
+        coalesce(e.source_ip,a.source_ip) AS source_ip,coalesce(e.client,a.client) AS client
  FROM audit a LEFT JOIN resource_login_events e ON e.id=a.login_event_id
  WHERE a.login_event_id IS NOT NULL OR a.action NOT IN ('host.pam.allowed','host.pam.denied','auth.login','auth.passkey.login','sso.login')
  UNION ALL
- SELECT max(id),max(occurred_at),actor_id,action,target,department_id,count(*),min(occurred_at)
+ SELECT max(id),max(occurred_at),actor_id,action,target,department_id,count(*),min(occurred_at),source_ip,client
  FROM audit WHERE login_event_id IS NULL AND action IN ('host.pam.allowed','host.pam.denied','auth.login','auth.passkey.login','sso.login')
- GROUP BY actor_id,action,target,department_id,date_bin('5 minutes',occurred_at,timestamptz '2000-01-01 00:00:00+00');
+ GROUP BY actor_id,action,target,department_id,source_ip,client,date_bin('5 minutes',occurred_at,timestamptz '2000-01-01 00:00:00+00');
 
 CREATE OR REPLACE VIEW resource_history AS
  SELECT id,occurred_at,user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
         CASE WHEN source='sso_gate' AND service IN ('oidc','oauth2','saml') THEN service ELSE source END AS source,
         CASE WHEN source='sso_gate' AND kind='authentication' AND result='allowed' THEN 'issued' ELSE kind END AS kind,
-        result,service,source_ip,occurrences,first_occurred_at
+        result,service,source_ip,occurrences,first_occurred_at,client
  FROM resource_login_events WHERE first_occurred_at IS NOT NULL OR source<>'pam' OR kind='session' OR user_id IS NULL
  UNION ALL
  SELECT max(id),max(occurred_at),user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
-        source,kind,result,service,source_ip,sum(occurrences)::bigint,min(occurred_at)
+        source,kind,result,service,source_ip,sum(occurrences)::bigint,min(occurred_at),client
  FROM resource_login_events WHERE first_occurred_at IS NULL AND source='pam' AND kind<>'session' AND user_id IS NOT NULL
  GROUP BY user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
-          source,kind,result,service,source_ip,date_bin('5 minutes',occurred_at,timestamptz '2000-01-01 00:00:00+00');
+          source,kind,result,service,source_ip,client,date_bin('5 minutes',occurred_at,timestamptz '2000-01-01 00:00:00+00');
 
 CREATE OR REPLACE FUNCTION audit_access_event() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

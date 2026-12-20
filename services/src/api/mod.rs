@@ -360,11 +360,12 @@ fn admin(x: Option<Extension<Actor>>) -> A<Actor> {
     Ok(a)
 }
 async fn audit(s: &ServiceState, a: i64, verb: &str, target: &str) -> A<()> {
-    sqlx::query("INSERT INTO audit(actor_id,action,target) VALUES ($1,$2,$3)")
+    let (ip,agent)=crate::request_client();
+    sqlx::query("INSERT INTO audit(actor_id,action,target,source_ip,client) VALUES($1,$2,$3,$4::text::inet,$5)")
         .bind(a)
         .bind(verb)
         .bind(target)
-        .execute(&s.pool)
+        .bind(ip).bind(agent).execute(&s.pool)
         .await?;
     Ok(())
 }

@@ -60,6 +60,8 @@ struct Credentials {
     uid_number: i64,
     gid_number: i64,
     password: Option<String>,
+    source_ip: Option<std::net::IpAddr>,
+    service: Option<String>,
 }
 fn denied() -> Error {
     Error::new(401, "host_authentication_failed", "身份或资源授权无效")
@@ -123,6 +125,7 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
         if auth { 20 } else { 100 },
         60,
     )?;
+    let origin = Some((q.source_ip, q.service.as_deref().filter(|v|crate::resource_login::valid_service(v)).unwrap_or("pam")));
     let phase = if auth {
         crate::resource_login::CheckKind::PamAuth
     } else {
@@ -137,7 +140,7 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
         if auth {
             let _ = verify(s, p.to_string(), (*s.dummy_hash).clone()).await?;
         }
-        crate::resource_login::record_check(s, phase, None, rid, false);
+        crate::resource_login::record_check(s, phase, None, rid, false, origin);
         return Err(denied());
     };
     if auth {
@@ -156,13 +159,13 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
                 && exists
         };
         if !ok {
-            crate::resource_login::record_check(s, phase, Some(id), rid, false);
+            crate::resource_login::record_check(s, phase, Some(id), rid, false, origin);
             return Err(denied());
         }
     }
     // A grant, host credential or password may have changed during the asynchronous verify.
     let still:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users u JOIN effective_grants g ON g.user_id=u.id JOIN resources r ON r.id=g.resource_id JOIN host_keys k ON k.resource_id=r.id WHERE u.id=$1 AND u.auth_epoch=$2 AND r.id=$3 AND r.active AND r.kind='server' AND k.token_digest=$4 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date) AND u.username=$5 AND u.uid_number=$6 AND u.gid_number=$7)").bind(id).bind(epoch).bind(rid).bind(&hd).bind(&q.username).bind(q.uid_number).bind(q.gid_number).fetch_one(&s.pool).await.map_err(|_|offline())?;
-    crate::resource_login::record_check(s, phase, Some(id), rid, still);
+    crate::resource_login::record_check(s, phase, Some(id), rid, still, origin);
     if !still {
         return Err(denied());
     }

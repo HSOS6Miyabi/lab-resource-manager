@@ -3,6 +3,7 @@ mod session_cleanup;
 mod passkeys;
 mod admin;
 mod core;
+mod client;
 mod directory;
 mod directory_editor;
 mod extensions;
@@ -378,7 +379,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
         )
         .with_state(s.clone())
-        .nest("/api/v1", api);
+        .nest("/api/v1", api)
+        .layer(axum::middleware::from_fn(client::capture));
+    client::load_geo();
     let listener = tokio::net::TcpListener::bind(
         env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
     )

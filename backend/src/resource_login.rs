@@ -30,8 +30,9 @@ const FIELDS: &[&str] = &[
     "result",
     "service",
     "source_ip",
+    "client",
 ];
-fn valid_service(s: &str) -> bool {
+pub(crate) fn valid_service(s: &str) -> bool {
     (1..=48).contains(&s.len())
         && s.bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
@@ -118,8 +119,8 @@ pub async fn host_event(
         ), receipt AS (
             INSERT INTO resource_login_events
              (occurred_at,user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
-              source,kind,result,service,source_ip,event_id)
-            SELECT $6,uid,username,dep,lab_id,rid,name,kind,'pam','session','success',$7,$8::inet,$9
+              source,kind,result,service,source_ip,event_id,client)
+            SELECT $6,uid,username,dep,lab_id,rid,name,kind,'pam','session','success',$7,$8::text::inet,$9,'PAM/'||$7
             FROM source WHERE true ON CONFLICT DO NOTHING RETURNING id
         ) SELECT EXISTS(SELECT 1 FROM source), EXISTS(SELECT 1 FROM receipt)"
     ).bind(resource).bind(&key).bind(&v.username).bind(v.uid_number).bind(v.gid_number)
@@ -140,12 +141,16 @@ pub enum CheckKind {
 
 // Login checks never wait for the log; bounded work prevents a storage
 // interruption or abusive hosts from creating an unbounded async queue.
-pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, allowed: bool) {
+pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, allowed: bool, pam: Option<(Option<IpAddr>, &str)>) {
     static SLOTS: Semaphore = Semaphore::const_new(4);
     let Ok(permit) = SLOTS.try_acquire() else {
         return;
     };
     let pool = s.pool.clone();
+    let (ip, client) = match pam {
+        Some((ip,service)) => (ip.map(|v|v.to_canonical().to_string()),Some(format!("PAM/{service}"))),
+        None => crate::client::request_client(),
+    };
     let occurred_at = Utc::now();
     tokio::spawn(async move {
         let _permit = permit;
@@ -166,7 +171,7 @@ pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, 
                     WHERE e.id=(SELECT h.id FROM resource_login_events h
                      JOIN users u ON u.id=h.user_id JOIN resources r ON r.id=h.resource_id
                      WHERE h.resource_id=$1 AND h.user_id=$2 AND h.kind=$3 AND h.result=$4
-                       AND h.first_occurred_at IS NOT NULL AND h.source='pam' AND h.event_id IS NULL AND h.service='pam' AND h.source_ip IS NULL
+                       AND h.first_occurred_at IS NOT NULL AND h.source='pam' AND h.event_id IS NULL AND h.service='pam' AND h.source_ip IS NOT DISTINCT FROM $6::text::inet AND h.client IS NOT DISTINCT FROM $7
                        AND h.username=u.username AND h.resource_name=r.name AND h.resource_kind=r.kind
                        AND h.user_department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id)
                        AND h.user_lab_id IS NOT DISTINCT FROM u.lab_id
@@ -176,18 +181,18 @@ pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, 
                        AND NOT EXISTS(SELECT 1 FROM resource_departments rd WHERE rd.resource_id=h.resource_id
                            AND rd.department_id=h.user_department_id AND rd.resource_log_associated_since>least(coalesce(h.first_occurred_at,h.occurred_at),$5))
                      ORDER BY h.occurred_at DESC,h.id DESC LIMIT 1 FOR UPDATE OF h)")
-                    .bind(resource).bind(user).bind(phase).bind(result).bind(occurred_at)
+                    .bind(resource).bind(user).bind(phase).bind(result).bind(occurred_at).bind(&ip).bind(&client)
                     .execute(&mut *tx).await?;
                 if updated.rows_affected()==1 {return tx.commit().await;}
             }
             let event:Option<i64>=sqlx::query_scalar("INSERT INTO resource_login_events
-                (occurred_at,first_occurred_at,user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,source,kind,result,service)
+                (occurred_at,first_occurred_at,user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,source,kind,result,service,source_ip,client)
                 SELECT $7,$7,u.id,u.username,
                   CASE WHEN u.resource_log_scope_since <= $7::timestamptz THEN lab_membership(u.role,u.department_id) END,
                   CASE WHEN u.resource_log_scope_since <= $7::timestamptz THEN u.lab_id END,
-                  r.id,r.name,r.kind,$2,$3,$4,$5
+                  r.id,r.name,r.kind,$2,$3,$4,$5,$8::text::inet,$9
                 FROM resources r LEFT JOIN users u ON u.id=$6 WHERE r.id=$1 RETURNING id")
-                .bind(resource).bind(source).bind(phase).bind(result).bind(service).bind(user).bind(occurred_at)
+                .bind(resource).bind(source).bind(phase).bind(result).bind(service).bind(user).bind(occurred_at).bind(&ip).bind(&client)
                 .fetch_optional(&mut *tx).await?;
             // Keep the old audit report compatible; retention uses the same
             // time cutoff for this precise legacy PAM action family only.
@@ -295,7 +300,7 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
     query.push("), history AS NOT MATERIALIZED (SELECT * FROM resource_history");
     query.push(" UNION ALL SELECT -a.id,a.occurred_at,u.id,u.username,a.department_id,
             CASE WHEN a.first_occurred_at>=u.resource_log_scope_since THEN u.lab_id END,NULL::bigint,
-            '资源中心','portal','portal','login','success',a.action,NULL::inet,a.occurrences,a.first_occurred_at
+            '资源中心','portal','portal','login','success',a.action,a.source_ip,a.occurrences,a.first_occurred_at,a.client
             FROM audit_history a JOIN users u ON u.id=a.actor_id
             WHERE a.action IN ('auth.login','auth.passkey.login','sso.login')
               AND a.occurred_at>=now()-make_interval(days=>(SELECT days FROM resource_login_retention WHERE id=1))");
@@ -420,7 +425,7 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
                 "EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=e.user_id)"
             } else { "false" }).push(",
             'resource_id',e.resource_id,'resource_name',e.resource_name,'resource_kind',e.resource_kind,
-            'source',e.source,'kind',e.kind,'result',e.result,'service',e.service,'source_ip',host(e.source_ip))
+            'source',e.source,'kind',e.kind,'result',e.result,'service',e.service,'source_ip',host(e.source_ip),'client',e.client)
              ORDER BY p.sort_key").push(order).push(",p.id DESC)
         FROM picked p JOIN history e ON e.id=p.id),'[]'::jsonb),
         'total',(SELECT count(*) FROM filtered)) WHERE EXISTS(SELECT 1 FROM viewer)");
@@ -429,6 +434,7 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
         .fetch_optional(&s.pool)
         .await?
         .ok_or_else(Error::forbidden)?;
+    crate::client::enrich(&mut result);
     result["page"] = json!(page);
     result["page_size"] = json!(page_size);
     Ok(Json(result))

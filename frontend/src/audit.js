@@ -1,3 +1,4 @@
+import { ipCell, clientCell } from "./log-origin.js";
 import { personCell } from "./person-cell.js";
 import { esc } from "./ui.js";
 
@@ -28,7 +29,8 @@ export function auditDetails(row) {
     ["操作对象", targetLabel(null,row)],
     ["所属部门", esc(row.department_name || "未记录")],
     ...(row.service ? [["服务",esc(row.service)]] : []),
-    ...(row.source_ip ? [["来源 IP",esc(row.source_ip)]] : []),
+    ["客户端",clientCell(row.client,row)],
+    ["来源 IP",ipCell(row.source_ip,row)],
     ["事件代码", esc(row.action)],
     ["对象标识", esc(row.target ?? "—")],
     ["操作人编号", esc(row.actor_id ?? "—")],

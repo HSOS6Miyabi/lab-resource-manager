@@ -1,3 +1,4 @@
+import { ipCell, clientCell } from "./log-origin.js";
 import { personCell } from "./person-cell.js";
 import { pageSize, pager, updatePager } from "./pagination.js";
 import { api, esc, field, form, heading, empty as emptyState, icon } from "./ui.js";
@@ -34,6 +35,7 @@ const columns = [
   ["result", "结果"],
   ["occurrences", "次数"],
   ["source", "来源"],
+  ["client", "客户端"],
   ["source_ip", "来源 IP"],
 ];
 
@@ -165,7 +167,7 @@ export function resourceLoginLogsPage(admin) {
     heading("ACCESS HISTORY", title, sub) +
     '<details class="resource-login-explainer"><summary>如何解读登录记录？</summary>' +
     '<p>应用登录凭据签发后，应用还需完成本地登录。</p><p>主机报告“会话已打开”时，表示会话已建立。身份认证通过不代表已登录，应用授权检查通过也不代表用户打开了应用。</p>' +
-    '<p>同一账号在同一服务器上，5 分钟内类型和结果相同的 PAM 检查合并计数。每次打开会话单独记录。</p><p>来源 IP 可能是代理地址。时间按本地时区显示。</p></details>' +
+    '<p>同一账号在同一服务器上，5 分钟内类型、结果、来源 IP 和客户端相同的 PAM 检查合并计数。每次打开会话单独记录。</p><p>地区根据来源 IP 估算。控制台登录可能没有远端 IP。时间按本地时区显示。</p></details>' +
     '<section class="card resource-login-card" aria-label="' +
     esc(title) +
     '列表">' +
@@ -260,6 +262,8 @@ function timestamp(value) {
 
 function cell(key, row) {
   switch (key) {
+    case "client": return clientCell(row.client,row);
+    case "source_ip": return ipCell(row.source_ip,row);
     case "username":
       return row.user_id ? personCell(row.real_name, row.username, row.user_id, row.has_avatar) : esc(row.username || empty);
     case "occurred_at":

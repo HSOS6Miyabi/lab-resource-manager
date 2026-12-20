@@ -1,3 +1,5 @@
+import { accessContext } from "./store.js";
+import { isIP } from "node:net";
 import express from "express";
 import { Provider, interactionPolicy } from "oidc-provider";
 import { randomUUID } from "node:crypto";
@@ -105,7 +107,12 @@ export function server({
       "Referrer-Policy": "no-referrer",
       "X-Frame-Options": "DENY",
     });
-    next();
+    const ip = req.headers["x-forwarded-for"]?.trim();
+    const request = {
+      ip: process.env.LAB_TRUST_XFF === "true" && isIP(ip) ? ip : req.socket.remoteAddress,
+      client: req.headers["user-agent"]?.slice(0, 384),
+    };
+    accessContext.run({ request }, next);
   });
   const pending = adapter && new adapter("PortalLogin");
   async function login(res, payload) {

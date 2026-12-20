@@ -56,17 +56,17 @@ GRANT SELECT,INSERT,UPDATE ON provider_overrides TO lab_provider;
 GRANT INSERT ON provider_changes TO lab_provider;
 GRANT SELECT(resource_id,issuer,client_id), INSERT(resource_id,issuer,client_id,protocol,callback_url,secret_verified),
  UPDATE(client_id,protocol,callback_url,secret_verified,verified_at) ON sso_imported_client TO lab_provider;
-CREATE OR REPLACE FUNCTION public.record_application_login(app bigint,account bigint,protocol text,permitted boolean)
+CREATE OR REPLACE FUNCTION public.record_application_login(app bigint,account bigint,protocol text,permitted boolean,origin_ip inet,client_agent text)
 RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
  INSERT INTO public.resource_login_events(user_id,username,user_department_id,user_lab_id,
-    resource_id,resource_name,resource_kind,source,kind,result,service)
+    resource_id,resource_name,resource_kind,source,kind,result,service,source_ip,client)
  SELECT u.id,u.username,public.lab_membership(u.role,u.department_id),u.lab_id,r.id,r.name,r.kind,
-    'sso_gate','authentication',CASE WHEN permitted THEN 'allowed' ELSE 'denied' END,protocol
+    'sso_gate','authentication',CASE WHEN permitted THEN 'allowed' ELSE 'denied' END,protocol,origin_ip,left(client_agent,384)
  FROM public.resources r CROSS JOIN public.users u
  WHERE r.id=app AND r.kind='application' AND u.id=account AND protocol IN ('oidc','oauth2','saml')
    AND EXISTS(SELECT 1 FROM public.sso_imported_client c WHERE c.resource_id=r.id)
 $$;
-ALTER FUNCTION public.record_application_login(bigint,bigint,text,boolean) OWNER TO lab_app;
-REVOKE ALL ON FUNCTION public.record_application_login(bigint,bigint,text,boolean) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.record_application_login(bigint,bigint,text,boolean) TO lab_provider;
+ALTER FUNCTION public.record_application_login(bigint,bigint,text,boolean,inet,text) OWNER TO lab_app;
+REVOKE ALL ON FUNCTION public.record_application_login(bigint,bigint,text,boolean,inet,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.record_application_login(bigint,bigint,text,boolean,inet,text) TO lab_provider;
 COMMIT;

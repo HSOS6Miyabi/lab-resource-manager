@@ -3,7 +3,7 @@ import { get } from "node:http";
 import { Pool } from "pg";
 import { readFileSync } from "node:fs";
 import { createPrivateKey } from "node:crypto";
-import { storage } from "./store.js";
+import { storage, accessContext } from "./store.js";
 import { federation } from "./saml.js";
 import { server } from "./server.js";
 
@@ -110,7 +110,10 @@ function build(clients) {
     async record(client, userId, protocol, permitted) {
       const app=clients.find(c=>c.client_id===client);
       if (!app || !userId) return;
-      await db.query("select public.record_application_login($1,$2,$3,$4)",[app.resource_id,userId,protocol,permitted]);
+      const context = accessContext.getStore();
+      const origin = permitted && protocol !== "saml" ? context?.browser : context?.request;
+      await db.query("select public.record_application_login($1,$2,$3,$4,$5,$6)",
+        [app.resource_id,userId,protocol,permitted,origin?.ip,origin?.client]);
     },
   });
 }

@@ -1,9 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+export const accessContext = new AsyncLocalStorage();
+
 export function storage(db) {
   return class Adapter {
     constructor(model) {
       this.model = model;
     }
     async upsert(id, data, ttl) {
+      if (this.model === "AuthorizationCode" && accessContext.getStore()) {
+        data = { ...data, loginOrigin: accessContext.getStore().request };
+      }
       await db.query(
         `insert into provider_state(model,id,body,expires)
         values($1,$2,$3,now()+$4*interval '1 second')
@@ -19,6 +26,11 @@ export function storage(db) {
       );
       if (!rows.length) return;
       const { body, consumed } = rows[0];
+      if (this.model === "AuthorizationCode") {
+        const context = accessContext.getStore();
+        if (context) context.browser = body.loginOrigin;
+        delete body.loginOrigin;
+      }
       if (consumed) body.consumed = Math.floor(consumed.getTime() / 1000);
       return body;
     }

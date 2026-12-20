@@ -382,3 +382,14 @@ lab-data-grid[data-kind="audit"] .table-actions button { min-height: 36px; }
   lab-data-grid[data-kind="audit"] th:last-child { width: 80px; }
   lab-data-grid[data-kind="audit"] td { padding-block: 4px; overflow-wrap: anywhere; }
 }
+
+.log-origin { display: inline-grid; gap: 3px; max-width: 100%; vertical-align: middle; }
+.log-origin > span, .log-origin > small { white-space: normal; overflow-wrap: anywhere; }
+.log-origin > small, .login-log-table td .log-origin > small { color: var(--muted); font-size: 12px; margin: 0; }
+.log-origin .geo-credit { margin-inline-start: .5em; color: inherit; font-size: 10px; }
+@container (min-width: 46rem) {
+  :is(lab-data-grid[data-kind="audit"], lab-resource-login-logs) th[data-sort-th="source_ip"],
+  lab-resource-login-logs th[data-log-sort-header="source_ip"] { min-width: 168px; }
+  lab-data-grid[data-kind="audit"] th[data-sort-th="client"],
+  lab-resource-login-logs th[data-log-sort-header="client"] { min-width: 126px; }
+}

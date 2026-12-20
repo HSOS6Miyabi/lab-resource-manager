@@ -83,7 +83,7 @@ impl Dataset {
  Self::Resources|Self::MyResources=>("public_resources","to_jsonb(t)",RF),Self::Labs=>("labs","to_jsonb(t)",&["id","name","display_order","active","department_id","department_name"]),
  Self::Audit=>("audit_history",if cfg!(feature="services") {
    "to_jsonb(t)||jsonb_build_object('actor_has_avatar', t.actor_username IS NOT NULL AND EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=t.actor_id))"
- } else { "to_jsonb(t)" },&["id","occurred_at","occurrences","actor_id","action","target","department_id","actor_display","actor_name","actor_username","action_label","target_name","target_kind","department_name","source_ip","service"])}
+ } else { "to_jsonb(t)" },&["id","occurred_at","occurrences","actor_id","action","target","department_id","actor_display","actor_name","actor_username","action_label","target_name","target_kind","department_name","source_ip","service","client"])}
     }
     // Only call this after the field was checked against spec's static whitelist.
     fn col(self, k: &str) -> String {
@@ -416,6 +416,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         .push(projected)
         .push(" t ON t.id=p.id),'[]'::jsonb),'total',(SELECT count(*) FROM filtered))");
     let mut data: Value = q.build_query_scalar().fetch_one(&s.pool).await?;
+    if matches!(d,Dataset::Audit) {crate::client::enrich(&mut data);}
     data["page"] = json!(n);
     data["page_size"] = json!(lim);
     Ok(Json(data))

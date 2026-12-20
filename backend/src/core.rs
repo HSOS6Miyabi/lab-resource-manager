@@ -283,11 +283,12 @@ pub async fn audit(
     action: &str,
     target: impl ToString,
 ) -> Result<(), Error> {
-    sqlx::query("INSERT INTO audit(actor_id,action,target) VALUES($1,$2,$3)")
+    let (ip,agent)=crate::client::request_client();
+    sqlx::query("INSERT INTO audit(actor_id,action,target,source_ip,client) VALUES($1,$2,$3,$4::text::inet,$5)")
         .bind(who)
         .bind(action)
         .bind(target.to_string())
-        .execute(&mut **tx)
+        .bind(ip).bind(agent).execute(&mut **tx)
         .await?;
     Ok(())
 }
