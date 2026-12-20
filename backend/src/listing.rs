@@ -126,6 +126,12 @@ async fn page(s: &App, d: Dataset, uid: Option<i64>, p: Params) -> R {
 async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)>,p:Params)->R {
     let (rel, base, fields) = d.spec();
     let row=match d{Dataset::Resources if uid.is_some()=>format!("(to_jsonb(t)-\x27department_ids\x27)||jsonb_build_object(\x27department_ids\x27,ARRAY[{}::bigint],\x27can_edit\x27,false)",uid.unwrap()),Dataset::Resources=>"to_jsonb(t)||jsonb_build_object(\x27can_edit\x27,true)".into(),Dataset::MyResources=>"to_jsonb(t)-\x27department_ids\x27".into(),Dataset::Groups if lab_scope.is_some()=>format!("({base}) || jsonb_build_object('user_ids',ARRAY(SELECT gm.user_id FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=t.id AND u.role='member' AND u.state<>'deleted' AND u.department_id=t.department_id AND u.lab_id={} ORDER BY gm.user_id))",lab_scope.unwrap().1),Dataset::Apps|Dataset::MyApps=>format!("({base})||jsonb_build_object('department_name',t.snapshot->>'department_name')"),Dataset::Labs=>format!("({base})||jsonb_build_object('department_name',(SELECT name FROM departments dl WHERE dl.id=t.department_id))"),_=>base.to_owned()};
+    let row = match (d, lab_scope) {
+        (Dataset::Users, Some((_, lab))) => format!(
+            "CASE WHEN t.lab_id={lab} AND t.role='member' THEN ({row}) || jsonb_build_object('can_edit',true) ELSE to_jsonb(t) || jsonb_build_object('can_edit',false,'has_avatar',false) END"
+        ),
+        _ => row,
+    };
     let audit_projection;
     let projected = if matches!(d,Dataset::Audit) {
         audit_projection=include_str!("audit_display.sql").replace("GLOBAL_SCOPE",if uid.is_none() {"true"} else {"false"});
@@ -188,7 +194,6 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
                 .push(" AND (t.kind='new' OR EXISTS(SELECT 1 FROM users target WHERE target.id=t.owner_id AND target.department_id=t.department_id AND target.lab_id=").push_bind(lab)
                 .push(" AND target.role='member' AND target.state<>'deleted'))");
             }
-            Dataset::Users => {q.push(" AND t.lab_id=").push_bind(lab).push(" AND t.role='member'");}
             Dataset::Audit => {
                 // Avoid exposing numeric targets from other labs via department-wide audit.
                 q.push(" AND t.actor_id=").push_bind(actor).push(" AND (

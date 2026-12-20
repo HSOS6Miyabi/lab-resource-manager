@@ -6,7 +6,7 @@ const kinds = {
   group_ids: ["groups", "用户组", "name"],
   user_ids: ["users", "成员", "username"],
 };
-export function grantPicker(name, ids = [], department) {
+export function grantPicker(name, ids = [], department, labId = null) {
   if (!kinds[name]) throw new Error("未知授权类别");
   return (
     '<lab-grant-picker data-name="' +
@@ -14,6 +14,7 @@ export function grantPicker(name, ids = [], department) {
     '" data-ids="' +
     esc(ids.map(Number).filter(Number.isSafeInteger).join(",")) +
     '"' +
+    (labId ? ' data-lab-id="' + esc(labId) + '"' : "") +
     (Array.isArray(department)
       ? ' data-department-list="' +
         esc(
@@ -199,6 +200,10 @@ export class GrantPicker extends HTMLElement {
       order: "asc",
     });
     if (this.term) qs.set("q", this.term);
+    if (this.nameKey === "user_ids" && this.dataset.labId) {
+      qs.set("filter.lab_id", this.dataset.labId);
+      qs.set("filter.role", "member");
+    }
     // Filter before the server paginates so inactive rows cannot hide valid choices.
     if (this.nameKey === "resource_ids") qs.set("filter.active", "true");
     if (this.groupGrant)

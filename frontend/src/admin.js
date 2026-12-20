@@ -78,7 +78,7 @@ export async function adminPage(p, u, tab = "general") {
       audit: "审计日志",
     };
     const descriptions = {
-      users: isLabAdmin(u) ? "管理本课题组成员与各自的授权。" : "管理账号、角色和个人授权。",
+      users: isLabAdmin(u) ? "可查看本部门全部成员，仅可编辑本课题组的普通成员并为其授权。" : "管理账号、角色和个人授权。",
       groups:
         "对组批量授权。跨部门组由全局管理员管理，只能授予所有所属部门共有的资源。",
       resources: isGlobalAdmin(u)
@@ -615,7 +615,7 @@ export async function grantsDialog(k, n, actor) {
             ) +
             "</fieldset>"
           : "<fieldset><legend>组内成员</legend>" +
-            grantPicker("user_ids", v.user_ids || v.member_ids || [], deps) +
+            grantPicker("user_ids", v.user_ids || v.member_ids || [], deps, isLabAdmin(actor) ? actor.lab_id : null) +
             "</fieldset>"),
       "保存授权",
     ),

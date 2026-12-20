@@ -105,7 +105,11 @@ try {
       else if (path === "/admin/labs") val = items(labs);
       else if (path === "/admin/users")
         val = items(
-          active.role === "lab_admin" ? [member] : [member, restored],
+          active.role === "lab_admin" ? [
+            {...member, can_edit:true},
+            {...member, id:23, real_name:"同部门其他组成员", lab_id:12, can_edit:false},
+            {...member, id:24, real_name:"未分组成员", lab_id:null, can_edit:false},
+          ] : [member, restored],
         );
       else if (path === "/admin/users/21")
         val = { ...member, group_ids: [], resource_ids: [] };
@@ -153,6 +157,11 @@ try {
     await page.screenshot({ path: `${out}/${width}-lab-approval.png` });
     await page.goto(base + "/#/admin/users");
     await page.getByText("本组成员", { exact: true }).waitFor();
+    for (const name of ["同部门其他组成员", "未分组成员"]) {
+      const row = page.locator("tr").filter({hasText:name});
+      await row.getByText("仅可查看").waitFor();
+      assert.equal(await row.getByRole("button", {name:/编辑|授权/}).count(), 0);
+    }
     assert.equal(
       await page.getByRole("button", { name: /设为课题组管理员/ }).count(),
       0,

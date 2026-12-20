@@ -68,8 +68,10 @@ def acceptance(root, token):
         return {item["id"]: item for item in client.call("GET","/admin/users")["items"]}
 
     visible = roster(delegate)
-    assert own in visible and {not_assigned,other_lab,other_department}.isdisjoint(visible)
-    assert other_lab not in {row["id"] for row in delegate.call(
+    assert {own,not_assigned,other_lab,candidate} <= visible.keys() and other_department not in visible
+    assert visible[own]["can_edit"]
+    assert all(not visible[i]["can_edit"] for i in (not_assigned,other_lab,candidate))
+    assert other_lab in {row["id"] for row in delegate.call(
         "GET",f"/admin/users?filter.lab_id={lab_a2}")["items"]}
     for path in ("/admin/departments","/admin/settings"):
         denied(delegate,"GET",path)
@@ -190,7 +192,7 @@ def acceptance(root, token):
     global_admin.call("PATCH",f"/admin/users/{own}",{"lab_id":lab_a2})
     denied(delegate,"GET",f"/admin/applications/{stale}/defaults")
     denied(delegate,"POST",f"/admin/applications/{stale}/approve",{},codes=(403,404))
-    assert own not in roster(delegate)
+    assert not roster(delegate)[own]["can_edit"]
     denied(delegate,"PATCH",editable,{"state":"disabled"})
 
     # Preference isn't authority; explicitly revoked, transferred, or disabled
@@ -203,7 +205,7 @@ def acceptance(root, token):
     denied(delegate,"GET","/admin/users")
     dept_admin.call("PUT",user_flag,{"enabled":True})
     login(delegate,"scopelabadm")
-    assert own in roster(delegate) and approved["user_id"] not in roster(delegate)
+    assert roster(delegate)[own]["can_edit"] and not roster(delegate)[approved["user_id"]]["can_edit"]
     global_admin.call("PATCH",f"/admin/users/{candidate}",{"state":"disabled"})
     denied(delegate,"GET","/admin/users",codes=(401,403))
     denied(delegate,"POST","/auth/login",{"username":"scopelabadm","password":password},codes=(401,))

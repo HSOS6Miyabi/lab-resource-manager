@@ -50,6 +50,7 @@ const defs = {
         fmt: (v, o) => personCell(v || o.username, null, o.id, o.has_avatar),
       }),
       al.username,
+      al.role,
       col("student_level", "学生类别", {
         options: levels.filter(([key]) => key),
         fmt: (v) => esc(levels.find(([key]) => key === v)?.[1] || "—"),
@@ -237,6 +238,8 @@ function rowActions(k, o, readonly, labAdmin) {
     );
   if (k === "resources" && (readonly || o.can_edit === false))
     return button("resource-record", "详情", "secondary", at);
+  if (k === "users" && labAdmin && o.can_edit !== true)
+    return '<span class="muted">仅可查看</span>';
   if (k === "users" && readonly && o.role !== "member") {
     if (!labAdmin && o.role === "lab_admin")
       return button("edit-users", "编辑", "secondary", at);
