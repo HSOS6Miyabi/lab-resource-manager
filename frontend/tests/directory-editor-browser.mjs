@@ -140,14 +140,15 @@ try {
   await page.locator("tr").filter({ hasText: user.username }).getByRole("button", { name: "编辑", exact: true }).click();
   await userForm.waitFor();
   await userForm.getByRole("button", { name: "重置密码" }).click();
-  const reset = page.getByRole("dialog", { name: "重置密码 · 更新成员" });
+  const reset = page.getByRole("dialog", { name: /^重置密码 · / });
   await reset.waitFor();
   await checkLabels(reset);
+  const writesBeforeReset = writes.length;
   await reset.getByLabel(/^新密码/).fill("SyntheticOnly1!");
   await reset.getByLabel("确认新密码").fill("DifferentOnly1!");
   await reset.getByRole("button", { name: "确认重置" }).click();
   await reset.getByRole("alert").getByText("两次输入的密码不一致").waitFor();
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, writesBeforeReset);
   await reset.getByLabel("确认新密码").fill("SyntheticOnly1!");
   await reset.getByRole("button", { name: "确认重置" }).click();
   await reset.waitFor({ state: "hidden" });
