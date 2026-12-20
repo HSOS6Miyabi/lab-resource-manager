@@ -15,10 +15,11 @@ SELECT pg_temp.require(
    AND NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public'
        AND table_name='login_event_keys_readable' AND column_name='event_id'),
    'readable_view_is_invoker_only_does_not_disclose_opaque_key');
+INSERT INTO users(username,real_name) VALUES('compact_fixture_user','Synthetic compact receipt actor') RETURNING id AS uid \gset
 INSERT INTO resources(name,kind) VALUES('Synthetic compact mirror host','server') RETURNING id AS rid \gset
-INSERT INTO resource_login_events(occurred_at,resource_id,resource_name,resource_kind,source,kind,result,service,event_id)
-VALUES ('2025-05-10T00:00:00Z',:rid,'Synthetic compact mirror host','server','pam','session','success','sshd','ci-compact-key'),
-       ('2025-05-10T00:00:01Z',:rid,'Synthetic compact mirror host','server','pam','authentication','allowed','sshd',NULL);
+INSERT INTO resource_login_events(occurred_at,user_id,username,resource_id,resource_name,resource_kind,source,kind,result,service,event_id)
+VALUES ('2025-05-10T00:00:00Z',:uid,'compact_fixture_user',:rid,'Synthetic compact mirror host','server','pam','session','success','sshd','ci-compact-key'),
+       ('2025-05-10T00:00:01Z',:uid,'compact_fixture_user',:rid,'Synthetic compact mirror host','server','pam','authentication','allowed','sshd',NULL);
 SELECT pg_temp.require((SELECT count(*)=2 FROM login_event_keys k JOIN resource_login_events l USING(id)
   WHERE l.resource_id=:rid AND ((l.event_id IS NULL AND k.resource_id IS NULL AND k.source IS NULL)
     OR (l.event_id IS NOT NULL AND k.resource_id=:rid AND k.source='pam' AND k.event_id=l.event_id))),
