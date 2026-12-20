@@ -18,6 +18,15 @@ SELECT pg_temp.require((SELECT count(*)=1 FROM audit_action_labels WHERE label='
 SELECT pg_temp.require(public.audit_action_code('host.pam.allowed')=1
  AND public.audit_action_code('fixture.旧动作')=public.audit_action_code('fixture.旧动作'),
  'canonical_action_codes_fixed_and_custom_label_stable');
+SELECT pg_temp.require(EXISTS(SELECT FROM audit_chunk_files_before)
+ AND NOT EXISTS (SELECT FROM audit_chunk_files_before WHERE inode=pg_relation_filenode(name::regclass)),
+ 'actual_existing_Timescale_audit_chunks_rewrote_storage');
+INSERT INTO departments(name) VALUES('Synthetic action scope') RETURNING id AS typed_dept \gset
+INSERT INTO resources(name,kind) VALUES('Synthetic audit scoped resource','server') RETURNING id AS scoped_resource \gset
+INSERT INTO resource_departments(resource_id,department_id) VALUES(:scoped_resource,:typed_dept);
+INSERT INTO audit(action_code,target) VALUES(public.audit_action_code('resource.created'),:'scoped_resource') RETURNING id AS scoped_audit \gset
+SELECT pg_temp.require((SELECT department_id=:typed_dept FROM audit WHERE id=:scoped_audit),
+ 'new_typed_action_preserves_target_derived_department_at_write');
 DO $invalid$
 BEGIN
   BEGIN

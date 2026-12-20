@@ -145,22 +145,7 @@ CREATE INDEX IF NOT EXISTS groups_by_department ON resource_groups(department_id
 CREATE INDEX IF NOT EXISTS resources_scope_index ON resource_departments(department_id,resource_id);
 CREATE INDEX IF NOT EXISTS applications_by_department ON applications(department_id,status,id);
 CREATE INDEX IF NOT EXISTS audit_by_department ON audit(department_id,id);
--- Preserve the department at event time. No later user move reattributes historical audit.
-CREATE OR REPLACE FUNCTION audit_department() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE n BIGINT; BEGIN
- IF NEW.department_id IS NOT NULL THEN RETURN NEW;END IF;
- IF NEW.target~'^[0-9]{1,18}$' THEN
-  n:=NEW.target::bigint;
-  IF NEW.action LIKE 'application.%' OR NEW.action LIKE 'renewal.%' THEN SELECT department_id INTO NEW.department_id FROM applications WHERE id=n;
-  ELSIF NEW.action LIKE 'user.%' THEN SELECT lab_membership(role,department_id) INTO NEW.department_id FROM users WHERE id=n;
-  ELSIF NEW.action LIKE 'lab.%' THEN SELECT department_id INTO NEW.department_id FROM labs WHERE id=n;
-  ELSIF NEW.action LIKE 'group.%' THEN SELECT department_id INTO NEW.department_id FROM resource_groups WHERE id=n;
-  ELSIF NEW.action LIKE 'resource.%' OR NEW.action LIKE 'host.%' THEN SELECT CASE WHEN count(*)=1 THEN min(department_id) END INTO NEW.department_id FROM resource_departments WHERE resource_id=n;
-  END IF;
- END IF;
- IF NEW.department_id IS NULL AND NEW.actor_id IS NOT NULL THEN SELECT lab_membership(role,department_id) INTO NEW.department_id FROM users WHERE id=NEW.actor_id;END IF;
- RETURN NEW;END $$;
-DROP TRIGGER IF EXISTS audit_department ON audit;
-CREATE TRIGGER audit_department BEFORE INSERT ON audit FOR EACH ROW EXECUTE FUNCTION audit_department();
+-- The historical audit department trigger is installed with its action storage in resource_login.sql.
 
 CREATE TABLE IF NOT EXISTS invitations(id BIGSERIAL PRIMARY KEY,digest BYTEA UNIQUE NOT NULL,department_id BIGINT NOT NULL REFERENCES departments(id),created_by BIGINT NOT NULL REFERENCES users(id),created_at TIMESTAMPTZ NOT NULL DEFAULT now(),expires_at TIMESTAMPTZ NOT NULL,revoked_at TIMESTAMPTZ,uses INTEGER NOT NULL DEFAULT 0 CHECK(uses>=0));
 CREATE INDEX IF NOT EXISTS invitations_department ON invitations(department_id,id);

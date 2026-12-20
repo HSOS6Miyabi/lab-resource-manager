@@ -102,14 +102,28 @@ BEGIN
     -- Receipt insert takes these in the same order when linking its audit.
     LOCK TABLE public.resource_login_events IN SHARE ROW EXCLUSIVE MODE;
     LOCK TABLE public.audit IN ACCESS EXCLUSIVE MODE;
-    ALTER TABLE public.audit ADD COLUMN action_code smallint;
     INSERT INTO public.audit_action_labels(label)
       SELECT DISTINCT a.action FROM public.audit a
       WHERE NOT EXISTS(SELECT 1 FROM public.audit_action_labels l WHERE l.label=a.action)
       ORDER BY a.action ON CONFLICT (label) DO NOTHING;
-    UPDATE public.audit a SET action_code=l.code FROM public.audit_action_labels l WHERE l.label=a.action;
-    ALTER TABLE public.audit ALTER COLUMN action_code SET NOT NULL,
-      ADD CONSTRAINT audit_action_code_fk FOREIGN KEY(action_code) REFERENCES public.audit_action_labels(code);
+    -- Keep the old view name, owner, ACL and dependent projections intact.
+    -- The zero-row definition exists only within this transaction while
+    -- detaching its old text column dependency; outside readers see no stub.
+    IF to_regclass('public.audit_history') IS NOT NULL THEN
+      CREATE OR REPLACE VIEW public.audit_history AS
+        SELECT NULL::bigint AS id,NULL::timestamptz AS occurred_at,NULL::bigint AS actor_id,
+          NULL::text AS action,NULL::text AS target,NULL::bigint AS department_id,
+          NULL::bigint AS occurrences,NULL::timestamptz AS first_occurred_at,
+          NULL::inet AS source_ip,NULL::text AS client WHERE false;
+    END IF;
+    DROP INDEX IF EXISTS public.resource_login_pam_legacy_retention;
+    -- A single type rewrite replaces the physical text value in each chunk;
+    -- ADD/UPDATE/DROP would keep old bytes until a later table rewrite.
+    ALTER TABLE public.audit ALTER COLUMN action TYPE smallint
+      USING public.audit_action_code(action);
+    ALTER TABLE public.audit RENAME COLUMN action TO action_code;
+    ALTER TABLE public.audit ADD CONSTRAINT audit_action_code_fk
+      FOREIGN KEY(action_code) REFERENCES public.audit_action_labels(code);
     PERFORM set_config('lock_timeout',original_timeout,true);
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='public.audit'::regclass
@@ -124,7 +138,6 @@ $compact_audit_action$;
 
 CREATE INDEX IF NOT EXISTS audit_pam_legacy_retention_by_code
  ON audit(occurred_at,id) WHERE action_code IN (1,2);
-DROP INDEX IF EXISTS public.resource_login_pam_legacy_retention;
 
 ALTER TABLE resource_login_events ADD COLUMN IF NOT EXISTS occurrences bigint NOT NULL DEFAULT 1 CHECK (occurrences>0);
 ALTER TABLE resource_login_events ADD COLUMN IF NOT EXISTS first_occurred_at timestamptz;
@@ -431,16 +444,25 @@ CREATE OR REPLACE VIEW public.audit_actions_readable WITH (security_invoker=true
  JOIN public.audit_action_labels l ON l.code=a.action_code;
 REVOKE ALL ON public.audit_actions_readable FROM PUBLIC;
 
--- Now that known dependent views use action_code, remove the repeated text.
--- An unexpected external dependency aborts the transaction; do not CASCADE.
-DO $remove_old_action$
+-- Preserve the department at event time. No later user move reattributes historical audit.
+CREATE OR REPLACE FUNCTION audit_department() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public AS $
+DECLARE n BIGINT; action_label text;
 BEGIN
- IF EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.audit'::regclass
-     AND attname='action' AND NOT attisdropped) THEN
-   ALTER TABLE public.audit DROP COLUMN action;
+ IF NEW.department_id IS NOT NULL THEN RETURN NEW;END IF;
+ IF NEW.target~'^[0-9]{1,18}$' THEN
+  n:=NEW.target::bigint;
+  SELECT label INTO STRICT action_label FROM public.audit_action_labels WHERE code=NEW.action_code;
+  IF action_label LIKE 'application.%' OR action_label LIKE 'renewal.%' THEN SELECT department_id INTO NEW.department_id FROM applications WHERE id=n;
+  ELSIF action_label LIKE 'user.%' THEN SELECT lab_membership(role,department_id) INTO NEW.department_id FROM users WHERE id=n;
+  ELSIF action_label LIKE 'lab.%' THEN SELECT department_id INTO NEW.department_id FROM labs WHERE id=n;
+  ELSIF action_label LIKE 'group.%' THEN SELECT department_id INTO NEW.department_id FROM resource_groups WHERE id=n;
+  ELSIF action_label LIKE 'resource.%' OR action_label LIKE 'host.%' THEN SELECT CASE WHEN count(*)=1 THEN min(department_id) END INTO NEW.department_id FROM resource_departments WHERE resource_id=n;
+  END IF;
  END IF;
-END
-$remove_old_action$;
+ IF NEW.department_id IS NULL AND NEW.actor_id IS NOT NULL THEN SELECT lab_membership(role,department_id) INTO NEW.department_id FROM users WHERE id=NEW.actor_id;END IF;
+ RETURN NEW;END $$;
+DROP TRIGGER IF EXISTS audit_department ON audit;
+CREATE TRIGGER audit_department BEFORE INSERT ON audit FOR EACH ROW EXECUTE FUNCTION audit_department();
 
 CREATE OR REPLACE VIEW resource_history AS
  SELECT id,occurred_at,user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
