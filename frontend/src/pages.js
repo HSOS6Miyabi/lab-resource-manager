@@ -65,7 +65,7 @@ export const navs = [
 
 export function shell(u, path, body) {
   const visibleRoutes = adminRoutes.filter(
-    ([p]) => canVisitAdmin(u, p),
+    ([p]) => p !== "admin/directory" && canVisitAdmin(u, p),
   );
   const nav = (ls) =>
     ls
