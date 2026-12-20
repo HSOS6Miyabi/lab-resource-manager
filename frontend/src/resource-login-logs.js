@@ -9,11 +9,12 @@ export const loginRetentionEndpoint =
 
 const kinds = {
   login:"登录资源中心",
+  issued:"已签发登录凭据",
   session: "会话已打开",
   authentication: "身份认证",
   authorization: "访问授权检查",
 };
-const sources = { portal:"资源中心", pam: "Linux PAM", sso_gate: "应用授权网关" };
+const sources = { oidc:"OIDC",oauth2:"OAuth2",saml:"SAML",portal:"资源中心", pam: "Linux PAM", sso_gate: "应用授权网关" };
 const results = { success: "成功", allowed: "已允许", denied: "已拒绝" };
 const resourceKinds = { portal:"门户", server: "服务器", application: "应用程序" };
 const services = {
@@ -52,6 +53,7 @@ const filterList = {
   result: "结果",
   service: "服务",
   source_ip: "来源 IP",
+  min_occurrences:"最少次数",
 };
 
 const filtersFor = (admin) =>
@@ -109,7 +111,7 @@ export function logFilterParams(data, admin, state) {
       );
     }
     if (
-      ["id", "user_id", "resource_id"].includes(key) &&
+      ["id", "user_id", "resource_id","min_occurrences"].includes(key) &&
       !/^[1-9][0-9]{0,18}$/.test(value)
     ) {
       throw Error(filterList[key] + "须为正整数。");
@@ -157,12 +159,12 @@ export async function loginRetentionPanel() {
 export function resourceLoginLogsPage(admin) {
   const title = admin ? "资源登录日志" : "我的登录日志";
   const sub = admin
-    ? "查看当前管理范围内成员的记录，无法查看未授权范围或手动删除。"
-    : "查看资源中心登录、服务器访问和应用授权检查记录。";
+    ? "查看管理范围内的门户登录、应用登录和服务器访问记录。"
+    : "查看门户登录、应用登录和服务器访问记录。";
   return (
     heading("ACCESS HISTORY", title, sub) +
     '<details class="resource-login-explainer"><summary>如何解读登录记录？</summary>' +
-    '<p>主机报告“会话已打开”时，表示会话已建立。身份认证通过不代表已登录，应用授权检查通过也不代表用户打开了应用。</p>' +
+    '<p>应用登录凭据签发后，应用还需完成本地登录。</p><p>主机报告“会话已打开”时，表示会话已建立。身份认证通过不代表已登录，应用授权检查通过也不代表用户打开了应用。</p>' +
     '<p>同一账号在同一服务器上，5 分钟内类型和结果相同的 PAM 检查合并计数。每次打开会话单独记录。</p><p>来源 IP 可能是代理地址。时间按本地时区显示。</p></details>' +
     '<section class="card resource-login-card" aria-label="' +
     esc(title) +
@@ -193,7 +195,7 @@ function searchControls(admin) {
     '<form class="login-log-filter-form"><div class="grid-tools">' +
     field("q", "搜索日志", {
       type: "search",
-      placeholder: admin ? "姓名、用户名或资源名称" : "资源名称",
+      placeholder: admin ? "姓名、账号、应用、服务器、协议或 IP" : "应用、服务器、登录方式或 IP",
       attrs: 'maxlength="100" autocomplete="off"',
     }) +
     field("from", "起始时间", {
@@ -235,6 +237,7 @@ function searchControls(admin) {
       .join("") +
     "</datalist>" +
     search("source_ip", "例如 203.0.113.10") +
+    ident("min_occurrences") +
     ident("resource_id") +
     ident("id") +
     '</div>' +
@@ -295,7 +298,7 @@ function cell(key, row) {
     case "source":
       return (
         esc(lookup(sources, row.source)) +
-        (row.service && row.source !== "sso_gate"
+        (row.service && !["sso_gate","oidc","saml","oauth2"].includes(row.source)
           ? "<small>" +
             esc(
               Object.hasOwn(services, row.service)

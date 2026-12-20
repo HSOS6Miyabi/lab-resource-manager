@@ -77,7 +77,9 @@ CREATE OR REPLACE VIEW audit_history AS
 
 CREATE OR REPLACE VIEW resource_history AS
  SELECT id,occurred_at,user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
-        source,kind,result,service,source_ip,occurrences,first_occurred_at
+        CASE WHEN source='sso_gate' AND service IN ('oidc','oauth2','saml') THEN service ELSE source END AS source,
+        CASE WHEN source='sso_gate' AND kind='authentication' AND result='allowed' THEN 'issued' ELSE kind END AS kind,
+        result,service,source_ip,occurrences,first_occurred_at
  FROM resource_login_events WHERE first_occurred_at IS NOT NULL OR source<>'pam' OR kind='session' OR user_id IS NULL
  UNION ALL
  SELECT max(id),max(occurred_at),user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
@@ -85,3 +87,16 @@ CREATE OR REPLACE VIEW resource_history AS
  FROM resource_login_events WHERE first_occurred_at IS NULL AND source='pam' AND kind<>'session' AND user_id IS NOT NULL
  GROUP BY user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
           source,kind,result,service,source_ip,date_bin('5 minutes',occurred_at,timestamptz '2000-01-01 00:00:00+00');
+
+CREATE OR REPLACE FUNCTION audit_access_event() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ INSERT INTO audit(occurred_at,actor_id,action,target,login_event_id)
+ VALUES(NEW.occurred_at,NEW.user_id,
+    CASE WHEN NEW.kind='session' THEN 'host.session.open'
+         WHEN NEW.kind='authorization' THEN 'app.check.'||NEW.result
+         ELSE 'app.'||NEW.service||'.'||NEW.result END,
+    NEW.resource_id::text,NEW.id);
+ RETURN NEW;
+END$$;
+CREATE OR REPLACE TRIGGER audit_access_event AFTER INSERT ON resource_login_events
+ FOR EACH ROW WHEN (NEW.source='sso_gate' OR NEW.kind='session') EXECUTE FUNCTION audit_access_event();

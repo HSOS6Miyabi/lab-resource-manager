@@ -27,13 +27,16 @@ test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM
     callback_url: callback,
   };
   const user = {
+    user_id: 42,
     subject: "stable-1",
     username: "Alice",
     real_name: "Alice",
     uid_number: 1001,
     email: "alice@example.test",
     email_verified: true,
+    picture: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1cAAAAASUVORK5CYII=",
   };
+  const records = [];
   const app = server({
     issuer,
     clients: [client],
@@ -48,6 +51,7 @@ test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM
     session: async (req) => req.headers["x-test-user"],
     saml: {},
     remember: async () => true,
+    record: async (...args) => { records.push(args); },
   });
   const listener = createServer(app);
   await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
@@ -156,6 +160,7 @@ test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM
   cookies.clear();
   const denied = await authorize("denied");
   assert.equal(denied.response.status, 403);
+  assert.deepEqual(records, [["client", "denied", "oidc", false]]);
   cookies.clear();
   const result = await authorize("allowed");
   assert.ok(
@@ -191,12 +196,14 @@ test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM
   assert.equal(claims.dsm_username, dsm ? user.username : undefined);
   assert.equal(claims.nonce, "nonce1");
   assert.equal(claims.iss, issuer);
+  assert.deepEqual(records.at(-1), ["client", user.user_id, "oidc", true]);
   const info = await request(metadata.userinfo_endpoint, {
     headers: { authorization: "Bearer " + data.access_token },
   });
   assert.equal(info.status, 200);
   const profile = await info.json();
   assert.equal(profile.email, user.email);
+  assert.equal(profile.picture, user.picture);
   assert.equal(profile.dsm_username, dsm ? user.username : undefined);
   assert.equal((await exchange()).status, 400);
 });

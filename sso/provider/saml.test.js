@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createServer, request as httpRequest } from "node:http";
 import { inflateRawSync, deflateRawSync } from "node:zlib";
 import saml from "samlify";
 import { federation } from "./saml.js";
+import { server } from "./server.js";
+import MemoryAdapter from "./node_modules/oidc-provider/lib/adapters/memory_adapter.js";
 
 // Generate a self-signed certificate entirely in memory for this test.
 function testCertificate() {
@@ -66,9 +69,9 @@ function testCertificate() {
   };
 }
 
-test("SAML signs and verifies responses and rejects an unregistered callback", async () => {
+test("SAML signs and verifies responses and rejects an unregistered callback", async (t) => {
   const { privateKey, cert } = testCertificate();
-  const issuer = "https://id.example.test";
+  const issuer = "https://id.example.test/realms/lab";
   const client = {
     client_id: "https://sp.example.test/meta",
     callback_url: "https://sp.example.test/acs",
@@ -84,6 +87,7 @@ test("SAML signs and verifies responses and rejects an unregistered callback", a
     username: "alice",
     email: "alice@example.test",
     uid_number: 1234,
+    picture: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1cAAAAASUVORK5CYII=",
   });
   const xml = Buffer.from(response.context, "base64").toString();
   assert.ok(
@@ -96,6 +100,7 @@ test("SAML signs and verifies responses and rejects an unregistered callback", a
     body: { SAMLResponse: response.context },
   });
   assert.equal(result.extract.nameID, "alice");
+  assert.ok(xml.includes("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1cAAAAASUVORK5CYII="));
   assert.equal((xml.match(/<ds:Signature xmlns:ds=/g) || []).length, 2);
   const altered = Buffer.from(
     xml.replace("alice@example.test", "other@example.test"),
@@ -126,4 +131,48 @@ test("SAML signs and verifies responses and rejects an unregistered callback", a
     ),
   );
   await assert.rejects(() => fed.parse(bad));
+
+  const records = [];
+  const picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1cAAAAASUVORK5CYII=";
+  const user = { user_id: 42, username: "alice", email: "alice@example.test", uid_number: 1234, picture };
+  const listener = createServer(server({
+    issuer,
+    clients: [],
+    jwk: { ...createPrivateKey(privateKey).export({ format: "jwk" }), kid: "test", use: "sig", alg: "RS256" },
+    cookieKey: randomBytes(32).toString("hex"),
+    adapter: MemoryAdapter,
+    account: async (clientId, identity) => clientId === client.client_id && identity.id === "allowed" ? user : undefined,
+    session: async req => req.headers["x-test-user"],
+    saml: fed,
+    remember: async () => true,
+    record: async (...args) => { records.push(args); },
+  }));
+  await new Promise(resolve => listener.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => listener.close(resolve)));
+  const target = new URL(request.context);
+  async function authorize(identity) {
+    return new Promise((resolve, reject) => {
+      const req = httpRequest({
+        hostname: "127.0.0.1", port: listener.address().port,
+        path: target.pathname + target.search,
+        headers: { host: new URL(issuer).host, "x-test-user": identity },
+      }, res => {
+        const chunks = [];
+        res.on("data", chunk => chunks.push(chunk));
+        res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString() }));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+  }
+  assert.equal((await authorize("denied")).status, 403);
+  const allowed = await authorize("allowed");
+  assert.equal(allowed.status, 200);
+  const assertion = allowed.body.match(/name="SAMLResponse" value="([^"]+)"/);
+  assert.ok(assertion);
+  assert.ok(Buffer.from(assertion[1], "base64").toString().includes(picture));
+  assert.deepEqual(records, [
+    [client.client_id, "denied", "saml", false],
+    [client.client_id, "allowed", "saml", true],
+  ]);
 });

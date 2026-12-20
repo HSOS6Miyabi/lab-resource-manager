@@ -21,6 +21,15 @@ SELECT a.id, a.occurred_at,a.occurrences,a.first_occurred_at, a.actor_id, a.acti
        END AS target_name
 FROM audit_history a
 LEFT JOIN (VALUES
+  ('host.session.open','打开主机会话','资源',NULL),
+  ('app.check.allowed','应用授权检查通过','资源',NULL),
+  ('app.check.denied','应用授权检查被拒绝','资源',NULL),
+  ('app.oidc.allowed','签发 OIDC 令牌','资源',NULL),
+  ('app.oauth2.allowed','签发 OAuth2 令牌','资源',NULL),
+  ('app.saml.allowed','签发 SAML 断言','资源',NULL),
+  ('app.oidc.denied','拒绝 OIDC 登录','资源',NULL),
+  ('app.oauth2.denied','拒绝 OAuth2 登录','资源',NULL),
+  ('app.saml.denied','拒绝 SAML 登录','资源',NULL),
   ('auth.login','使用密码登录','账号',NULL),
   ('auth.passkey.login','使用通行密钥登录','账号',NULL),
   ('auth.passkey.register','添加通行密钥','账号',NULL),

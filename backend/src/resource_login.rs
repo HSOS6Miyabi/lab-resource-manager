@@ -293,13 +293,12 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
         }
     }
     query.push("), history AS NOT MATERIALIZED (SELECT * FROM resource_history");
-    if let Scope::Mine(uid)=scope {
-        query.push(" UNION ALL SELECT -a.id,a.occurred_at,u.id,u.username,a.department_id,NULL::bigint,NULL::bigint,
+    query.push(" UNION ALL SELECT -a.id,a.occurred_at,u.id,u.username,a.department_id,
+            CASE WHEN a.first_occurred_at>=u.resource_log_scope_since THEN u.lab_id END,NULL::bigint,
             '资源中心','portal','portal','login','success',a.action,NULL::inet,a.occurrences,a.first_occurred_at
             FROM audit_history a JOIN users u ON u.id=a.actor_id
-            WHERE a.action IN ('auth.login','auth.passkey.login','sso.login') AND a.actor_id=")
-            .push_bind(uid).push(" AND a.occurred_at>=now()-make_interval(days=>(SELECT days FROM resource_login_retention WHERE id=1))");
-    }
+            WHERE a.action IN ('auth.login','auth.passkey.login','sso.login')
+              AND a.occurred_at>=now()-make_interval(days=>(SELECT days FROM resource_login_retention WHERE id=1))");
     query
         .push("), filtered AS MATERIALIZED (SELECT e.id,e.")
         .push(sort)
@@ -310,7 +309,7 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
         }
         Scope::Administrator(sc) if sc.department().is_some() => {
             query.push(" AND e.user_department_id=v.department_id
-              AND EXISTS(SELECT 1 FROM resource_departments rd WHERE rd.resource_id=e.resource_id AND rd.department_id=v.department_id AND rd.resource_log_associated_since<=coalesce(e.first_occurred_at,e.occurred_at))
+              AND (e.source='portal' OR EXISTS(SELECT 1 FROM resource_departments rd WHERE rd.resource_id=e.resource_id AND rd.department_id=v.department_id AND rd.resource_log_associated_since<=coalesce(e.first_occurred_at,e.occurred_at)))
               AND EXISTS(SELECT 1 FROM users u WHERE u.id=e.user_id AND u.department_id=v.department_id AND u.state<>'deleted'");
             if sc.lab().is_some() {
                 query.push(" AND e.user_lab_id=v.lab_id AND u.lab_id=v.lab_id AND u.role='member'");
@@ -339,13 +338,18 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
                     .push(if field == "from" { ">=" } else { "<=" })
                     .push_bind(t);
             }
+            "min_occurrences" => {
+                let n=value.parse::<i64>().ok().filter(|x|*x>0).ok_or_else(||Error::bad("请输入正整数次数"))?;
+                query.push(" AND e.occurrences>=").push_bind(n);
+            }
             "id" | "user_id" | "resource_id" => {
                 let id = value
                     .parse::<i64>()
                     .ok()
                     .filter(|n| *n > 0)
                     .ok_or_else(|| Error::bad("编号无效"))?;
-                query.push(" AND e.").push(field).push("=").push_bind(id);
+                if field=="id" {query.push(" AND abs(e.id)=").push_bind(id);}
+                else {query.push(" AND e.").push(field).push("=").push_bind(id);}
             }
             "username" | "resource_name" => {
                 query
@@ -372,8 +376,8 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
             }
             "source" | "kind" | "result" | "resource_kind" => {
                 let options = match field {
-                    "source" => &["pam", "sso_gate","portal"][..],
-                    "kind" => &["session", "authentication", "authorization","login"][..],
+                    "source" => &["pam", "sso_gate","portal","oidc","saml","oauth2"][..],
+                    "kind" => &["session", "authentication", "authorization","login","issued"][..],
                     "result" => &["success", "allowed", "denied"][..],
                     "resource_kind" => &["server", "application","portal"][..],
                     _ => unreachable!("validated enum field"),
@@ -394,14 +398,17 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
         if value.len() > 200 {
             return Err(Error::bad("搜索词过长"));
         }
-        query
-            .push(" AND (strpos(lower(coalesce(e.username,'')),lower(")
-            .push_bind(value.clone())
-            .push("))>0 OR EXISTS(SELECT 1 FROM users person WHERE person.id=e.user_id AND strpos(lower(person.real_name),lower(")
-            .push_bind(value.clone())
-            .push("))>0) OR strpos(lower(e.resource_name),lower(")
-            .push_bind(value.clone())
-            .push("))>0)");
+        for word in value.split_whitespace().take(12) {
+            query.push(" AND strpos(lower(concat_ws(' ',e.username,(SELECT real_name FROM users WHERE id=e.user_id),
+             e.resource_name,e.service,e.source,e.kind,e.result,host(e.source_ip),
+             CASE e.resource_kind WHEN 'server' THEN '服务器' WHEN 'application' THEN '应用程序' ELSE '门户' END,
+             CASE e.service WHEN 'auth.login' THEN '账号密码' WHEN 'auth.passkey.login' THEN '通行密钥'
+               WHEN 'sso.login' THEN '单点登录' WHEN 'pam' THEN 'Linux PAM 主机' WHEN 'sso_gate' THEN '应用授权网关' END,
+             CASE e.kind WHEN 'session' THEN '会话已打开' WHEN 'authentication' THEN '身份认证'
+               WHEN 'authorization' THEN '访问授权检查' WHEN 'issued' THEN '已签发' WHEN 'login' THEN '登录资源中心' END,
+             CASE e.result WHEN 'allowed' THEN '已允许 认证通过' WHEN 'denied' THEN '已拒绝' ELSE '成功' END)),lower(")
+             .push_bind(word.to_owned()).push("))>0");
+        }
     }
     query.push("), picked AS (SELECT id,sort_key FROM filtered ORDER BY sort_key").push(order)
       .push(",id DESC LIMIT ").push_bind(page_size).push(" OFFSET ").push_bind((page-1)*page_size)

@@ -170,6 +170,12 @@ const defs = {
   audit: {
     path: "/admin/audit",
     cols: [al.time, al.actor, al.act, col("occurrences","次数"), al.tgt],
+    filters: [
+      col("from","起始时间",{datetime:true}),col("to","截止时间",{datetime:true}),
+      col("category","操作类别",{options:opts({portal:"门户登录",pam:"PAM 检查",session:"服务器会话",oidc:"OIDC",oauth2:"OAuth2",saml:"SAML",gate:"应用授权检查",admin:"管理操作"})}),
+      al.actor,al.act,col("target_kind","对象类型",{options:["账号","服务器","应用","课题组","用户组","LDAP 用户组","部门","申请","邀请链接","系统设置","通行密钥","服务","附件","SSH 公钥"].map(x=>[x,x])}),
+      al.tgt,col("min_occurrences","最少次数",{numeric:true}),
+    ],
     name: "审计记录",
   },
   mine: {
@@ -282,7 +288,7 @@ export class DataGrid extends HTMLElement {
     if (!this.def) return;
     this.page = 1;
     this.size = pageSize();
-    this.defaultSort = k === "labs" ? "display_order" : "id";
+    this.defaultSort = k === "labs" ? "display_order" : k==="audit" ? "occurred_at" : "id";
     this.defaultOrder = k === "labs" ? "asc" : "desc";
     this.sort = this.defaultSort;
     this.order = this.defaultOrder;
@@ -332,7 +338,7 @@ export class DataGrid extends HTMLElement {
       else if (k === "page") this.page = Math.max(1, parseInt(v) || 1);
       else if (k === "q") this.search = v.slice(0, 160);
       else if (k === "lab_id" && this.dataset.kind === "users") this.filters.lab_id = v;
-      else if (!["lab_name", "department_name"].includes(k) && this.def.cols.some((c) => c.key === k))
+      else if (!["lab_name", "department_name"].includes(k) && (this.def.filters || this.def.cols).some((c) => c.key === k))
         this.filters[k] = v.slice(0, 160);
     }
   }
@@ -367,7 +373,7 @@ export class DataGrid extends HTMLElement {
   }
   build() {
     const d = this.def;
-    const filters = d.cols
+    const filters = (d.filters || d.cols)
       .filter(c => c.key !== "department_name")
       .map(c => c.key === "lab_name" ? {...c, key:"lab_id", options:[]} : c)
       .map(
@@ -401,7 +407,7 @@ export class DataGrid extends HTMLElement {
               '" data-filter-key="' +
               c.key +
               '" type="' +
-              (c.date ? "date" : "search") +
+              (c.datetime ? "datetime-local" : c.date ? "date" : "search") +
               '" ' +
               (c.numeric ? 'inputmode="numeric"' : "") +
               ' value="' +
@@ -430,7 +436,7 @@ export class DataGrid extends HTMLElement {
       '<div class="grid-tools">' + dept +
       '<div class="field grid-query"><label for="grid-search">搜索' + esc(d.name) +
       '</label><div class="query-control">' + icon("search", 16) +
-      '<input type="search" id="grid-search" placeholder="' + (this.dataset.kind === "audit" ? "姓名、账号、操作或对象名称" : "输入关键词") + '" maxlength="160" value="' +
+      '<input type="search" id="grid-search" placeholder="' + (this.dataset.kind === "audit" ? "姓名、账号、应用、服务器或操作" : "输入关键词") + '" maxlength="160" value="' +
       esc(this.search) + '"></div></div>' +
       '<div class="grid-commands"><button type="button" class="secondary toggle-filters" aria-expanded="' +
       Boolean(Object.keys(this.filters).length) + '">' + icon("filter", 16) +
@@ -560,7 +566,8 @@ export class DataGrid extends HTMLElement {
     if (this.departmentScope && this.department)
       url.set("filter.department_id", this.department);
     for (const [k, v] of Object.entries(this.filters))
-      if (v) url.set("filter." + k, v);
+      if (v) url.set("filter." + k, this.dataset.kind==="audit" && ["from","to"].includes(k)
+          ? new Date(new Date(v).getTime()+(k==="to" && v.length===16 ? 59999 : 0)).toISOString() : v);
     for (const [k, v] of Object.entries(this.def.fixedFilters || {}))
       url.set("filter." + k, v);
     this.setAttribute("aria-busy", "true");

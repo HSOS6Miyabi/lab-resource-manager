@@ -13,6 +13,7 @@ export function server({
   session,
   saml,
   remember,
+  record=async()=>{},
 }) {
   const app = express();
   const { pathname: base, origin } = new URL(issuer);
@@ -67,6 +68,7 @@ export function server({
       if (!u) return;
       return {
         accountId: sub,
+        portalUserId: u.user_id,
         claims: async () => ({
           sub,
           ...(clients.some(c => c.client_id === client && c.directory_username === true)
@@ -81,6 +83,12 @@ export function server({
         }),
       };
     },
+  });
+  const log=(...args)=>record(...args).catch(()=>console.error("Application access log unavailable"));
+  provider.on("grant.success",ctx=>{
+    const {params,client,account}=ctx.oidc;
+    if(params.grant_type==="authorization_code" && account?.portalUserId)
+      void log(client.clientId,account.portalUserId,ctx.body?.id_token?"oidc":"oauth2",true);
   });
   provider.proxy = true;
   app.disable("x-powered-by");
@@ -156,7 +164,10 @@ export function server({
     if (!id) return login(res, { interaction: i.uid });
     const clientId = i.params.client_id;
     const u = await account(clientId, { id });
-    if (!u) return res.sendStatus(403);
+    if (!u) {
+      await log(clientId,id,String(i.params.scope).split(" ").includes("openid")?"oidc":"oauth2",false);
+      return res.sendStatus(403);
+    }
     let result;
     if (i.prompt.name === "login") result = { login: { accountId: u.subject } };
     else if (
@@ -196,10 +207,14 @@ export function server({
   );
   async function finishSaml(res, id, flow, relay) {
     const user = await account(flow.client.client_id, { id });
-    if (!user?.email) return res.sendStatus(403);
+    if (!user?.email) {
+      await log(flow.client.client_id,id,"saml",false);
+      return res.sendStatus(403);
+    }
     if (!(await remember(flow.info.extract.request.id)))
       return res.sendStatus(409);
     const { context } = await saml.sign(flow, user);
+    await log(flow.client.client_id,id,"saml",true);
     const nonce = randomUUID();
     const url = flow.client.callback_url;
     res.set(

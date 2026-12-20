@@ -244,6 +244,35 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         if ["page", "page_size", "sort", "order", "q"].contains(&k.as_str()) {
             continue;
         }
+        if matches!(d,Dataset::Audit) {
+            match k.as_str() {
+                "filter.from"|"filter.to"=>{
+                    let date=chrono::DateTime::parse_from_rfc3339(v).map_err(|_|Error::bad("时间格式错误"))?.with_timezone(&chrono::Utc);
+                    q.push(if k=="filter.from" {" AND t.occurred_at>="} else {" AND t.occurred_at<="}).push_bind(date);
+                    continue;
+                }
+                "filter.min_occurrences"=>{
+                    let n=v.parse::<i64>().ok().filter(|x|*x>0).ok_or_else(||Error::bad("请输入正整数次数"))?;
+                    q.push(" AND t.occurrences>=").push_bind(n);
+                    continue;
+                }
+                "filter.category"=>{
+                    q.push(match v.as_str() {
+                        "portal"=>" AND t.action IN ('auth.login','auth.passkey.login','sso.login')",
+                        "pam"=>" AND t.action LIKE 'host.pam.%'",
+                        "session"=>" AND t.action='host.session.open'",
+                        "oidc"=>" AND t.action LIKE 'app.oidc.%'",
+                        "oauth2"=>" AND t.action LIKE 'app.oauth2.%'",
+                        "saml"=>" AND t.action LIKE 'app.saml.%'",
+                        "gate"=>" AND t.action LIKE 'app.check.%'",
+                        "admin"=>" AND t.action NOT IN ('auth.login','auth.passkey.login','sso.login','host.session.open') AND t.action NOT LIKE 'host.pam.%' AND t.action NOT LIKE 'app.%'",
+                        _=>return Err(Error::bad("操作类别无效")),
+                    });
+                    continue;
+                }
+                _=>{}
+            }
+        }
         if k=="filter.ids" && matches!(d, Dataset::Users|Dataset::Groups|Dataset::Resources) {
             let ids=v.split(',').map(|id|id.parse::<i64>().ok().filter(|n|*n>0)
                 .ok_or_else(||Error::bad("对象编号无效"))).collect::<Result<Vec<_>,_>>()?;
@@ -346,6 +375,13 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         if t.len() > 200 {
             return Err(Error::bad("搜索词过长"));
         }
+        if matches!(d,Dataset::Audit) {
+            for word in t.split_whitespace().take(12) {
+                q.push(" AND strpos(lower(concat_ws(' ',t.actor_display,t.action,t.action_label,t.target_kind,t.target_name,t.target,t.department_name,
+                 CASE WHEN t.action LIKE 'host.pam.%' THEN 'Linux PAM' WHEN t.action IN ('auth.login','auth.passkey.login','sso.login') THEN '资源中心 门户 本人账号' END)),lower(")
+                    .push_bind(word.to_owned()).push("))>0");
+            }
+        } else {
         q.push(" AND (");
         for (i, field) in fields.iter().enumerate() {
             if i > 0 {
@@ -358,6 +394,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
                 .push("))>0");
         }
         q.push(")");
+        }
     }
     q.push("), picked AS (SELECT id,sk FROM filtered ORDER BY sk")
         .push(direction)

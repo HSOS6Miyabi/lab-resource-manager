@@ -90,7 +90,7 @@ function build(clients) {
     const registration = clients.find((c) => c.client_id === client);
     if (!registration) return;
     const result = await db.query(
-      `select subject,username,real_name,email,email_verified,uid_number,picture
+      `select user_id,subject,username,real_name,email,email_verified,uid_number,picture
     from provider_accounts where resource_id=$1 and issuer=$2 and client_id=$3
     and (user_id=$4 or subject=$5)`,
       [registration.resource_id, issuer, client, id, sub],
@@ -107,6 +107,11 @@ function build(clients) {
     session,
     saml,
     remember,
+    async record(client, userId, protocol, permitted) {
+      const app=clients.find(c=>c.client_id===client);
+      if (!app || !userId) return;
+      await db.query("select public.record_application_login($1,$2,$3,$4)",[app.resource_id,userId,protocol,permitted]);
+    },
   });
 }
 const app = await gateway({
