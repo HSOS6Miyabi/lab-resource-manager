@@ -8,7 +8,7 @@ test("browser and system occupy separate lines", () => {
   assert.doesNotMatch(clientCell("<svg/onload=alert(1)>", {}), /<svg/);
 });
 test("SSH and console show the PAM service even without a remote address", () => {
-  assert.match(clientCell("PAM/sshd", {}), /SSH<\/span><small>sshd/);
+  assert.match(clientCell("PAM/sshd", {source:"pam"}), /SSH<\/span><small>sshd/);
   assert.match(clientCell(null, {source:"pam",service:"login"}), /控制台/);
   assert.equal(ipCell(null, {}), "未记录");
 });

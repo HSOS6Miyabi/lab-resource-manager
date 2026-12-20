@@ -147,6 +147,7 @@ pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, 
         return;
     };
     let pool = s.pool.clone();
+    let pam_service = pam.map(|(_,service)| service.to_owned());
     let (ip, client) = match pam {
         Some((ip,service)) => (ip.map(|v|v.to_canonical().to_string()),Some(format!("PAM/{service}"))),
         None => crate::client::request_client(),
@@ -159,6 +160,7 @@ pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, 
             CheckKind::PamAccount => ("pam", "authorization", "pam"),
             CheckKind::SsoGate => ("sso_gate", "authorization", "sso_gate"),
         };
+        let service = pam_service.as_deref().unwrap_or(service);
         let result = if allowed { "allowed" } else { "denied" };
         let operation = async {
             let mut tx = pool.begin().await?;
@@ -171,7 +173,7 @@ pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, 
                     WHERE e.id=(SELECT h.id FROM resource_login_events h
                      JOIN users u ON u.id=h.user_id JOIN resources r ON r.id=h.resource_id
                      WHERE h.resource_id=$1 AND h.user_id=$2 AND h.kind=$3 AND h.result=$4
-                       AND h.first_occurred_at IS NOT NULL AND h.source='pam' AND h.event_id IS NULL AND h.service='pam' AND h.source_ip IS NOT DISTINCT FROM $6::text::inet AND h.client IS NOT DISTINCT FROM $7
+                       AND h.first_occurred_at IS NOT NULL AND h.source='pam' AND h.event_id IS NULL AND h.service=$8 AND h.source_ip IS NOT DISTINCT FROM $6::text::inet AND h.client IS NOT DISTINCT FROM $7
                        AND h.username=u.username AND h.resource_name=r.name AND h.resource_kind=r.kind
                        AND h.user_department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id)
                        AND h.user_lab_id IS NOT DISTINCT FROM u.lab_id
@@ -181,7 +183,7 @@ pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, 
                        AND NOT EXISTS(SELECT 1 FROM resource_departments rd WHERE rd.resource_id=h.resource_id
                            AND rd.department_id=h.user_department_id AND rd.resource_log_associated_since>least(coalesce(h.first_occurred_at,h.occurred_at),$5))
                      ORDER BY h.occurred_at DESC,h.id DESC LIMIT 1 FOR UPDATE OF h)")
-                    .bind(resource).bind(user).bind(phase).bind(result).bind(occurred_at).bind(&ip).bind(&client)
+                    .bind(resource).bind(user).bind(phase).bind(result).bind(occurred_at).bind(&ip).bind(&client).bind(service)
                     .execute(&mut *tx).await?;
                 if updated.rows_affected()==1 {return tx.commit().await;}
             }
@@ -405,7 +407,7 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
         }
         for word in value.split_whitespace().take(12) {
             query.push(" AND strpos(lower(concat_ws(' ',e.username,(SELECT real_name FROM users WHERE id=e.user_id),
-             e.resource_name,e.service,e.source,e.kind,e.result,host(e.source_ip),
+             e.resource_name,e.service,e.source,e.kind,e.result,host(e.source_ip),e.client,
              CASE e.resource_kind WHEN 'server' THEN '服务器' WHEN 'application' THEN '应用程序' ELSE '门户' END,
              CASE e.service WHEN 'auth.login' THEN '账号密码' WHEN 'auth.passkey.login' THEN '通行密钥'
                WHEN 'sso.login' THEN '单点登录' WHEN 'pam' THEN 'Linux PAM 主机' WHEN 'sso_gate' THEN '应用授权网关' END,

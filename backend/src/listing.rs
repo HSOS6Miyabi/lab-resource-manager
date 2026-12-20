@@ -383,7 +383,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         }
         if matches!(d,Dataset::Audit) {
             for word in t.split_whitespace().take(12) {
-                q.push(" AND strpos(lower(concat_ws(' ',t.actor_display,t.action,t.action_label,t.target_kind,t.target_name,t.target,t.department_name,t.source_ip,t.service,
+                q.push(" AND strpos(lower(concat_ws(' ',t.actor_display,t.action,t.action_label,t.target_kind,t.target_name,t.target,t.department_name,t.source_ip,t.service,t.client,
                  CASE WHEN t.action LIKE 'host.pam.%' THEN 'Linux PAM' WHEN t.action IN ('auth.login','auth.passkey.login','sso.login') THEN '资源中心 门户 本人账号' END)),lower(")
                     .push_bind(word.to_owned()).push("))>0");
             }

@@ -14,8 +14,9 @@ export function ipCell(ip, row) {
 }
 
 export function clientCell(value, row) {
-  const service = value?.startsWith("PAM/") ? value.slice(4) :
-    !value && (row.source === "pam" || row.action?.startsWith("host.")) ? row.service : null;
+  const isPam = row.source === "pam" || row.action?.startsWith("host.");
+  const service = isPam && value?.startsWith("PAM/") ? value.slice(4) :
+    !value && isPam ? row.service : null;
   if (service) {
     const label = /^(sshd|ssh|sshd-session)$/.test(service) ? "SSH" :
       /^(login|console|agetty|gdm-password|sddm|lightdm)$/.test(service) ? "控制台" : "PAM";

@@ -139,6 +139,13 @@ mine='/me/resource-login-logs'; management='/admin/resource-login-logs'
 wait(lambda:len(events(member,mine))==2,'did not receive exactly two confirmed opened SSH sessions from relay',30)
 assert {x['id'] for x in events(admin,management)}=={x['id'] for x in events(member,mine)}
 assert stranger('GET',mine+'?filter.kind=session')['total']==0
+for view in (events(member,mine), events(admin,management), admin('GET','/admin/audit?filter.category=session')['items']):
+    assert len(view)==2 and all(x['client']=='PAM/sshd' and x['source_ip']=='127.0.0.1' and x['region']=='本机' for x in view)
+for kind in ('authentication','authorization'):
+    checks=member('GET',mine+'?filter.kind='+kind)['items']
+    assert any(x['client']=='PAM/sshd' and x['source_ip']=='127.0.0.1' and x['service']=='sshd' for x in checks)
+portal=admin('GET','/admin/audit?filter.category=portal')['items']
+assert any(x['client'].startswith('Python-urllib/') and x['source_ip'] and x['region'] for x in portal if x.get('client'))
 pass_case('two actual session-open receipts visible to self and scoped admin, absent for other member')
 
 def session_ids():

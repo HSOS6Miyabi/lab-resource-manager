@@ -118,6 +118,116 @@ pub fn enrich(data: &mut Value) {
 }
 #[cfg(test)]
 mod tests {
+    use axum::{
+        extract::{ConnectInfo, State},
+        routing::get,
+        Json, Router,
+    };
+    use serde_json::{json, Value};
+    use std::{net::SocketAddr, process::Command, sync::Arc, time::Duration};
+    use tokio::sync::Barrier;
+
+    async fn observed_client(
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        State(barrier): State<Arc<Barrier>>,
+    ) -> Json<Value> {
+        let before = super::request_client();
+        barrier.wait().await;
+        tokio::task::yield_now().await;
+        Json(json!({
+            "peer": peer.ip().to_string(),
+            "before": before,
+            "after": super::request_client(),
+        }))
+    }
+
+    #[test]
+    fn trusted_forwarded_clients_are_request_scoped() {
+        // Isolate the process-wide trust setting from other tests.
+        if std::env::var_os("LAB_CLIENT_CAPTURE_TEST_CHILD").is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .env("LAB_CLIENT_CAPTURE_TEST_CHILD", "1")
+                .env("LAB_TRUST_XFF", "true")
+                .args([
+                    "--exact",
+                    "client::tests::trusted_forwarded_clients_are_request_scoped",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "child test failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(15), async {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let address = listener.local_addr().unwrap();
+                    let app = Router::new()
+                        .route("/", get(observed_client))
+                        .with_state(Arc::new(Barrier::new(3)))
+                        .layer(axum::middleware::from_fn(super::capture));
+                    let server = tokio::spawn(async move {
+                        axum::serve(
+                            listener,
+                            app.into_make_service_with_connect_info::<SocketAddr>(),
+                        )
+                        .await
+                        .unwrap();
+                    });
+                    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+                    let url = format!("http://{address}/");
+                    let first = client
+                        .get(&url)
+                        .header("x-forwarded-for", "198.51.100.7")
+                        .header("user-agent", "  First agent  ")
+                        .send();
+                    let second = client
+                        .get(&url)
+                        .header("x-forwarded-for", "203.0.113.9")
+                        .header("user-agent", "Second agent")
+                        .send();
+                    let fallback = client.get(&url).send();
+                    let (first, second, fallback) = tokio::join!(first, second, fallback);
+                    for (response, ip, agent) in [
+                        (first, "198.51.100.7", Some("First agent")),
+                        (second, "203.0.113.9", Some("Second agent")),
+                        (fallback, "127.0.0.1", None),
+                    ] {
+                        let response: Value = response.unwrap().json().await.unwrap();
+                        let expected = json!([ip, agent]);
+                        assert_eq!(response["peer"], ip);
+                        assert_eq!(response["before"], expected);
+                        assert_eq!(response["after"], expected);
+                    }
+                    server.abort();
+                })
+                .await
+                .expect("concurrent requests timed out");
+            });
+    }
+
+    #[test]
+    fn configured_city_database_resolves_public_ip() {
+        if std::env::var_os("LAB_GEOIP_DB").is_none() {
+            return;
+        }
+        super::load_geo();
+        assert!(super::GEO.get().and_then(Option::as_ref).is_some());
+        let region = super::region("8.8.8.8".parse().unwrap());
+        assert_ne!(region, "未知地区");
+        assert_ne!(region, "内网");
+        assert_ne!(region, "本机");
+    }
+
     #[test]
     fn non_public() {
         for (ip, label) in [

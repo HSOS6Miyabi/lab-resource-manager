@@ -302,7 +302,7 @@ function cell(key, row) {
     case "source":
       return (
         esc(lookup(sources, row.source)) +
-        (row.service && !["sso_gate","oidc","saml","oauth2"].includes(row.source)
+        (row.service && !(row.source === "pam" && row.client) && !["sso_gate","oidc","saml","oauth2"].includes(row.source)
           ? "<small>" +
             esc(
               Object.hasOwn(services, row.service)
