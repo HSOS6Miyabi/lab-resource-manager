@@ -11,10 +11,11 @@ CREATE TABLE IF NOT EXISTS applications(id BIGSERIAL PRIMARY KEY, kind TEXT NOT 
 -- SQL NULL means no recorded decision (pending or legacy). An object with
 -- expires_on:null is an explicit unlimited decision and remains immutable.
 ALTER TABLE applications ADD COLUMN IF NOT EXISTS decision_term JSONB;
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS email_confirmation_issued_at TIMESTAMPTZ;
 CREATE UNIQUE INDEX IF NOT EXISTS app_one_renew ON applications(owner_id) WHERE status='pending' AND kind='renewal';
 CREATE UNIQUE INDEX IF NOT EXISTS app_one_new ON applications(lower(snapshot->>'email')) WHERE status='pending' AND kind='new';
 CREATE OR REPLACE FUNCTION keep_application_snapshot() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-IF OLD.snapshot IS DISTINCT FROM NEW.snapshot OR OLD.kind IS DISTINCT FROM NEW.kind OR OLD.submitted_at IS DISTINCT FROM NEW.submitted_at OR (OLD.owner_id IS NOT NULL AND OLD.owner_id IS DISTINCT FROM NEW.owner_id) OR OLD.status<>'pending' THEN RAISE EXCEPTION 'immutable application' USING ERRCODE='23514'; END IF; RETURN NEW; END $$;
+IF OLD.snapshot IS DISTINCT FROM NEW.snapshot OR OLD.email_confirmation_issued_at IS DISTINCT FROM NEW.email_confirmation_issued_at OR OLD.kind IS DISTINCT FROM NEW.kind OR OLD.submitted_at IS DISTINCT FROM NEW.submitted_at OR (OLD.owner_id IS NOT NULL AND OLD.owner_id IS DISTINCT FROM NEW.owner_id) OR OLD.status<>'pending' THEN RAISE EXCEPTION 'immutable application' USING ERRCODE='23514'; END IF; RETURN NEW; END $$;
 DROP TRIGGER IF EXISTS app_immutable ON applications;
 CREATE TRIGGER app_immutable BEFORE UPDATE ON applications FOR EACH ROW EXECUTE FUNCTION keep_application_snapshot();
 CREATE TABLE IF NOT EXISTS resource_groups(id BIGSERIAL PRIMARY KEY,name TEXT NOT NULL UNIQUE,description TEXT NOT NULL DEFAULT '');
@@ -157,8 +158,24 @@ ALTER TABLE invitations ALTER COLUMN expires_at DROP NOT NULL;
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS invite_email_policy TEXT NOT NULL DEFAULT 'self'
  CHECK (invite_email_policy IN ('self','approval','before','required'));
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_revision bigint NOT NULL DEFAULT 0;
-ALTER TABLE applications ADD COLUMN IF NOT EXISTS email_receipt TEXT;
-CREATE UNIQUE INDEX IF NOT EXISTS unique_email_receipt ON applications(email_receipt) WHERE email_receipt IS NOT NULL;
+-- Only a submitted application stores its business verification timestamp.
+-- This is not a secret or per-link issuance row. Keep one-use even after a
+-- pending application becomes decided, without blocking a newly issued proof.
+CREATE UNIQUE INDEX IF NOT EXISTS applications_one_mail_assertion ON applications
+ (invitation_id,lower(snapshot->>'email'),email_confirmation_issued_at)
+ WHERE email_confirmation_issued_at IS NOT NULL;
+DO $mail_assertion_shape$
+BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='public.applications'::regclass
+    AND conname='applications_mail_assertion_shape' AND contype='c' AND convalidated) THEN
+   ALTER TABLE public.applications ADD CONSTRAINT applications_mail_assertion_shape CHECK(
+     email_confirmation_issued_at IS NULL OR (
+       kind='new' AND invitation_id IS NOT NULL AND (snapshot->>'email') IS NOT NULL
+       AND (snapshot->>'email_policy') IS NOT DISTINCT FROM 'before'));
+ END IF;
+END
+$mail_assertion_shape$;
+ALTER TABLE applications DROP COLUMN IF EXISTS email_receipt;
 CREATE OR REPLACE FUNCTION pin_application_department() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN IF OLD.department_id IS DISTINCT FROM NEW.department_id OR OLD.invitation_id IS DISTINCT FROM NEW.invitation_id THEN RAISE EXCEPTION 'immutable application scope' USING ERRCODE='23514'; END IF;RETURN NEW;END$$;
 DROP TRIGGER IF EXISTS immutable_application_department ON applications;
 CREATE TRIGGER immutable_application_department BEFORE UPDATE OF department_id,invitation_id ON applications FOR EACH ROW EXECUTE FUNCTION pin_application_department();

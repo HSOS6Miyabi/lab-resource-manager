@@ -141,7 +141,7 @@ pub async fn verify_address(State(s):State<App>, Extension(site):Extension<crate
     #[cfg(feature="services")]
     {
         let prefix=format!("{}#apply={}&proof=",site.root_url(),v["token"].as_str().unwrap_or_default());
-        s.svc.send_verification("invite",id,&address,0,&prefix).await.map_err(|e|match e {
+        s.svc.send_verification("invite",id,&address,0,None,&prefix).await.map_err(|e|match e {
             lab_services::ServiceError::Disabled=>Error::new(429,"rate_limited","请稍后再发送验证邮件"),
             _=>Error::new(503,"mail_failed","验证邮件发送失败，请联系管理员检查邮件设置"),
         })?;

@@ -4,13 +4,13 @@ pub(super) async fn request(s: &ServiceState, id: i64) -> crate::Result<()> {
     if s.setting::<SmtpConfig>("smtp").await?.is_none() {return Ok(());}
     let addr:Option<String>=sqlx::query_scalar("SELECT lower(trim(snapshot->>'email')) FROM applications WHERE id=$1 AND kind='new' AND status='pending' AND coalesce(snapshot->>'email_policy','self') IN ('self','required')").bind(id).fetch_optional(&s.pool).await.map_err(db)?.flatten();
     let Some(addr)=addr else {return Ok(())};
-    s.send_verification("application",id,&addr,0,&format!("{}/#verify_email=",s.origin)).await
+    s.send_verification("application",id,&addr,0,None,&format!("{}/#verify_email=",s.origin)).await
 }
 pub(super) async fn confirm(s: &ServiceState, id:i64, addr:&str) -> A<()> {
     let mut tx = s.pool.begin().await?;
     let r=sqlx::query("SELECT owner_id FROM applications WHERE id=$1 AND kind='new' AND status IN ('pending','approved') AND lower(snapshot->>'email')=$2 FOR UPDATE")
         .bind(id).bind(addr).fetch_optional(&mut *tx).await?.ok_or_else(bad)?;
-    let added=sqlx::query("INSERT INTO service_application_emails(application_id,address,until,verified_at) VALUES($1,$2,now(),now()) ON CONFLICT DO NOTHING")
+    let added=sqlx::query("INSERT INTO service_application_emails(application_id,address,verified_at) VALUES($1,$2,now()) ON CONFLICT DO NOTHING")
         .bind(id).bind(addr).execute(&mut *tx).await?;
     if added.rows_affected()!=1 {return Err(bad());}
     let mut jobs = Vec::<String>::new();

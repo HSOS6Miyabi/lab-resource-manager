@@ -6,10 +6,16 @@ CREATE TEMP TABLE audit_perf_trial (op text, iteration int, ms double precision)
 CREATE FUNCTION pg_temp.native_action_trial(typed boolean)
 RETURNS void LANGUAGE plpgsql AS $audit_abba$
 DECLARE i int; t timestamptz; at_time timestamptz; actor bigint; dep bigint; rid bigint;
-        ids bigint[]; receipts bigint[]; seen bigint; plan jsonb;
+        ids bigint[]; receipts bigint[]; seen bigint; linked bigint; seeded bigint; plan jsonb;
 BEGIN
  SELECT id,department_id INTO STRICT actor,dep FROM users WHERE username='audit_fixture_1';
  SELECT id INTO STRICT rid FROM resources WHERE name='Synthetic audit ABBA host';
+ IF dep IS NULL OR NOT EXISTS (SELECT 1 FROM resource_departments WHERE resource_id=rid AND department_id=dep) THEN
+   RAISE EXCEPTION 'synthetic actor and host do not have the same bound department';
+ END IF;
+ SELECT count(*) INTO seeded FROM audit a JOIN resource_login_events e ON e.id=a.login_event_id
+ WHERE e.user_id=actor AND a.department_id=dep;
+ IF seeded<>3000 THEN RAISE EXCEPTION 'expected all 3000 seeded receipt scopes, got %',seeded; END IF;
  FOR i IN 1..145 LOOP
    at_time := '2025-06-10T00:00:00Z'::timestamptz + make_interval(secs=>i*45);
    t := clock_timestamp();
@@ -40,8 +46,12 @@ BEGIN
      FROM generate_series(1,8) s(n) RETURNING id
    ) SELECT array_agg(id) INTO receipts FROM added;
    INSERT INTO audit_perf_trial VALUES('real_receipt_and_audit_write_8',i,1000*extract(epoch FROM clock_timestamp()-t));
-   SELECT count(*) INTO seen FROM audit a WHERE a.login_event_id=ANY(receipts) AND a.department_id=dep;
-   IF seen<>8 THEN RAISE EXCEPTION 'typed raw-to-audit scope/count parity: %',seen; END IF;
+   SELECT count(*),count(*) FILTER(WHERE a.department_id=dep)
+     INTO linked,seen FROM audit a WHERE a.login_event_id=ANY(receipts);
+   IF cardinality(receipts) IS DISTINCT FROM 8 OR linked<>8 OR seen<>8 THEN
+     RAISE EXCEPTION 'native raw-to-audit binding: receipts %, linked %, right department %',
+       cardinality(receipts),linked,seen;
+   END IF;
 
    t := clock_timestamp();
    SELECT count(*) INTO seen FROM (
@@ -83,9 +93,9 @@ BEGIN
    GET DIAGNOSTICS seen=ROW_COUNT;
    IF seen<>3 THEN RAISE EXCEPTION 'native retention should delete three unlinked rows only, got %',seen; END IF;
    INSERT INTO audit_perf_trial VALUES('production_legacy_retention_3',i,1000*extract(epoch FROM clock_timestamp()-t));
-   DELETE FROM resource_login_events WHERE id=ANY(receipts);
    -- Reset only this synthetic batch after measuring the production predicate.
    DELETE FROM audit WHERE id=ANY(ids) OR login_event_id=ANY(receipts);
+   DELETE FROM resource_login_events WHERE id=ANY(receipts);
  END LOOP;
  EXECUTE $report_plan$
   EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON)
