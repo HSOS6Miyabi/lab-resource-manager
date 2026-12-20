@@ -385,4 +385,5 @@ if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request 
   bash "$root/e2e/timescale_runtime_gate.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)" "$("${compose[@]}" ps -q api)"
   bash "$root/e2e/provider_continuity.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)" "$expected"
   bash "$root/e2e/provider_payload_bytes.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)" "$expected"
+  bash "$root/e2e/ldap_approval_lock.sh" "$root" "$expected"
 fi
