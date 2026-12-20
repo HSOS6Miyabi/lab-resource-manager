@@ -30,14 +30,14 @@ ALTER TABLE service_gc ADD COLUMN IF NOT EXISTS lease_token uuid;
 ALTER TABLE service_gc ADD COLUMN IF NOT EXISTS attempts smallint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS service_gc_due ON service_gc(next_attempt_at,created_at,id);
 CREATE OR REPLACE FUNCTION public.wake_service_gc()
-RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public,pg_temp AS $
+RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public,pg_temp AS $service_gc_wake$
 BEGIN
  IF EXISTS(SELECT FROM added_gc) THEN
   PERFORM pg_notify('lab_service_gc','');
  END IF;
  RETURN NULL;
 END
-$;
+$service_gc_wake$;
 CREATE OR REPLACE TRIGGER service_gc_wake
  AFTER INSERT ON service_gc REFERENCING NEW TABLE AS added_gc FOR EACH STATEMENT
  EXECUTE FUNCTION public.wake_service_gc();
