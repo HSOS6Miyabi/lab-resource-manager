@@ -26,6 +26,15 @@ trap 'exit 143' TERM
 
 cp "$root"/deploy/{compose.yaml,init.sh,pg-init.sh} "$fixture/"
 sh "$fixture/init.sh" >/dev/null
+if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+  # Statistics are available solely in this disposable isolated test project.
+  cat > "$fixture/pgstat-compose.yaml" <<'YAML'
+services:
+  postgres:
+    command: ["postgres", "-c", "shared_preload_libraries=timescaledb,pg_stat_statements", "-c", "timescaledb.telemetry_level=off"]
+YAML
+  compose+=(-f "$fixture/pgstat-compose.yaml")
+fi
 expected="$(docker image inspect --format '{{.Id}}' "$LAB_IMAGE")"
 "${compose[@]}" config --quiet
 "${compose[@]}" pull postgres
@@ -72,6 +81,7 @@ if [[ -n "$capture" ]]; then
 fi
 python3 - "$fixture/.secrets/bootstrap-token" "$PUBLIC_ORIGIN" "$capture" "$postgres" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
+import datetime as dt
 import email
 import email.policy
 import http.cookiejar
@@ -195,6 +205,97 @@ if sys.argv[3]:
     final = json.loads(fixture_sql(sequence_and_state))
     assert final[1:] == [1,1,0,0], "a second application or verification row was written"
     print("PASS: invite email issuance is datastore- and sequence-free; wrong email/purpose rejected, one concurrent application, rejected-application replay blocked.")
+
+
+    # Validate the product endpoints and pg_stat_statements only in this new
+    # fixture database, with synthetic resource/user/action input and no real logs.
+    fixture_sql("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+    assert set(fixture_sql("SHOW shared_preload_libraries").replace(" ","").split(",")) == {"timescaledb","pg_stat_statements"}
+    other_dept=int(api("/admin/departments",{"name":"Log range foreign department"})["id"])
+    other_lab=int(api("/admin/labs",{"name":"Log range foreign group","department_id":other_dept})["id"])
+    test_password=secrets.token_urlsafe(18)+"Qa8!"
+    def log_user(username, dept, group=None, role="member"):
+        payload={"username":username,"password":test_password,"real_name":username,
+                 "email":username+"@example.invalid","department_id":dept,"role":role}
+        if group is not None: payload["lab_id"]=group
+        ident=int(api("/admin/users",payload)["id"])
+        client=urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                       urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        api("/auth/login",{"username":username,"password":test_password},opener=client)
+        return ident,client
+    test_member, member_client=log_user("lograngeown",department,lab)
+    other_member, foreign_client=log_user("lograngeother",other_dept,other_lab)
+    _, local_department_client=log_user("lograngeadmin",department,role="department_admin")
+    first_resource=int(api("/admin/resources",{"name":"Range Window Resource A",
+        "kind":"application","department_ids":[department]})["id"])
+    second_resource=int(api("/admin/resources",{"name":"Range Window Resource B",
+        "kind":"application","department_ids":[other_dept]})["id"])
+    anchor=dt.datetime.now(dt.timezone.utc).replace(microsecond=0)-dt.timedelta(days=8)
+    latest=anchor+dt.timedelta(seconds=1)
+    def stamp(value):
+        # The API must normalize different UTC offsets to the same instants.
+        return value.astimezone(dt.timezone(dt.timedelta(hours=8))).isoformat()
+    fixture_sql(f"""UPDATE users SET resource_log_scope_since='{stamp(anchor-dt.timedelta(days=1))}'
+        WHERE id IN ({test_member},{other_member});
+        UPDATE resource_departments SET resource_log_associated_since='{stamp(anchor-dt.timedelta(days=1))}'
+        WHERE resource_id IN ({first_resource},{second_resource})""")
+    times=[anchor-dt.timedelta(seconds=1),anchor,latest,latest+dt.timedelta(seconds=1)]
+    inserted=[]
+    for index, moment in enumerate(times):
+        who,res,dep,group=(other_member,second_resource,other_dept,other_lab) if index==2 else (test_member,first_resource,department,lab)
+        inserted.append(int(fixture_sql(f"""INSERT INTO resource_login_events
+          (recorded_at,occurred_at,first_occurred_at,user_id,username,user_department_id,user_lab_id,
+           resource_id,resource_name,resource_kind,source,kind,result,service)
+          SELECT '{stamp(moment-dt.timedelta(seconds=1))}','{stamp(moment)}',
+           '{stamp(moment-dt.timedelta(seconds=1))}',u.id,u.username,{dep},{group},r.id,r.name,
+           'application','sso_gate','authorization','allowed','oidc'
+          FROM users u CROSS JOIN resources r WHERE u.id={who} AND r.id={res} RETURNING id""")))
+    def log_view(path, filters, client=browser):
+        return api(path+"?"+urllib.parse.urlencode(filters),opener=client)
+    from_to={"filter.from":stamp(anchor),"filter.to":stamp(latest)}
+    props={"filter.source":"oidc","filter.kind":"authorization","filter.result":"allowed",
+           "sort":"occurred_at","order":"asc","q":"Range Window",**from_to}
+    admin_logs="/admin/resource-login-logs"
+    mine_logs="/me/resource-login-logs"
+    assert log_view(admin_logs,{"filter.id":inserted[1]})["total"] == 0
+    public=log_view(admin_logs,props)
+    assert public["total"] == 2 and [row["id"] for row in public["items"]]==inserted[1:3]
+    assert log_view(admin_logs,dict(props,page=2,page_size=1))["items"][0]["id"]==inserted[2]
+    local=log_view(admin_logs,props,local_department_client)
+    assert local["total"]==1 and local["items"][0]["id"]==inserted[1]
+    assert log_view(mine_logs,props,member_client)["total"]==1
+    assert log_view(mine_logs,dict(props,**{"filter.resource_id":first_resource}),foreign_client)["total"] == 0
+    # Audit mirror preserves authorization and exact same UTC endpoint inclusion.
+    ap={"filter.action":"app.check.allowed","filter.category":"gate","sort":"occurred_at","order":"desc",**from_to}
+    audit=log_view("/admin/audit",ap)
+    scoped_audit=log_view("/admin/audit",ap,local_department_client)
+    assert audit["total"]==2 and scoped_audit["total"]==1
+    assert [x["department_id"] for x in audit["items"]]==[other_dept,department]
+    for path in ("/admin/audit",admin_logs,mine_logs):
+        try:
+            log_view(path,{"filter.from":stamp(latest),"filter.to":stamp(anchor)},
+                     member_client if path==mine_logs else browser)
+        except urllib.error.HTTPError as exc:
+            assert exc.code==422
+        else:
+            raise AssertionError("backwards time range accepted: "+path)
+    def stats():
+        # Only numerical aggregates; never print the normalized statement or its params.
+        return json.loads(fixture_sql("""SELECT json_build_array(coalesce(sum(calls),0)::bigint,
+          round(coalesce(sum(total_exec_time),0)::numeric,3),
+          coalesce(sum(shared_blks_hit+shared_blks_read),0)::bigint)
+          FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+          AND userid=(SELECT oid FROM pg_roles WHERE rolname='lab_app')
+          AND (query LIKE 'WITH viewer AS MATERIALIZED%history AS NOT MATERIALIZED%'
+            OR (query LIKE 'WITH filtered AS MATERIALIZED%' AND query LIKE '%audit_history%'))"""))
+    prior=stats()
+    for _ in range(8):
+        assert log_view(admin_logs,props)["total"]==2
+        assert log_view("/admin/audit",ap)["total"]==2
+    post=stats()
+    assert post[0]-prior[0]==16
+    print("PASS: UTC closed log boundaries, historical override, counts/paging and department/member isolation; fixture pgstat calls=%d exec_ms=%.3f buffers=%d"
+          %(post[0]-prior[0],float(post[1])-float(prior[1]),post[2]-prior[2]))
 
 PY
 

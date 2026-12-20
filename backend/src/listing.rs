@@ -150,6 +150,9 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
     let row = if matches!(d, Dataset::Users) {
         format!("({row}) || jsonb_build_object('effective_state',{})", d.col("state"))
     } else { row };
+    let audit_window = if matches!(d, Dataset::Audit) {
+        Some(crate::log_window::LogWindow::parse(&p, chrono::Utc::now())?)
+    } else { None };
     let audit_projection;
     let projected = if matches!(d,Dataset::Audit) {
         audit_projection=include_str!("audit_display.sql").replace("GLOBAL_SCOPE",if uid.is_none() {"true"} else {"false"});
@@ -191,10 +194,14 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
     q.push(sort_key)
         .push(" AS sk FROM ")
         .push(if matches!(d,Dataset::Audit) && (p.contains_key("q") ||
-            !matches!(sort,"id"|"occurred_at") || p.keys().any(|k|k.starts_with("filter.") && k!="filter.department_id")) {
+            !matches!(sort,"id"|"occurred_at") || p.keys().any(|k|k.starts_with("filter.") && !matches!(k.as_str(),"filter.department_id"|"filter.from"|"filter.to"))) {
             projected
         } else { rel })
         .push(" t WHERE true");
+    if let Some(window) = audit_window {
+        q.push(" AND t.occurred_at>=").push_bind(window.from)
+            .push(" AND t.occurred_at<=").push_bind(window.to);
+    }
     if matches!(
         d,
         Dataset::Users
@@ -266,17 +273,17 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         }
         _ => {}
     }
-    for (k, v) in &p {
+    let mut filter_order: Vec<_> = p.iter().collect();
+    if audit_window.is_some() {
+        filter_order.sort_unstable_by(|a,b| a.0.cmp(b.0));
+    }
+    for (k, v) in filter_order {
         if ["page", "page_size", "sort", "order", "q"].contains(&k.as_str()) {
             continue;
         }
         if matches!(d,Dataset::Audit) {
             match k.as_str() {
-                "filter.from"|"filter.to"=>{
-                    let date=chrono::DateTime::parse_from_rfc3339(v).map_err(|_|Error::bad("时间格式错误"))?.with_timezone(&chrono::Utc);
-                    q.push(if k=="filter.from" {" AND t.occurred_at>="} else {" AND t.occurred_at<="}).push_bind(date);
-                    continue;
-                }
+                "filter.from"|"filter.to"=>continue,
                 "filter.min_occurrences"=>{
                     let n=v.parse::<i64>().ok().filter(|x|*x>0).ok_or_else(||Error::bad("请输入正整数次数"))?;
                     q.push(" AND t.occurrences>=").push_bind(n);
@@ -463,9 +470,17 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         .push(direction)
         .push(",p.id DESC) FROM picked p JOIN ")
         .push(projected)
-        .push(" t ON t.id=p.id),'[]'::jsonb),'total',(SELECT count(*) FROM filtered))");
+        .push(" t ON t.id=p.id");
+    if let Some(window) = audit_window {
+        q.push(" AND t.occurred_at>=").push_bind(window.from)
+            .push(" AND t.occurred_at<=").push_bind(window.to);
+    }
+    q.push("),'[]'::jsonb),'total',(SELECT count(*) FROM filtered))");
     let mut data: Value = q.build_query_scalar().fetch_one(&s.pool).await?;
-    if matches!(d,Dataset::Audit) {crate::client::enrich(&mut data);}
+    if let Some(window) = audit_window {
+        crate::client::enrich(&mut data);
+        data["time_range"] = window.response();
+    }
     data["page"] = json!(n);
     data["page_size"] = json!(lim);
     Ok(Json(data))

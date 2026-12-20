@@ -255,6 +255,7 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
         "desc" => " DESC NULLS LAST",
         _ => return Err(Error::bad("排序方向无效")),
     };
+    let window = crate::log_window::LogWindow::parse(&filters, Utc::now())?;
     let site = s.sites.resolve(h).ok_or_else(Error::forbidden)?;
     let session = cookie_token(h, site.cookie_name()).ok_or_else(Error::unauth)?;
     let mut query = QueryBuilder::<Postgres>::new(
@@ -285,13 +286,15 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
             }
         }
     }
-    query.push("), history AS NOT MATERIALIZED (SELECT * FROM resource_history");
+    query.push("), history AS NOT MATERIALIZED (SELECT * FROM resource_history WHERE occurred_at>=")
+      .push_bind(window.from).push(" AND occurred_at<=").push_bind(window.to);
     query.push(" UNION ALL SELECT -a.id,a.occurred_at,u.id,u.username,a.department_id,
             CASE WHEN a.first_occurred_at>=u.resource_log_scope_since THEN u.lab_id END,NULL::bigint,
             '资源中心','portal','portal','login','success',a.action,a.source_ip,a.occurrences,a.first_occurred_at,a.client
             FROM audit_history a JOIN users u ON u.id=a.actor_id
             WHERE a.action IN ('auth.login','auth.passkey.login','sso.login')
-              AND a.occurred_at>=now()-make_interval(days=>(SELECT days FROM resource_login_retention WHERE id=1))");
+              AND a.occurred_at>=now()-make_interval(days=>(SELECT days FROM resource_login_retention WHERE id=1))
+              AND a.occurred_at>=").push_bind(window.from).push(" AND a.occurred_at<=").push_bind(window.to);
     query
         .push("), filtered AS MATERIALIZED (SELECT e.id,e.")
         .push(sort)
@@ -313,7 +316,9 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
         }
         Scope::Administrator(_) => {}
     }
-    for (key, value) in &filters {
+    let mut filter_order: Vec<_> = filters.iter().collect();
+    filter_order.sort_unstable_by(|a,b| a.0.cmp(b.0));
+    for (key, value) in filter_order {
         if ["page", "page_size", "sort", "order", "q"].contains(&key.as_str()) {
             continue;
         }
@@ -322,15 +327,7 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
         }
         let field = key.strip_prefix("filter.").unwrap_or_default();
         match field {
-            "from" | "to" => {
-                let t = DateTime::parse_from_rfc3339(value)
-                    .map_err(|_| Error::bad("时间须为 RFC3339"))?
-                    .with_timezone(&Utc);
-                query
-                    .push(" AND e.occurred_at ")
-                    .push(if field == "from" { ">=" } else { "<=" })
-                    .push_bind(t);
-            }
+            "from" | "to" => { /* Already scoped in both history branches. */ }
             "min_occurrences" => {
                 let n=value.parse::<i64>().ok().filter(|x|*x>0).ok_or_else(||Error::bad("请输入正整数次数"))?;
                 query.push(" AND e.occurrences>=").push_bind(n);
@@ -425,6 +422,7 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
     crate::client::enrich(&mut result);
     result["page"] = json!(page);
     result["page_size"] = json!(page_size);
+    result["time_range"] = window.response();
     Ok(Json(result))
 }
 

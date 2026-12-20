@@ -15,6 +15,7 @@ mod homes;
 mod invitations;
 mod lab_admin;
 mod listing;
+mod log_window;
 mod management;
 mod pam;
 mod posix_ids;
