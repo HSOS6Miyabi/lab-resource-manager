@@ -131,7 +131,15 @@ const defs = {
   },
   labs: {
     path: "/admin/labs",
-    cols: [col("display_order", "显示顺序", { numeric: true }), al.name, al.dept, al.active, al.id],
+    cols: [col("display_order", "显示顺序", { numeric: true }), al.name, al.dept, {
+      ...al.active,
+      fmt: (v, o) => o.can_edit === false ? esc(lookup(enabled, v)) : button(
+        "toggle-lab",
+        '<span aria-hidden="true"></span>' + (v ? "已启用" : "已停用"),
+        "lab-switch",
+        'role="switch" aria-checked="' + Boolean(v) + '" aria-label="' + esc(o.name + "启用状态") + '" data-id="' + esc(o.id) + '"',
+      ),
+    }, al.id],
     name: "课题组",
   },
   applications: {
@@ -222,6 +230,11 @@ function rowActions(k, o, readonly, labAdmin) {
           button("reject", "拒绝", "ghost", at)
         : "")
     );
+  if (k === "labs") {
+    if (o.can_edit === false) return '<span class="muted">仅可查看</span>';
+    return button("edit-labs", "编辑", "secondary", at) +
+      (labAdmin ? "" : button("delete-confirm", "删除", "danger", at + ' data-type="labs"'));
+  }
   if (k === "apps")
     return (
       button("app-sso", "接入配置", "primary", at) +

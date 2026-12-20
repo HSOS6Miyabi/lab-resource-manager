@@ -449,7 +449,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         type: "textarea",
         value: v.description,
       });
-    if (k === "resources" || k === "labs")
+    if (k === "resources" || (k === "labs" && !n))
       out += field("active", "状态", {
         type: "select",
         value: v.active === false ? "false" : "true",
@@ -489,7 +489,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
   const d = modal(
     (n ? "编辑" : "新增") + itemName,
     div +
-      (n
+      (n && !(k === "labs" && isLabAdmin(actor))
         ? '<hr class="divider">' +
           button(
             "delete-confirm",
@@ -628,14 +628,16 @@ export async function grantsDialog(k, n, actor) {
   );
 }
 export function deleteDialog(k, n) {
-  const user = k==="users" && document.querySelector("lab-data-grid")?.rows?.find(row=>String(row.id)===String(n));
+  const record = document.querySelector("lab-data-grid")?.rows?.find(row=>String(row.id)===String(n));
+  const user = k === "users" && record;
   return modal(
     "确认删除" + nms[k],
     form(
       "delete",
       hide("_type", k) +
         hide("_id", n) +
-        (user ? "<p>确认删除 " + esc(user.real_name) + "（" + esc(user.username) + "）？账号将失去门户访问权限。" +
+        (k === "labs" ? "<p>确认删除课题组“" + esc(record?.name || n) + "”？删除后无法恢复。临时停用请使用列表中的状态开关。</p>" :
+        user ? "<p>确认删除 " + esc(user.real_name) + "（" + esc(user.username) + "）？账号将失去门户访问权限。" +
           (user.migrated || user.directory_managed ? "对应的 LDAP 用户条目及其登录凭据也将删除。" : "") + "</p>" :
           "<p>删除前请核对目标。需要暂时停止使用时，建议改为停用。</p>"),
       "确认删除",

@@ -553,6 +553,17 @@ document.addEventListener("click", async (e) => {
   b.disabled = true;
   try {
     if (a === "reload") return render();
+    if (a === "toggle-lab") {
+      const grid = b.closest("lab-data-grid");
+      const lab = grid?.rows.find(row => String(row.id) === i);
+      if (!lab) return;
+      if (lab.active && !confirm("确认停用“" + lab.name + "”？该组将从申请选单中移除，课题组管理员权限将被撤销，重新启用后须重新授予。")) return;
+      await api("/admin/labs/" + id(i), { method: "PATCH", body: {active: !lab.active} });
+      if (isLabAdmin(user) && user.lab_id === lab.id && lab.active) return location.reload();
+      await grid.refresh();
+      flash(lab.active ? "课题组已停用" : "课题组已启用");
+      return;
+    }
     if (a === "save-dept-view" && isGlobalAdmin(user)) {
       const value = b
         .closest("lab-data-grid")

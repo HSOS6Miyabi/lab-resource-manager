@@ -579,6 +579,9 @@ pub async fn patch_lab(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, 
     }
     let mut tx = s.pool.begin().await?;
     crate::management::check_actor(&mut tx, scope).await?;
+    if scope.lab().is_some_and(|lab| lab != id) {
+        return Err(Error::forbidden());
+    }
     crate::management::target(&mut tx, scope, "labs", id).await?;
     sqlx::query("UPDATE labs SET name=COALESCE($1,name),active=COALESCE($2,active),display_order=COALESCE($4,display_order) WHERE id=$3 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["active"].as_bool()).bind(id).bind(lab_display_order(&v)?).fetch_one(&mut *tx).await?;
     audit(&mut tx, Some(who), "lab.updated", id).await?;
@@ -586,7 +589,32 @@ pub async fn patch_lab(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, 
     Ok(ok())
 }
 pub async fn delete_lab(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
-    patch_lab(State(s), h, Path(id), Json(json!({"active":false}))).await
+    let scope = management_scope(&s, &h).await?;
+    if scope.lab().is_some() {
+        return Err(Error::forbidden());
+    }
+    let mut tx = s.pool.begin().await?;
+    crate::groups::graph_lock(&mut tx).await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    crate::management::target(&mut tx, scope, "labs", id).await?;
+    let (members, invites, pending): (bool, bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE lab_id=$1),
+                EXISTS(SELECT 1 FROM invitations WHERE lab_id=$1),
+                EXISTS(SELECT 1 FROM applications WHERE status='pending' AND snapshot->'lab_id'=to_jsonb($1::bigint))"
+    ).bind(id).fetch_one(&mut *tx).await?;
+    if members {
+        return Err(Error::conflict("仍有账号关联此课题组，请先调整成员归属或停用课题组"));
+    }
+    if invites {
+        return Err(Error::conflict("此课题组有关联的邀请记录，请使用停用开关"));
+    }
+    if pending {
+        return Err(Error::conflict("此课题组还有待审批的申请，请先处理申请"));
+    }
+    audit(&mut tx, Some(scope.actor()), "lab.deleted", id).await?;
+    sqlx::query("DELETE FROM labs WHERE id=$1").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(ok())
 }
 fn safe_url(v: &Value) -> Result<Option<&str>, Error> {
     match v.get("url") {

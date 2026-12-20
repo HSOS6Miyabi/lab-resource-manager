@@ -600,3 +600,32 @@ dialog::backdrop {
     scroll-behavior: auto !important;
   }
 }
+
+button.lab-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .35rem .2rem;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.lab-switch > span {
+  display: flex;
+  width: 2.25rem;
+  padding: 3px;
+  border-radius: 1rem;
+  background: #758497;
+}
+.lab-switch > span::before {
+  content: "";
+  width: .9rem;
+  height: .9rem;
+  border-radius: 50%;
+  background: white;
+}
+.lab-switch[aria-checked="true"] > span {
+  justify-content: flex-end;
+  background: #087b80;
+}
