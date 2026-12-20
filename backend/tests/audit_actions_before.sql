@@ -41,7 +41,7 @@ ALTER TABLE public.audit DROP COLUMN action_code;
 CREATE INDEX IF NOT EXISTS resource_login_pam_legacy_retention
  ON audit(occurred_at,id) WHERE action IN ('host.pam.allowed','host.pam.denied');
 -- Preserve the department at event time. No later user move reattributes historical audit.
-CREATE OR REPLACE FUNCTION audit_department() RETURNS trigger LANGUAGE plpgsql AS $ DECLARE n BIGINT; BEGIN
+CREATE OR REPLACE FUNCTION audit_department() RETURNS trigger LANGUAGE plpgsql AS $legacy_audit_department$ DECLARE n BIGINT; BEGIN
  IF NEW.department_id IS NOT NULL THEN RETURN NEW;END IF;
  IF NEW.target~'^[0-9]{1,18}
  VALUES ('2025-07-15T03:02:00Z',NULL,'fixture.旧动作','fixture.legacy',NULL,'2001:db8::85'),
@@ -61,7 +61,7 @@ CREATE TEMP TABLE old_audit_keys ON COMMIT DROP AS SELECT * FROM audit_event_key
   END IF;
  END IF;
  IF NEW.department_id IS NULL AND NEW.actor_id IS NOT NULL THEN SELECT lab_membership(role,department_id) INTO NEW.department_id FROM users WHERE id=NEW.actor_id;END IF;
- RETURN NEW;END $;
+ RETURN NEW;END $legacy_audit_department$;
 DROP TRIGGER IF EXISTS audit_department ON audit;
 CREATE TRIGGER audit_department BEFORE INSERT ON audit FOR EACH ROW EXECUTE FUNCTION audit_department();
 INSERT INTO audit(occurred_at,actor_id,action,target,client,source_ip)
