@@ -74,6 +74,7 @@ export function updateClient(old, input, id) {
       (secret && !/^[\x21-\x7e]{32,512}$/.test(secret))
     )
       throw new Invalid("新密钥应为 32 至 512 个可见 ASCII 字符");
+    if (old?.directory_username === true) next.directory_username = true;
     next.method = method;
     next.secret = secret || old?.secret;
     if (!next.secret) throw new Invalid("请填写或生成客户端密钥");

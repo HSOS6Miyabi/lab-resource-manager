@@ -5,7 +5,8 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { server } from "./server.js";
 
-test("OIDC discovery, code exchange, userinfo, replay and denial", async (t) => {
+for (const dsm of [false, true])
+test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM" : "standard"), async (t) => {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = {
     ...privateKey.export({ format: "jwk" }),
@@ -19,13 +20,15 @@ test("OIDC discovery, code exchange, userinfo, replay and denial", async (t) => 
   const secret = randomBytes(32).toString("hex");
   const client = {
     protocol: "oidc",
+    directory_username: dsm,
+    method: dsm ? "client_secret_post" : "client_secret_basic",
     client_id: "client",
     secret,
     callback_url: callback,
   };
   const user = {
     subject: "stable-1",
-    username: "alice",
+    username: "Alice",
     real_name: "Alice",
     uid_number: 1001,
     email: "alice@example.test",
@@ -110,6 +113,10 @@ test("OIDC discovery, code exchange, userinfo, replay and denial", async (t) => 
     code_challenge: challenge,
     code_challenge_method: "S256",
   });
+  if (dsm) {
+    auth.searchParams.delete("code_challenge");
+    auth.searchParams.delete("code_challenge_method");
+  }
   const bad = new URL(auth);
   bad.searchParams.set(
     "redirect_uri",
@@ -162,15 +169,14 @@ test("OIDC discovery, code exchange, userinfo, replay and denial", async (t) => 
     return request(metadata.token_endpoint, {
       method: "POST",
       headers: {
-        authorization:
-          "Basic " + Buffer.from("client:" + secret).toString("base64"),
+        ...(dsm ? {} : { authorization: "Basic " + Buffer.from("client:" + secret).toString("base64") }),
         "content-type": "application/x-www-form-urlencoded",
       },
       body: new URLSearchParams({
         grant_type: "authorization_code",
         code,
         redirect_uri: callback,
-        code_verifier: verifier,
+        ...(dsm ? {client_id: "client", client_secret: secret} : {code_verifier: verifier}),
       }),
     });
   }
@@ -182,12 +188,15 @@ test("OIDC discovery, code exchange, userinfo, replay and denial", async (t) => 
     Buffer.from(data.id_token.split(".")[1], "base64url"),
   );
   assert.equal(claims.sub, user.subject);
+  assert.equal(claims.dsm_username, dsm ? user.username : undefined);
   assert.equal(claims.nonce, "nonce1");
   assert.equal(claims.iss, issuer);
   const info = await request(metadata.userinfo_endpoint, {
     headers: { authorization: "Bearer " + data.access_token },
   });
   assert.equal(info.status, 200);
-  assert.equal((await info.json()).email, user.email);
+  const profile = await info.json();
+  assert.equal(profile.email, user.email);
+  assert.equal(profile.dsm_username, dsm ? user.username : undefined);
   assert.equal((await exchange()).status, 400);
 });

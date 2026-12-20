@@ -56,7 +56,7 @@ export function server({
       introspection: { enabled: true },
     },
     claims: {
-      openid: ["sub"],
+      openid: ["sub", "dsm_username"],
       profile: ["name", "preferred_username", "given_name", "family_name"],
       email: ["email", "email_verified"],
     },
@@ -69,6 +69,8 @@ export function server({
         accountId: sub,
         claims: async () => ({
           sub,
+          ...(clients.some(c => c.client_id === client && c.directory_username === true)
+            ? { dsm_username: u.username } : {}),
           preferred_username: u.username.toLowerCase(),
           name: u.real_name,
           given_name: u.username,
