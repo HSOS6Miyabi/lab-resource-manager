@@ -13,14 +13,14 @@ COPY sso/provider/*.js ./
 RUN node --test *.test.js
 
 FROM rust:1.100.1-trixie AS toolchain
-FROM ubuntu:22.04 AS pam
+FROM ubuntu:18.04 AS pam
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential ca-certificates pkg-config libssl-dev
 COPY --from=toolchain /usr/local/rustup /usr/local/rustup
 COPY --from=toolchain /usr/local/cargo/bin /usr/local/cargo/bin
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH CARGO_TARGET_DIR=/out
 WORKDIR /src
 COPY identity ./identity
-RUN cargo build --manifest-path identity/Cargo.toml --release --locked --lib
+RUN cargo build --manifest-path identity/Cargo.toml --release --locked --lib --bin lab-login-forwarder
 
 FROM toolchain AS native
 WORKDIR /src
@@ -33,7 +33,7 @@ COPY identity ./identity
 COPY ldap-ha ./ldap-ha
 ENV CARGO_TARGET_DIR=/out
 RUN cargo build --manifest-path backend/Cargo.toml --release --locked --bin lab-resource-manager \
- && cargo build --manifest-path identity/Cargo.toml --release --locked --bin lab-identity --bin lab-host-policy --bin lab-ldif-preflight --bin lab-login-forwarder \
+ && cargo build --manifest-path identity/Cargo.toml --release --locked --bin lab-identity --bin lab-host-policy --bin lab-ldif-preflight \
  && cargo build --manifest-path ldap-ha/Cargo.toml --release --locked --bin lab-ldap-ha
 
 FROM debian:trixie-slim
@@ -48,8 +48,9 @@ RUN echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections \
  && useradd -u 10001 -g lab -M -s /usr/sbin/nologin lab \
  && install -d -m 0750 -o 10001 -g 10001 /var/lib/lab/attachments /run/lab-identity-ipc /run/lab-identity/staged \
  && install -d -m 0700 -o 10001 -g 10001 /var/lib/ldap-ha /run/ldap-ha /run/lab-ldapi
-COPY --from=native /out/release/lab-resource-manager /out/release/lab-identity /out/release/lab-ldif-preflight /out/release/lab-login-forwarder /out/release/lab-ldap-ha /usr/local/bin/
+COPY --from=native /out/release/lab-resource-manager /out/release/lab-identity /out/release/lab-ldif-preflight /out/release/lab-ldap-ha /usr/local/bin/
 COPY --from=native /out/release/lab-host-policy /usr/local/share/lab/lab-host-policy
+COPY --from=pam /out/release/lab-login-forwarder /usr/local/bin/
 COPY --from=pam /out/release/libpam_lab_https.so /usr/local/share/lab/pam_lab_https.so
 COPY --from=pam /out/release/libpam_lab_https.so /usr/local/share/lab/libnss_lab.so.2
 COPY --from=provider /usr/local/bin/node /usr/local/bin/node

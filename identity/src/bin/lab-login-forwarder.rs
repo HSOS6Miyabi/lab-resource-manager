@@ -85,7 +85,7 @@ fn valid_note(q: &Note, service: &str) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
-        && q.service == service
+        && (q.service == service || q.service == "login")
         && (-60_000..=MAX_RETAIN_MS).contains(&elapsed)
 }
 

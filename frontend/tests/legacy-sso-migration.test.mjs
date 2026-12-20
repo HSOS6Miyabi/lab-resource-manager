@@ -1,6 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { identityForm, legacySsoMigrationPanel } from "../src/service-settings.js";
+import { registerHooks } from "node:module";
+
+const css = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith(".css"))
+      return { url: "data:text/javascript,export%20{}", shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+});
+globalThis.HTMLElement = class {};
+const { identityForm, legacySsoMigrationPanel } = await import("../src/service-settings.js");
+css.deregister();
 
 const ready = {
   detected: true,

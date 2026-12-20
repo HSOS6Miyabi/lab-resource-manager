@@ -197,14 +197,14 @@ pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, 
             // Keep the old audit report compatible; retention uses the same
             // time cutoff for this precise legacy PAM action family only.
             if source == "pam" {
-                sqlx::query("INSERT INTO audit(actor_id,action,target,login_event_id) VALUES($1,$2,$3,$4)")
+                sqlx::query("INSERT INTO audit(actor_id,action,target,login_event_id,source_ip,client) VALUES($1,$2,$3,$4,$5::text::inet,$6)")
                     .bind(if allowed { user } else { None })
                     .bind(if allowed {
                         "host.pam.allowed"
                     } else {
                         "host.pam.denied"
                     })
-                    .bind(resource.to_string()).bind(event)
+                    .bind(resource.to_string()).bind(event).bind(&ip).bind(&client)
                     .execute(&mut *tx)
                     .await?;
             }

@@ -93,12 +93,12 @@ CREATE OR REPLACE VIEW resource_history AS
 
 CREATE OR REPLACE FUNCTION audit_access_event() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
- INSERT INTO audit(occurred_at,actor_id,action,target,login_event_id)
+ INSERT INTO audit(occurred_at,actor_id,action,target,login_event_id,source_ip,client)
  VALUES(NEW.occurred_at,NEW.user_id,
     CASE WHEN NEW.kind='session' THEN 'host.session.open'
          WHEN NEW.kind='authorization' THEN 'app.check.'||NEW.result
          ELSE 'app.'||NEW.service||'.'||NEW.result END,
-    NEW.resource_id::text,NEW.id);
+    NEW.resource_id::text,NEW.id,NEW.source_ip,NEW.client);
  RETURN NEW;
 END$$;
 CREATE OR REPLACE TRIGGER audit_access_event AFTER INSERT ON resource_login_events
