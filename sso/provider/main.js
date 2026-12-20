@@ -1,3 +1,4 @@
+import { get } from "node:http";
 import { Pool } from "pg";
 import { readFileSync } from "node:fs";
 import { createPrivateKey } from "node:crypto";
@@ -34,12 +35,34 @@ async function session(req) {
     ?.split(/;\s*/)
     .find((v) => v.startsWith("lab_session="));
   if (!cookie) return;
-  const response = await fetch(origin + "/api/v1/me", {
-    headers: { cookie },
-    redirect: "error",
-    signal: AbortSignal.timeout(4000),
+  return new Promise((resolve, reject) => {
+    const call = get(
+      "http://web:8080/api/v1/me",
+      {
+        headers: { cookie, host: new URL(origin).host },
+        signal: AbortSignal.timeout(5000),
+      },
+      (response) => {
+        if (response.statusCode !== 200) {
+          response.resume();
+          resolve();
+          return;
+        }
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (part) => (body += part));
+        response.on("error", reject);
+        response.on("end", () => {
+          try {
+            resolve(JSON.parse(body).id);
+          } catch (err) {
+            reject(err);
+          }
+        });
+      },
+    );
+    call.on("error", reject);
   });
-  if (response.ok) return (await response.json()).id;
 }
 async function account(client, { id, sub }) {
   const registration = clients.find((c) => c.client_id === client);

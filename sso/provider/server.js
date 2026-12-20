@@ -69,11 +69,11 @@ export function server({
         accountId: sub,
         claims: async () => ({
           sub,
-          preferred_username: u.username,
+          preferred_username: u.username.toLowerCase(),
           name: u.real_name,
           given_name: u.username,
           family_name: String(u.uid_number),
-          email: u.email,
+          email: u.email || undefined,
           email_verified: u.email_verified,
         }),
       };
@@ -164,7 +164,7 @@ export function server({
             }),
         );
       const user = await account(flow.client.client_id, { id });
-      if (!user) return res.sendStatus(403);
+      if (!user?.email) return res.sendStatus(403);
       if (!(await remember(flow.info.extract.request.id)))
         return res.sendStatus(409);
       const { context } = await saml.sign(flow, user);
