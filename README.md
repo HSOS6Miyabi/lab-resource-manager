@@ -4,6 +4,7 @@ Rust 后端、PostgreSQL、Web 管理和成员面板。服务器及应用权限�
 
 - [系统设计](docs/SYSTEM_DESIGN.zh-CN.md)
 - [实施台账](docs/IMPLEMENTATION_STATUS.zh-CN.md)
+- [已确认运行决策与验收边界](docs/OPERATIONS-DECISIONS.zh-CN.md)
 - [Docker Compose 配置与部署](deploy/README.zh-CN.md)
 - [多域名和子路径部署](docs/PUBLIC_ENTRANCES.zh-CN.md)
 - [后端 API](backend/API.md)
@@ -19,7 +20,7 @@ Rust 后端、PostgreSQL、Web 管理和成员面板。服务器及应用权限�
 
 标准 Docker 部署默认拉取 `kenvix/lab-resource-manager:latest`，部署或升级不需要编译源码。按 [部署说明](deploy/README.zh-CN.md) 准备 3 个文件后执行 `./init.sh`（首次）及 `docker compose up -d --pull always --no-build --wait`。
 
-这是源码仓库，不是已部署记录。真实 PostgreSQL 和桌面/手机浏览器、模拟 SMTP/S3、隔离 LDAP 及合成身份协议已有本地证据。Docker Compose 已校验；未在本环境实际启动容器守护进程。真实群晖、SMB/RDP 和 Linux 登录验收不冒称完成。现已加入逐机家目录、HTTPS PAM/NSS、原生 LDIF 迁移、LDAP 主备和 Windows 原生接入源码。局部验收结果与尚未核验的真机环节见实施台账。
+源码仓库不是任意实例的部署记录。发布流程在隔离的真实 PostgreSQL/TimescaleDB、Compose、OIDC/SAML 以及 Linux SSH/PAM/NSS 中验收；本地浏览器、合成 SMTP/S3 和隔离 LDAP 证据另见实施台账。隔离验收不能代证真实群晖、SMB、Windows RDP 或各台服务器现有配置。
 
 不要把本地 .env、运行密钥、数据卷、目录导出、真实 SMTP 数据或浏览器截图中的登录信息提交到 Git。
 
