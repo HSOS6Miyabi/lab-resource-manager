@@ -167,7 +167,7 @@ export function resourceLoginLogsPage(admin) {
     heading("ACCESS HISTORY", title, sub) +
     '<details class="resource-login-explainer"><summary>如何解读登录记录？</summary>' +
     '<p>应用登录凭据签发后，应用还需完成本地登录。</p><p>主机报告“会话已打开”时，表示会话已建立。身份认证通过不代表已登录，应用授权检查通过也不代表用户打开了应用。</p>' +
-    '<p>同一账号在同一服务器上，5 分钟内类型、结果、来源 IP 和客户端相同的 PAM 检查合并计数。每次打开会话单独记录。</p><p>地区根据来源 IP 估算。控制台登录可能没有远端 IP。时间按本地时区显示。</p></details>' +
+    '<p>同一账号在同一服务器上的 PAM 记录按事件、结果、来源 IP 和客户端分别计数。相邻记录间隔不超过 5 分钟就合并显示，每次从最新记录重新计时。会话明细逐条保留。</p><p>地区根据来源 IP 估算。控制台登录可能没有远端 IP。时间按本地时区显示。</p></details>' +
     '<section class="card resource-login-card" aria-label="' +
     esc(title) +
     '列表">' +

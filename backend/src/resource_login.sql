@@ -67,12 +67,45 @@ ALTER TABLE audit ADD COLUMN IF NOT EXISTS login_event_id bigint;
 CREATE UNIQUE INDEX IF NOT EXISTS audit_login_event ON audit(login_event_id) WHERE login_event_id IS NOT NULL;
 ALTER TABLE audit ADD COLUMN IF NOT EXISTS source_ip inet, ADD COLUMN IF NOT EXISTS client text;
 ALTER TABLE resource_login_events ADD COLUMN IF NOT EXISTS client text;
+-- Session receipts retain their replay IDs. Build runs in event time so
+-- delayed delivery and retries cannot inflate the displayed totals.
+CREATE OR REPLACE VIEW pam_activity AS
+ WITH scoped AS (
+   SELECT e.id, e.occurred_at, coalesce(e.first_occurred_at,e.occurred_at) AS started,
+          e.occurrences,
+          ROW(e.user_id,e.username,e.user_department_id,e.user_lab_id,e.resource_id,
+              e.resource_name,e.resource_kind,e.kind,e.result,e.service,e.source_ip,e.client,
+              a.department_id,coalesce(e.first_occurred_at,e.occurred_at)>=rd.resource_log_associated_since,
+              coalesce(e.first_occurred_at,e.occurred_at)>=u.resource_log_scope_since) AS series
+   FROM resource_login_events e
+   LEFT JOIN audit a ON a.login_event_id=e.id
+   LEFT JOIN users u ON u.id=e.user_id
+   LEFT JOIN resource_departments rd ON rd.resource_id=e.resource_id AND rd.department_id=e.user_department_id
+   WHERE e.source='pam' AND e.user_id IS NOT NULL
+ ), spans AS (
+   SELECT *,max(occurred_at) OVER (PARTITION BY series ORDER BY started,id
+           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous_end
+   FROM scoped
+ ), runs AS (
+   SELECT *,count(*) FILTER (WHERE started > previous_end + interval '5 minutes')
+          OVER (PARTITION BY series ORDER BY started,id ROWS UNBOUNDED PRECEDING) AS run_id
+   FROM spans
+ )
+ SELECT min(id) AS id,max(occurred_at) AS occurred_at,min(started) AS first_occurred_at,
+        sum(occurrences)::bigint AS occurrences
+ FROM runs GROUP BY series,run_id;
+
 CREATE OR REPLACE VIEW audit_history AS
  SELECT a.id,coalesce(e.occurred_at,a.occurred_at) AS occurred_at,a.actor_id,a.action,a.target,a.department_id,
         coalesce(e.occurrences,1::bigint) AS occurrences,coalesce(e.first_occurred_at,a.occurred_at) AS first_occurred_at,
         coalesce(e.source_ip,a.source_ip) AS source_ip,coalesce(e.client,a.client) AS client
  FROM audit a LEFT JOIN resource_login_events e ON e.id=a.login_event_id
- WHERE a.login_event_id IS NOT NULL OR a.action NOT IN ('host.pam.allowed','host.pam.denied','auth.login','auth.passkey.login','sso.login')
+ WHERE (a.login_event_id IS NOT NULL OR a.action NOT IN ('host.pam.allowed','host.pam.denied','auth.login','auth.passkey.login','sso.login'))
+   AND (e.source IS DISTINCT FROM 'pam' OR e.user_id IS NULL)
+ UNION ALL
+ SELECT a.id,p.occurred_at,a.actor_id,a.action,a.target,a.department_id,p.occurrences,p.first_occurred_at,
+        coalesce(e.source_ip,a.source_ip),coalesce(e.client,a.client)
+ FROM pam_activity p JOIN audit a ON a.login_event_id=p.id JOIN resource_login_events e ON e.id=p.id
  UNION ALL
  SELECT max(id),max(occurred_at),actor_id,action,target,department_id,count(*),min(occurred_at),source_ip,client
  FROM audit WHERE login_event_id IS NULL AND action IN ('host.pam.allowed','host.pam.denied','auth.login','auth.passkey.login','sso.login')
@@ -83,13 +116,11 @@ CREATE OR REPLACE VIEW resource_history AS
         CASE WHEN source='sso_gate' AND service IN ('oidc','oauth2','saml') THEN service ELSE source END AS source,
         CASE WHEN source='sso_gate' AND kind='authentication' AND result='allowed' THEN 'issued' ELSE kind END AS kind,
         result,service,source_ip,occurrences,first_occurred_at,client
- FROM resource_login_events WHERE first_occurred_at IS NOT NULL OR source<>'pam' OR kind='session' OR user_id IS NULL
+ FROM resource_login_events WHERE source<>'pam' OR user_id IS NULL
  UNION ALL
- SELECT max(id),max(occurred_at),user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
-        source,kind,result,service,source_ip,sum(occurrences)::bigint,min(occurred_at),client
- FROM resource_login_events WHERE first_occurred_at IS NULL AND source='pam' AND kind<>'session' AND user_id IS NOT NULL
- GROUP BY user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
-          source,kind,result,service,source_ip,client,date_bin('5 minutes',occurred_at,timestamptz '2000-01-01 00:00:00+00');
+ SELECT e.id,p.occurred_at,e.user_id,e.username,e.user_department_id,e.user_lab_id,e.resource_id,e.resource_name,e.resource_kind,
+        e.source,e.kind,e.result,e.service,e.source_ip,p.occurrences,p.first_occurred_at,e.client
+ FROM pam_activity p JOIN resource_login_events e ON e.id=p.id;
 
 CREATE OR REPLACE FUNCTION audit_access_event() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

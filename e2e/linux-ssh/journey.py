@@ -136,11 +136,20 @@ def events(who, path):
             and x['resource_id']==host and x['user_id']==u['id'] and x['service']=='sshd'
             and x['source_ip']=='127.0.0.1' and x['resource_kind']=='server']
 mine='/me/resource-login-logs'; management='/admin/resource-login-logs'
-wait(lambda:len(events(member,mine))==2,'did not receive exactly two confirmed opened SSH sessions from relay',30)
-assert {x['id'] for x in events(admin,management)}=={x['id'] for x in events(member,mine)}
+wait(lambda:any(x['occurrences']==2 for x in events(member,mine)),
+     'did not receive two confirmed opened SSH sessions from relay',30)
 assert stranger('GET',mine+'?filter.kind=session')['total']==0
-for view in (events(member,mine), events(admin,management), admin('GET','/admin/audit?filter.category=session')['items']):
-    assert len(view)==2 and all(x['client']=='PAM/sshd' and x['source_ip']=='127.0.0.1' and x['region']=='本机' for x in view)
+def session_state(occurrences):
+    views=(events(member,mine),events(admin,management),admin('GET','/admin/audit?filter.category=session')['items'])
+    for view in views:
+        assert len(view)==1, 'expected one merged session row'
+        row=view[0]
+        assert row['occurrences']==occurrences, 'unexpected session occurrence count'
+        assert row['client']=='PAM/sshd' and row['source_ip']=='127.0.0.1' and row['region']=='本机'
+    assert views[0][0]['id']==views[1][0]['id']
+    return tuple(view[0]['id'] for view in views)
+
+first_receipts=session_state(2)
 for kind in ('authentication','authorization'):
     checks=member('GET',mine+'?filter.kind='+kind)['items']
     assert any(x['client']=='PAM/sshd' and x['source_ip']=='127.0.0.1' and x['service']=='sshd' for x in checks)
@@ -148,14 +157,10 @@ portal=admin('GET','/admin/audit?filter.category=portal')['items']
 assert any(x['client'].startswith('Python-urllib/') and x['source_ip'] and x['region'] for x in portal if x.get('client'))
 pass_case('two actual session-open receipts visible to self and scoped admin, absent for other member')
 
-def session_ids():
-    return {event['id'] for event in events(member,mine)}
-
 # Replace the home module, retaining its real stack control flag. If someone
 # changes 'requisite' back to 'required', PAM still refuses the SSH session
 # but executes the logger, and this case will catch the resulting false success.
 refresh()
-first_receipts=session_ids()
 pam_policy='/etc/pam.d/sshd'
 original_policy=exe('cat',pam_policy).stdout
 policy_lines=original_policy.splitlines(keepends=True)
@@ -182,14 +187,15 @@ try:
     # two full polls to appear, while leaving our SSH daemon and relay active.
     quiet_until=time.monotonic()+12
     while time.monotonic()<quiet_until:
-        assert session_ids()==first_receipts, 'PAM logged a success after session setup actually failed'
+        assert session_state(2)==first_receipts, 'PAM logged a success after session setup actually failed'
         time.sleep(.5)
-    assert session_ids()==first_receipts, 'PAM logged a delayed false success'
+    assert session_state(2)==first_receipts, 'PAM logged a delayed false success'
 finally:
     set_pam_policy(original_policy)
 assert ssh('publickey','printf RECOVERED').stdout=='RECOVERED'
-wait(lambda:len(session_ids()-first_receipts)==1,'relay did not report the first good session after PAM policy restoration',20)
-assert len(session_ids())==3, 'unexpected session receipts from the failed session'
+wait(lambda:any(x['occurrences']==3 for x in events(member,mine)),
+     'relay did not report the first good session after PAM policy restoration',20)
+assert session_state(3)==first_receipts, 'session row IDs changed after PAM policy restoration'
 pass_case('failed PAM session after valid key executed no remote command and wrote no success receipt; restored policy recorded the next successful session')
 
 refresh()
