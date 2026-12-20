@@ -2,7 +2,7 @@ import { pageSize, pager, updatePager } from "./pagination.js";
 import { api, arr, esc } from "./ui.js";
 import "./approval-group-picker.css";
 const kinds = {
-  resource_ids: ["resources", "资源", "name"],
+  resource_ids: ["resources", "应用或服务器", "name"],
   group_ids: ["groups", "用户组", "name"],
   user_ids: ["users", "成员", "username"],
 };
@@ -52,7 +52,7 @@ export class GrantPicker extends HTMLElement {
     this.approvalGroups =
       this.nameKey === "group_ids" && !!this.closest('form[data-f="approve"]');
     this.groupGrant = this.hasAttribute("data-department-list");
-    this.manage = !!this.closest('form[data-f="grants"]');
+    this.manage = k==="resource_ids" || !!this.closest('form[data-f="grants"]');
     this.reviewSelection = this.approvalGroups;
     if (this.reviewSelection) {
       this.classList.add("approval-groups");
@@ -65,8 +65,11 @@ export class GrantPicker extends HTMLElement {
       : this.nameKey === "resource_ids"
         ? "已选资源"
         : "已选成员";
+    this.resourceKind=k==="resource_ids" ? "application" : null;
     this.innerHTML =
-      '<div class="grant-picker"><label class="field">查找' +
+      '<div class="grant-picker">' +
+      (this.resourceKind ? '<div class="grant-tabs" role="group" aria-label="授权类型"><button type="button" class="ghost" data-kind="application" aria-pressed="true">应用授权</button><button type="button" class="ghost" data-kind="server" aria-pressed="false">服务器授权</button></div>' : "") +
+      '<label class="field">查找' +
       label +
       '<input type="search" maxlength="160" placeholder="' +
       (this.approvalGroups ? "输入用户组名称" : "输入名称筛选") +
@@ -78,6 +81,16 @@ export class GrantPicker extends HTMLElement {
         ? '<p class="approval-groups-hint">可多选。搜索和翻页不会清除已选项。</p><div data-picked class="approval-groups-picked" hidden></div>'
         : "") +
       '<div class="picks" data-options aria-live="polite">正在读取…</div><div data-hidden hidden></div><div class="row grant-picker-foot"><small role="status" data-count></small></div>' + pager("授权选项分页") + '<p role="alert" class="form-error" hidden></p></div>';
+    this.querySelectorAll("[data-kind]").forEach(button => {
+      button.onclick = () => {
+        this.resourceKind = button.dataset.kind;
+        for (const item of this.querySelectorAll("[data-kind]")) item.setAttribute("aria-pressed",String(item===button));
+        this.querySelector("[type=search]").value=this.term="";
+        clearTimeout(this.delay);
+        this.page=1;
+        this.reload();
+      };
+    });
     this.querySelectorAll("[data-view]").forEach(button => {
       button.onclick = () => {
         this.onlySelected = button.dataset.view === "selected";
@@ -199,6 +212,7 @@ export class GrantPicker extends HTMLElement {
       sort: this.kind[2],
       order: "asc",
     });
+    if (this.resourceKind) qs.set("filter.kind",this.resourceKind);
     if (this.term) qs.set("q", this.term);
     if (this.nameKey === "user_ids" && this.dataset.labId) {
       qs.set("filter.lab_id", this.dataset.labId);

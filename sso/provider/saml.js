@@ -75,6 +75,7 @@ export function federation(issuer, privateKey, signingCert, clients) {
       mail: account.email,
       givenName: account.username,
       sn: account.uid_number,
+      ...(account.picture ? {picture:account.picture} : {}),
     };
     const id = "_" + randomUUID();
     const tags = {

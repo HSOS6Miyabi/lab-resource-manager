@@ -245,7 +245,7 @@ pub(super) async fn avatar_put(
             "头像只接受 AVIF。",
         ));
     }
-    let info = crate::validate_avatar(&data).await?;
+    let (info,jpeg) = crate::avatar_with_jpeg(&data).await?;
     let profile = s.store_id().await?;
     let store = s.store_by(profile).await?;
     let n = data.len();
@@ -255,7 +255,7 @@ pub(super) async fn avatar_put(
   if let Some(r)=sqlx::query("DELETE FROM service_objects WHERE owner_user=$1 RETURNING id,profile_id").bind(a.user_id).fetch_optional(&mut *tx).await?{
    sqlx::query("INSERT INTO service_gc(id,profile_id) VALUES ($1,$2) ON CONFLICT DO NOTHING").bind(r.get::<Uuid,_>("id")).bind(r.get::<i64,_>("profile_id")).execute(&mut *tx).await?;
   }
-  sqlx::query("INSERT INTO service_objects(id,owner_user,profile_id,name,nbytes) VALUES($1,$2,$3,'avatar.avif',$4)").bind(key.as_uuid()).bind(a.user_id).bind(profile).bind(n as i32).execute(&mut *tx).await?;
+  sqlx::query("INSERT INTO service_objects(id,owner_user,profile_id,name,nbytes,avatar_jpeg) VALUES($1,$2,$3,'avatar.avif',$4,$5)").bind(key.as_uuid()).bind(a.user_id).bind(profile).bind(n as i32).bind(jpeg).execute(&mut *tx).await?;
   tx.commit().await
  }.await;
     if let Err(e) = save {
@@ -265,4 +265,17 @@ pub(super) async fn avatar_put(
     Ok(Json(
         json!({"ok":true,"url":"/api/v1/me/avatar","width":info.width,"height":info.height,"nbytes":n}),
     ))
+}
+
+impl ServiceState {
+    pub async fn backfill_portrait(&self)->crate::Result<bool>{
+        let candidate:Option<(Uuid,i64)>=sqlx::query_as("UPDATE service_objects SET photo_retry=now()+interval '5 minutes' WHERE id=(SELECT id FROM service_objects WHERE owner_user IS NOT NULL AND avatar_jpeg IS NULL AND photo_retry<=now() ORDER BY photo_retry LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id,profile_id")
+            .fetch_optional(&self.pool).await.map_err(db)?;
+        let Some((id,store))=candidate else{return Ok(false)};
+        let bytes=self.store_by(store).await?.get(BlobKey::from_uuid(id)).await?;
+        let (_,jpeg)=crate::avatar_with_jpeg(&bytes).await?;
+        sqlx::query("UPDATE service_objects SET avatar_jpeg=$2,photo_retry=now() WHERE id=$1")
+            .bind(id).bind(jpeg).execute(&self.pool).await.map_err(db)?;
+        Ok(true)
+    }
 }

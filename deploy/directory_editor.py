@@ -170,6 +170,15 @@ def execute(c, base, req):
     rev = first(attrs,"entryCSN")
     if not rev or first(attrs,key)!=req["name"] or (req.get("uuid") and first(attrs,"entryUUID")!=req["uuid"]):
         raise Conflict()
+    if not group and req["op"]=="photo":
+        jpeg=bytes.fromhex(req["jpeg"])
+        if not 4<len(jpeg)<=32768 or not jpeg.startswith(bytes.fromhex("ffd8")) or not jpeg.endswith(bytes.fromhex("ffd9")):
+            raise ValueError()
+        c.modify_ext_s(dn,[(ldap.MOD_REPLACE,"jpegPhoto",[jpeg])],serverctrls=[AssertionControl(True,"(entryCSN="+escape(rev)+")")])
+        check=c.search_s(dn,ldap.SCOPE_BASE,"(objectClass=*)",["jpegPhoto"])
+        if len(check)!=1 or {k.lower():v for k,v in check[0][1].items()}.get("jpegphoto")!=[jpeg]:
+            raise Conflict()
+        return {"ok":True}
     if not group and req["op"]=="delete":
         c.delete_ext_s(dn,serverctrls=[AssertionControl(True,"(entryCSN="+escape(rev)+")")])
         return {"ok":True}

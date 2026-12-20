@@ -1118,6 +1118,13 @@ document.addEventListener("submit", async (e) => {
       delete o._id;
       if ("active" in o) o.active = o.active === "true";
       if (k === "users") {
+        const picker=f.querySelector('[data-user-grants] lab-grant-picker');
+        delete o.resource_ids;
+        if (picker) {
+          const selected=checkedList(f,"resource_ids").sort((a,b)=>a-b);
+          const original=picker.dataset.ids.split(",").filter(Boolean).map(Number).sort((a,b)=>a-b);
+          if (selected.join()!==original.join()) o.resource_ids=selected;
+        }
         delete o.expires_on;
         Object.assign(o, readTerm(f, !!n));
         if (isGlobalAdmin(user) && !userChanges(f,o,n)) return;
@@ -1128,6 +1135,17 @@ document.addEventListener("submit", async (e) => {
       }
       if (k === "groups") {
         delete o.department_ids;
+        if (f.groupDirectory) {
+          const {revision,fields}=f.groupDirectory,changes={};
+          for(const [key,old] of Object.entries(fields)){
+            const name=key==="description"?"ldap_description":key;
+            if(name in o && o[name]!==old) changes[key]=o[name];
+            delete o[name];
+          }
+          if(("gidNumber" in changes || "sambaSID" in changes) &&
+            !confirm("修改组编号或 SID 会影响文件访问权限。确认保存？")) return;
+          if(Object.keys(changes).length)o.directory={revision,changes};
+        }
         delete o.posix_gid;
         delete o._confirm_group_scope;
         Object.assign(o, groupMutation(f, !!n));

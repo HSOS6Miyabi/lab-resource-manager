@@ -26,7 +26,7 @@ export function groupMetadata(group, depts, actor, global, existing) {
       "。部门管理员只能管理本部门的单部门组。</p>";
   if (group.directory_gid != null) {
     return '<div class="group-metadata">' + policy +
-      '<p>POSIX GID · ' + esc(group.directory_gid) + '</p></div>';
+      (global ? '' : '<p>POSIX GID · ' + esc(group.directory_gid) + '</p>')+'</div>';
   }
   const posix = global
     ? field("posix_gid", "POSIX GID", {

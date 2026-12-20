@@ -255,10 +255,10 @@ CREATE OR REPLACE VIEW group_resource_access AS
  AND (EXISTS(SELECT 1 FROM group_departments gd WHERE gd.group_id=gm.group_id AND gd.department_id=u.department_id)
       OR (u.department_id IS NULL AND NOT EXISTS(SELECT 1 FROM group_departments gd WHERE gd.group_id=gm.group_id)))
  AND resource_available_to_group(gg.resource_id,gm.group_id);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS require_verified_email boolean NOT NULL DEFAULT false;
 CREATE OR REPLACE VIEW effective_grants AS
  SELECT ug.user_id,ug.resource_id FROM user_grants ug JOIN users u ON u.id=ug.user_id
- WHERE ug.origin_department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) AND resource_in_department(ug.resource_id,ug.origin_department_id)
- UNION SELECT ga.user_id,ga.resource_id FROM group_resource_access ga;
-
-ALTER TABLE users ADD COLUMN IF NOT EXISTS require_verified_email boolean NOT NULL DEFAULT false;
+ WHERE (NOT u.require_verified_email OR u.email_verified) AND ug.origin_department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) AND resource_in_department(ug.resource_id,ug.origin_department_id)
+ UNION SELECT ga.user_id,ga.resource_id FROM group_resource_access ga JOIN users u ON u.id=ga.user_id
+ WHERE NOT u.require_verified_email OR u.email_verified;
 ALTER TABLE applications ADD COLUMN IF NOT EXISTS approved_profile jsonb;

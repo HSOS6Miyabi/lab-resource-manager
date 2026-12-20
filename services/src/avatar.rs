@@ -1,4 +1,4 @@
-//! AVIF still-image verification, not server-side cropping or transcoding.
+//! AVIF still-image verification and compact directory portraits.
 //! Strict small-avatar subset. Metadata gate limits size before invoking any decoder.
 use crate::{Result, ServiceError as E};
 use std::{process::Stdio, time::Duration};
@@ -100,7 +100,7 @@ async fn run(binary: &str, args: &[&str], data: &[u8]) -> Result<Vec<u8>> {
         };
         let (_, o) = tokio::join!(write, p.wait_with_output());
         let o = o.map_err(|_| E::Validator)?;
-        if !o.status.success() || o.stdout.len() > 8192 {
+        if !o.status.success() || o.stdout.len() > 32768 {
             return Err(E::Avatar);
         }
         Ok(o.stdout)
@@ -109,6 +109,9 @@ async fn run(binary: &str, args: &[&str], data: &[u8]) -> Result<Vec<u8>> {
     .map_err(|_| E::Validator)?
 }
 pub async fn validate_avatar(bytes: &[u8]) -> Result<AvatarInfo> {
+    avatar_with_jpeg(bytes).await.map(|(info, _)| info)
+}
+pub async fn avatar_with_jpeg(bytes: &[u8]) -> Result<(AvatarInfo, Vec<u8>)> {
     container(bytes)?;
     let _slot = timeout(Duration::from_secs(3), DECODERS.acquire())
         .await
@@ -157,9 +160,7 @@ pub async fn validate_avatar(bytes: &[u8]) -> Result<AvatarInfo> {
     {
         return Err(E::Avatar);
     }
-    // Decode one bounded frame only. framehash proves at least one real image decoded;
-    // null muxer would exit 0 for an empty input frame on some FFmpeg builds.
-    let hash = run(
+    let jpeg = run(
         "ffmpeg",
         &[
             "-nostdin",
@@ -185,23 +186,31 @@ pub async fn validate_avatar(bytes: &[u8]) -> Result<AvatarInfo> {
             "-an",
             "-sn",
             "-dn",
+            "-vf",
+            "scale=128:128:force_original_aspect_ratio=decrease:force_divisible_by=2",
             "-threads",
             "1",
+            "-c:v",
+            "mjpeg",
+            "-pix_fmt",
+            "yuvj420p",
+            "-q:v",
+            "10",
             "-f",
-            "framehash",
+            "image2pipe",
             "pipe:1",
         ],
         bytes,
     )
     .await?;
-    if !hash
-        .split(|&b| b == b'\n')
-        .any(|l| l.first().is_some_and(|x| x.is_ascii_digit()) && l.contains(&b','))
-    {
+    if !jpeg.starts_with(&[0xff, 0xd8]) || !jpeg.ends_with(&[0xff, 0xd9]) {
         return Err(E::Avatar);
     }
-    Ok(AvatarInfo {
-        width: w as u32,
-        height: h as u32,
-    })
+    Ok((
+        AvatarInfo {
+            width: w as u32,
+            height: h as u32,
+        },
+        jpeg,
+    ))
 }

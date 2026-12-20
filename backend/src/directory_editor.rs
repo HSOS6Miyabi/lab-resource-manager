@@ -46,6 +46,28 @@ async fn ldap(req: Value) -> Result<Value, Error> {
         None => Ok(result),
     }
 }
+#[cfg(feature="services")]
+pub async fn photo_tick(s:&App)->Result<bool,Error>{
+    if !enabled(){return Ok(false);}
+    let mut tx=s.pool.begin().await?;
+    let candidate:Option<(String,Value)>=sqlx::query_as(
+        "SELECT o.id::text,jsonb_build_object('kind','user','op','photo','name',u.username,'number',u.uid_number,
+         'uuid',p.attributes->'entryuuid'->>0,'jpeg',encode(o.avatar_jpeg,'hex'))
+         FROM service_objects o JOIN users u ON u.id=o.owner_user
+         LEFT JOIN directory_source_profiles p ON p.user_id=u.id
+         WHERE o.owner_user IS NOT NULL AND o.photo_synced_at IS NULL AND o.avatar_jpeg IS NOT NULL
+         AND o.photo_retry<=now() AND u.state='active' AND (u.migrated OR u.directory_managed) AND u.uid_number>=1000
+         ORDER BY o.photo_retry LIMIT 1 FOR UPDATE OF o SKIP LOCKED")
+        .fetch_optional(&mut *tx).await?;
+    let Some((id,req))=candidate else{return Ok(false)};
+    let applied=ldap(req).await.is_ok_and(|res|res["ok"]==true);
+    sqlx::query("UPDATE service_objects SET photo_synced_at=CASE WHEN $2 THEN now() END,photo_retry=now()+interval '5 minutes' WHERE id=$1::text::uuid")
+        .bind(id).bind(applied).execute(&mut *tx).await?;
+    tx.commit().await?;
+    if !applied {eprintln!("LDAP avatar synchronization deferred");}
+    Ok(true)
+}
+
 pub async fn sync_login_profile(
     name: &str, uid: i64, shell: &str, keys: &[String], expected: &Value, uuid: Option<&str>,
 ) -> Result<Value, Error> {
@@ -213,6 +235,26 @@ async fn save(s: App, h: HeaderMap, id: i64, v: Value, group: bool, password: bo
     Ok(ok())
 }
 
+pub async fn edit_group(tx:&mut Tx<'_>,group:i64,who:i64,v:&Value)->Result<(),Error> {
+    let rev=secret(v,"revision")?;
+    let changes=&v["changes"];
+    if changes.as_object().is_none_or(|m|m.is_empty()){return Err(Error::bad("请选择要修改的目录属性"));}
+    sqlx::query("SELECT pg_advisory_xact_lock(73452029)").execute(&mut **tx).await?;
+    let id:i64=sqlx::query_scalar("SELECT gid_number FROM directory_group_imports WHERE group_id=$1 FOR UPDATE").bind(group).fetch_one(&mut **tx).await?;
+    let mut req=target(tx,id,true).await?;
+    if let Some(gid)=number(changes,"gidNumber")? {
+        if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM users WHERE gid_number=$1)").bind(id).fetch_one(&mut **tx).await? {
+            return Err(Error::conflict("该组仍是用户的主组"));
+        }
+        sqlx::query("UPDATE directory_groups SET gid_number=$2 WHERE gid_number=$1").bind(id).bind(gid).execute(&mut **tx).await?;
+    }
+    audit(tx,Some(who),"directory.group.updated",req["name"].as_str().ok_or_else(Error::internal)?).await?;
+    req["revision"]=json!(rev);
+    req["op"]=json!("write");
+    req["changes"]=changes.clone();
+    ldap(req).await?;
+    Ok(())
+}
 pub fn enabled() -> bool {
     std::env::var("LAB_DIRECTORY_USER_LIFECYCLE").as_deref() == Ok("enabled")
 }

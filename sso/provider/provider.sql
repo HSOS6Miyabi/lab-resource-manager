@@ -21,7 +21,9 @@ CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
    u.username,u.real_name,
    CASE WHEN NOT u.directory_contact_only THEN u.email
         WHEN c.protocol='saml' AND a.confirmed_saml_email=u.email THEN u.email
-   END AS email,u.email_verified,u.uid_number
+   END AS email,u.email_verified,u.uid_number,
+   (SELECT 'data:image/jpeg;base64,'||replace(encode(o.avatar_jpeg,'base64'),chr(10),'')
+    FROM service_objects o WHERE o.owner_user=u.id) AS picture
  FROM sso_imported_client c
  JOIN resources r ON r.id=c.resource_id AND r.active AND r.kind='application'
  JOIN oidc_subject_link l ON l.issuer=c.issuer
@@ -29,7 +31,7 @@ CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
  LEFT JOIN provider_admin_grants a ON a.user_id=u.id AND a.resource_id=c.resource_id
    AND a.client_id=c.client_id AND a.issuer=c.issuer AND a.subject=l.subject
    AND a.bound_username=u.username AND u.role='admin'
- WHERE u.state='active'
+ WHERE u.state='active' AND (NOT u.require_verified_email OR u.email_verified)
    AND (a.user_id IS NOT NULL OR EXISTS (
      SELECT 1 FROM effective_grants g WHERE g.resource_id=r.id AND g.user_id=u.id))
    AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date);

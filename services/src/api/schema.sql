@@ -32,3 +32,8 @@ BEGIN
 END$$;
 CREATE OR REPLACE TRIGGER advance_email_revision BEFORE UPDATE OF email,email_verified,state ON users
 FOR EACH ROW EXECUTE FUNCTION advance_email_revision();
+
+ALTER TABLE service_objects ADD COLUMN IF NOT EXISTS avatar_jpeg bytea;
+ALTER TABLE service_objects ADD COLUMN IF NOT EXISTS photo_synced_at timestamptz;
+ALTER TABLE service_objects ADD COLUMN IF NOT EXISTS photo_retry timestamptz NOT NULL DEFAULT now();
+CREATE INDEX IF NOT EXISTS pending_portraits ON service_objects(photo_retry) WHERE owner_user IS NOT NULL AND photo_synced_at IS NULL;

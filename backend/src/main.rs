@@ -221,6 +221,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+    #[cfg(feature="services")]
+    {
+        let photos=s.clone();
+        tokio::spawn(async move {
+            let mut tick=tokio::time::interval(Duration::from_secs(5));
+            loop {
+                tick.tick().await;
+                for _ in 0..8 {
+                    let converted=photos.svc.backfill_portrait().await.unwrap_or(false);
+                    let synced=directory_editor::photo_tick(&photos).await.unwrap_or(false);
+                    if !converted && !synced {break;}
+                }
+            }
+        });
+    }
     group_directory::start(s.clone());
     resource_login::start(s.pool.clone());
     session_cleanup::start(s.pool.clone());

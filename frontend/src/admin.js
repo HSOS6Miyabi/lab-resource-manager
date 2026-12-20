@@ -1,3 +1,4 @@
+import { renderFields } from "./directory-editor.js";
 import { userDirectory, directoryColumn, bindUserForm } from "./user-form.js";
 import { sizeDialog } from "./dialog-size.js";
 import { termControl } from "./account-term.js";
@@ -211,7 +212,7 @@ export async function reviewDialog(n, actor) {
           (fixed && h.lab_id ? hide("lab_id", h.lab_id) + '<p>课题组：' + esc(h.lab_name) + '</p>' : '') +
           requestFields(labs, h, fixed, true) + '</fieldset>' +
           (!renewal
-            ? "<fieldset><legend>直接授权资源</legend>" +
+            ? "<fieldset><legend>应用与服务器</legend>" +
               grantPicker("resource_ids", [], h.department_id) +
               "</fieldset><fieldset><legend>加入用户组</legend>" +
               grantPicker("group_ids", [], h.department_id) +
@@ -372,7 +373,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       termControl(n ? v.expires_on : null) + "</div>" +
       '<div class="directory-actions">' + roleAction +
       (n && isGlobalAdmin(actor) ? button("directory-reset", "重置密码", "secondary", dataid(n)) : "") +
-      '</div></section>' + directoryColumn(directory);
+      '</div><div data-user-grants></div></section>' + directoryColumn(directory);
   } else {
     out += field("name", itemName + "名称", { required: true, value: v.name });
     if (k === "resources")
@@ -463,13 +464,14 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       picks(deps, "department_ids", v.department_ids || []) +
       "</fieldset>";
   }
-  let tools = "";
-  if (n && isGlobalAdmin(actor)) {
-    const attrs = 'data-id="' + esc(n) + '"';
-    if (k === "groups" && v.directory_gid != null)
-      tools = button("directory-group", "编辑 LDAP 属性", "secondary", 'data-id="' + esc(v.directory_gid) + '"');
+  let groupDirectory;
+  if (k==="groups" && n && isGlobalAdmin(actor) && v.directory_gid!=null) {
+    groupDirectory=await api("/admin/directory/groups/"+id(v.directory_gid));
+    out='<section class="user-basics"><h3>用户组信息</h3>'+out+'</section>'+
+      '<section class="user-directory"><h3>LDAP 属性</h3>'+
+      renderFields(groupDirectory).replaceAll('name="description"', 'name="ldap_description"')+'</section>';
   }
-  const div = (tools ? '<div class="directory-actions">' + tools + '</div>' : "") + form("entity", out, "保存" + itemName, k === "users" ? 'class="user-form"' : "");
+  const div=form("entity",out,"保存"+itemName,k==="users" || groupDirectory ? 'class="user-form"' : "");
   if (!current()) return;
   const d = modal(
     (n ? "编辑" : "新增") + itemName,
@@ -564,7 +566,28 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
     if (lab) lab.form.dataset.originalLab = lab.value;
   }
   if (k === "resources") wireHomeTemplate(d);
-  if (k === "groups") wireGroupMetadata(d.querySelector("form"));
+  if (k === "groups") {
+    const form=d.querySelector("form");
+    form.groupDirectory=groupDirectory;
+    wireGroupMetadata(form);
+  }
+  if (k==="users") {
+    const form=d.querySelector("form"), holder=form.querySelector("[data-user-grants]");
+    const refresh=()=>{
+      const dept=isGlobalAdmin(actor) ? Number(form.elements.department_id.value)||null : actor.department_id;
+      const admin=form.elements.role?.value==="admin";
+      const key=admin ? "admin" : String(dept);
+      if(holder.dataset.scope===key)return;
+      holder.dataset.scope=key;
+      const original=n && dept===(v.department_id??null);
+      holder.innerHTML=admin ? '<p class="muted">全局管理员的应用权限由单点登录服务单独管理。</p>' :
+        '<h3>应用与服务器</h3>' + (dept || original ? grantPicker("resource_ids",original ? v.resource_ids : [],dept) :
+          '<p class="muted">请先选择所属部门，再分配应用和服务器。</p>');
+    };
+    form.elements.department_id?.addEventListener("change",refresh);
+    form.elements.role?.addEventListener("change",refresh);
+    refresh();
+  }
   return d;
 }
 export async function grantsDialog(k, n, actor) {
@@ -591,7 +614,7 @@ export async function grantsDialog(k, n, actor) {
       "grants",
       hide("_id", n) +
         hide("_type", k) +
-        "<fieldset><legend>直接授予的资源</legend>" +
+        "<fieldset><legend>应用与服务器</legend>" +
         (k === "groups" && deps.length > 1
           ? '<p class="group-resource-note">只列出同时分配给该组所有所属部门的资源。找不到资源时，请先调整资源的所属部门。</p>'
           : "") +

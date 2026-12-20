@@ -57,7 +57,7 @@ export function server({
     },
     claims: {
       openid: ["sub", "dsm_username"],
-      profile: ["name", "preferred_username", "given_name", "family_name"],
+      profile: ["name", "preferred_username", "given_name", "family_name", "picture"],
       email: ["email", "email_verified"],
     },
     interactions: { policy, url: (_, i) => base + "/interaction/" + i.uid },
@@ -73,6 +73,7 @@ export function server({
             ? { dsm_username: u.username } : {}),
           preferred_username: u.username.toLowerCase(),
           name: u.real_name,
+          picture: u.picture || undefined,
           given_name: u.username,
           family_name: String(u.uid_number),
           email: u.email || undefined,
