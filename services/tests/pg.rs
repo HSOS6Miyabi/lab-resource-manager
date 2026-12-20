@@ -251,7 +251,7 @@ async fn private_media_and_credential_mail() {
     initial_after_approval(&s, 88, 2, pw).await.unwrap();
     let msg = next(&mut rx).await;
     let t = token(&msg, "verify_email");
-    assert_eq!(t.len(), 64);
+    assert!(s.email_proof(&t).is_ok());
     assert!(!body(&msg).contains(pw));
     let row = sqlx::query("SELECT sealed,stage FROM service_events WHERE event_key='approval:88'")
         .fetch_one(&pg)
@@ -393,7 +393,7 @@ async fn private_media_and_credential_mail() {
         .unwrap();
     let pv = next(&mut rx).await;
     let tok = token(&pv, "verify_email");
-    assert_eq!(tok.len(), 64);
+    assert!(s.email_proof(&tok).is_ok());
     assert_eq!(
         j(&r, "POST", "/auth/verify-email", None, json!({"token":tok}))
             .await

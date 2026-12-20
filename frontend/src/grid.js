@@ -169,7 +169,7 @@ const defs = {
   },
   audit: {
     path: "/admin/audit",
-    cols: [al.time, al.actor, al.act, al.tgt],
+    cols: [al.time, al.actor, al.act, col("occurrences","次数"), al.tgt],
     name: "审计记录",
   },
   mine: {

@@ -1,5 +1,5 @@
 (
-SELECT a.id, a.occurred_at, a.actor_id, a.action, a.target, a.department_id,
+SELECT a.id, a.occurred_at,a.occurrences,a.first_occurred_at, a.actor_id, a.action, a.target, a.department_id,
        d.name AS department_name,
        person.real_name AS actor_name, person.username AS actor_username,
        coalesce(nullif(concat_ws(' ',person.real_name,person.username),''),
@@ -19,9 +19,17 @@ SELECT a.id, a.occurred_at, a.actor_id, a.action, a.target, a.department_id,
          WHEN '系统设置' THEN event.setting
          WHEN '服务' THEN CASE a.target WHEN 'smtp' THEN '邮件服务' WHEN 'ldap' THEN 'LDAP 目录' ELSE a.target END
        END AS target_name
-FROM audit a
+FROM audit_history a
 LEFT JOIN (VALUES
-  ('auth.login','登录系统','账号',NULL),
+  ('auth.login','使用密码登录','账号',NULL),
+  ('auth.passkey.login','使用通行密钥登录','账号',NULL),
+  ('auth.passkey.register','添加通行密钥','账号',NULL),
+  ('auth.passkey.rename','重命名通行密钥','通行密钥',NULL),
+  ('auth.passkey.delete','删除通行密钥','通行密钥',NULL),
+  ('host.token_registered','登记主机接入令牌','资源',NULL),
+  ('sso.application.granted','授予应用访问权限','资源',NULL),
+  ('pilot.grant','授予试用权限','资源',NULL),
+  ('pilot.revoke','撤销试用权限','资源',NULL),
   ('auth.password_changed','修改密码','账号',NULL),
   ('setup.completed','完成系统初始化','账号',NULL),
   ('profile.updated','修改个人资料','账号',NULL),

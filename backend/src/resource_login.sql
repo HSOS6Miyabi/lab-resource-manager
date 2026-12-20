@@ -57,3 +57,31 @@ CREATE INDEX IF NOT EXISTS resource_login_by_lab
  ON resource_login_events(user_department_id,user_lab_id,occurred_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS resource_login_pam_legacy_retention
  ON audit(occurred_at,id) WHERE action IN ('host.pam.allowed','host.pam.denied');
+
+ALTER TABLE resource_login_events ADD COLUMN IF NOT EXISTS occurrences bigint NOT NULL DEFAULT 1 CHECK (occurrences>0);
+ALTER TABLE resource_login_events ADD COLUMN IF NOT EXISTS first_occurred_at timestamptz;
+CREATE INDEX IF NOT EXISTS pam_recent ON resource_login_events(resource_id,user_id,kind,result,occurred_at DESC)
+ WHERE source='pam' AND event_id IS NULL;
+
+ALTER TABLE audit ADD COLUMN IF NOT EXISTS login_event_id bigint;
+CREATE UNIQUE INDEX IF NOT EXISTS audit_login_event ON audit(login_event_id) WHERE login_event_id IS NOT NULL;
+CREATE OR REPLACE VIEW audit_history AS
+ SELECT a.id,coalesce(e.occurred_at,a.occurred_at) AS occurred_at,a.actor_id,a.action,a.target,a.department_id,
+        coalesce(e.occurrences,1::bigint) AS occurrences,coalesce(e.first_occurred_at,a.occurred_at) AS first_occurred_at
+ FROM audit a LEFT JOIN resource_login_events e ON e.id=a.login_event_id
+ WHERE a.login_event_id IS NOT NULL OR a.action NOT IN ('host.pam.allowed','host.pam.denied','auth.login','auth.passkey.login','sso.login')
+ UNION ALL
+ SELECT max(id),max(occurred_at),actor_id,action,target,department_id,count(*),min(occurred_at)
+ FROM audit WHERE login_event_id IS NULL AND action IN ('host.pam.allowed','host.pam.denied','auth.login','auth.passkey.login','sso.login')
+ GROUP BY actor_id,action,target,department_id,date_bin('5 minutes',occurred_at,timestamptz '2000-01-01 00:00:00+00');
+
+CREATE OR REPLACE VIEW resource_history AS
+ SELECT id,occurred_at,user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
+        source,kind,result,service,source_ip,occurrences,first_occurred_at
+ FROM resource_login_events WHERE first_occurred_at IS NOT NULL OR source<>'pam' OR kind='session' OR user_id IS NULL
+ UNION ALL
+ SELECT max(id),max(occurred_at),user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
+        source,kind,result,service,source_ip,sum(occurrences)::bigint,min(occurred_at)
+ FROM resource_login_events WHERE first_occurred_at IS NULL AND source='pam' AND kind<>'session' AND user_id IS NOT NULL
+ GROUP BY user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,
+          source,kind,result,service,source_ip,date_bin('5 minutes',occurred_at,timestamptz '2000-01-01 00:00:00+00');

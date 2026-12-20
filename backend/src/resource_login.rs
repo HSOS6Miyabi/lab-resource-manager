@@ -19,6 +19,7 @@ use tokio::sync::Semaphore;
 const FIELDS: &[&str] = &[
     "id",
     "occurred_at",
+    "occurrences",
     "user_id",
     "username",
     "resource_id",
@@ -156,26 +157,49 @@ pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, 
         let result = if allowed { "allowed" } else { "denied" };
         let operation = async {
             let mut tx = pool.begin().await?;
-            sqlx::query("INSERT INTO resource_login_events
-                (occurred_at,user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,source,kind,result,service)
-                SELECT $7,u.id,u.username,
+            if source=="pam" && user.is_some() {
+                sqlx::query("SELECT pg_advisory_xact_lock(73249,($1::bigint % 2147483647)::int)")
+                    .bind(resource).execute(&mut *tx).await?;
+                let updated=sqlx::query("UPDATE resource_login_events e SET occurrences=e.occurrences+1,
+                    first_occurred_at=least(coalesce(e.first_occurred_at,e.occurred_at),$5),
+                    occurred_at=greatest(e.occurred_at,$5)
+                    WHERE e.id=(SELECT h.id FROM resource_login_events h
+                     JOIN users u ON u.id=h.user_id JOIN resources r ON r.id=h.resource_id
+                     WHERE h.resource_id=$1 AND h.user_id=$2 AND h.kind=$3 AND h.result=$4
+                       AND h.first_occurred_at IS NOT NULL AND h.source='pam' AND h.event_id IS NULL AND h.service='pam' AND h.source_ip IS NULL
+                       AND h.username=u.username AND h.resource_name=r.name AND h.resource_kind=r.kind
+                       AND h.user_department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id)
+                       AND h.user_lab_id IS NOT DISTINCT FROM u.lab_id
+                       AND h.occurred_at >= $5::timestamptz-interval '5 minutes'
+                       AND coalesce(h.first_occurred_at,h.occurred_at)>$5::timestamptz-interval '5 minutes'
+                       AND least(coalesce(h.first_occurred_at,h.occurred_at),$5)>=u.resource_log_scope_since
+                       AND NOT EXISTS(SELECT 1 FROM resource_departments rd WHERE rd.resource_id=h.resource_id
+                           AND rd.department_id=h.user_department_id AND rd.resource_log_associated_since>least(coalesce(h.first_occurred_at,h.occurred_at),$5))
+                     ORDER BY h.occurred_at DESC,h.id DESC LIMIT 1 FOR UPDATE OF h)")
+                    .bind(resource).bind(user).bind(phase).bind(result).bind(occurred_at)
+                    .execute(&mut *tx).await?;
+                if updated.rows_affected()==1 {return tx.commit().await;}
+            }
+            let event:Option<i64>=sqlx::query_scalar("INSERT INTO resource_login_events
+                (occurred_at,first_occurred_at,user_id,username,user_department_id,user_lab_id,resource_id,resource_name,resource_kind,source,kind,result,service)
+                SELECT $7,$7,u.id,u.username,
                   CASE WHEN u.resource_log_scope_since <= $7::timestamptz THEN lab_membership(u.role,u.department_id) END,
                   CASE WHEN u.resource_log_scope_since <= $7::timestamptz THEN u.lab_id END,
                   r.id,r.name,r.kind,$2,$3,$4,$5
-                FROM resources r LEFT JOIN users u ON u.id=$6 WHERE r.id=$1")
+                FROM resources r LEFT JOIN users u ON u.id=$6 WHERE r.id=$1 RETURNING id")
                 .bind(resource).bind(source).bind(phase).bind(result).bind(service).bind(user).bind(occurred_at)
-                .execute(&mut *tx).await?;
+                .fetch_optional(&mut *tx).await?;
             // Keep the old audit report compatible; retention uses the same
             // time cutoff for this precise legacy PAM action family only.
             if source == "pam" {
-                sqlx::query("INSERT INTO audit(actor_id,action,target) VALUES($1,$2,$3)")
+                sqlx::query("INSERT INTO audit(actor_id,action,target,login_event_id) VALUES($1,$2,$3,$4)")
                     .bind(if allowed { user } else { None })
                     .bind(if allowed {
                         "host.pam.allowed"
                     } else {
                         "host.pam.denied"
                     })
-                    .bind(resource.to_string())
+                    .bind(resource.to_string()).bind(event)
                     .execute(&mut *tx)
                     .await?;
             }
@@ -268,17 +292,25 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
             }
         }
     }
+    query.push("), history AS NOT MATERIALIZED (SELECT * FROM resource_history");
+    if let Scope::Mine(uid)=scope {
+        query.push(" UNION ALL SELECT -a.id,a.occurred_at,u.id,u.username,a.department_id,NULL::bigint,NULL::bigint,
+            '资源中心','portal','portal','login','success',a.action,NULL::inet,a.occurrences,a.first_occurred_at
+            FROM audit_history a JOIN users u ON u.id=a.actor_id
+            WHERE a.action IN ('auth.login','auth.passkey.login','sso.login') AND a.actor_id=")
+            .push_bind(uid).push(" AND a.occurred_at>=now()-make_interval(days=>(SELECT days FROM resource_login_retention WHERE id=1))");
+    }
     query
         .push("), filtered AS MATERIALIZED (SELECT e.id,e.")
         .push(sort)
-        .push(" AS sort_key FROM resource_login_events e CROSS JOIN viewer v WHERE true");
+        .push(" AS sort_key FROM history e CROSS JOIN viewer v WHERE true");
     match scope {
         Scope::Mine(_) => {
             query.push(" AND e.user_id=v.id");
         }
         Scope::Administrator(sc) if sc.department().is_some() => {
             query.push(" AND e.user_department_id=v.department_id
-              AND EXISTS(SELECT 1 FROM resource_departments rd WHERE rd.resource_id=e.resource_id AND rd.department_id=v.department_id AND rd.resource_log_associated_since<=e.occurred_at)
+              AND EXISTS(SELECT 1 FROM resource_departments rd WHERE rd.resource_id=e.resource_id AND rd.department_id=v.department_id AND rd.resource_log_associated_since<=coalesce(e.first_occurred_at,e.occurred_at))
               AND EXISTS(SELECT 1 FROM users u WHERE u.id=e.user_id AND u.department_id=v.department_id AND u.state<>'deleted'");
             if sc.lab().is_some() {
                 query.push(" AND e.user_lab_id=v.lab_id AND u.lab_id=v.lab_id AND u.role='member'");
@@ -340,10 +372,10 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
             }
             "source" | "kind" | "result" | "resource_kind" => {
                 let options = match field {
-                    "source" => &["pam", "sso_gate"][..],
-                    "kind" => &["session", "authentication", "authorization"][..],
+                    "source" => &["pam", "sso_gate","portal"][..],
+                    "kind" => &["session", "authentication", "authorization","login"][..],
                     "result" => &["success", "allowed", "denied"][..],
-                    "resource_kind" => &["server", "application"][..],
+                    "resource_kind" => &["server", "application","portal"][..],
                     _ => unreachable!("validated enum field"),
                 };
                 if !options.contains(&value.as_str()) {
@@ -375,7 +407,7 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
       .push(",id DESC LIMIT ").push_bind(page_size).push(" OFFSET ").push_bind((page-1)*page_size)
       .push(") SELECT jsonb_build_object('items',COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
-            'id',e.id,'occurred_at',e.occurred_at,'user_id',e.user_id,'username',e.username,
+            'id',e.id,'occurred_at',e.occurred_at,'occurrences',e.occurrences,'first_occurred_at',coalesce(e.first_occurred_at,e.occurred_at),'user_id',e.user_id,'username',e.username,
             'real_name',(SELECT person.real_name FROM users person WHERE person.id=e.user_id),
             'has_avatar',").push(if cfg!(feature="services") {
                 "EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=e.user_id)"
@@ -383,7 +415,7 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
             'resource_id',e.resource_id,'resource_name',e.resource_name,'resource_kind',e.resource_kind,
             'source',e.source,'kind',e.kind,'result',e.result,'service',e.service,'source_ip',host(e.source_ip))
              ORDER BY p.sort_key").push(order).push(",p.id DESC)
-        FROM picked p JOIN resource_login_events e ON e.id=p.id),'[]'::jsonb),
+        FROM picked p JOIN history e ON e.id=p.id),'[]'::jsonb),
         'total',(SELECT count(*) FROM filtered)) WHERE EXISTS(SELECT 1 FROM viewer)");
     let mut result: Value = query
         .build_query_scalar()

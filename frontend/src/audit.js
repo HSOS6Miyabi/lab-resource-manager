@@ -21,6 +21,8 @@ export function targetLabel(_, row) {
 export function auditDetails(row) {
   const fields = [
     ["时间", esc(new Date(row.occurred_at).toLocaleString("zh-CN", {hour12:false}))],
+    ["次数", esc(String(row.occurrences || 1))],
+    ...(row.occurrences>1 ? [["首次时间",esc(new Date(row.first_occurred_at).toLocaleString("zh-CN",{hour12:false}))]] : []),
     ["操作人", actorLabel(null,row)],
     ["操作", actionLabel(null,row)],
     ["操作对象", targetLabel(null,row)],

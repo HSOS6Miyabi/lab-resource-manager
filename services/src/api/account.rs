@@ -67,7 +67,7 @@ async fn issue(
     if kind!="reset" {
         let revision:i64=sqlx::query_scalar("SELECT email_revision FROM users WHERE id=$1 AND coalesce(email,'')=$2 AND state='active'")
             .bind(uid).bind(prior).fetch_one(&s.pool).await.map_err(db)?;
-        return s.send_verification("account",uid,address,revision,&format!("{}/#verify_email=",s.origin)).await;
+        return s.send_verification(if kind=="initial" {"initial"} else {"account"},uid,address,revision,&format!("{}/#verify_email=",s.origin)).await;
     }
     let cfg: SmtpConfig = s.setting("smtp").await?.ok_or(ServiceError::Config)?;
     let _ = Mailer::new(&cfg)?;
@@ -167,7 +167,7 @@ pub(super) async fn verify(State(s): State<ServiceState>, Json(v): Json<TokenIn>
         super::application_mail::confirm(&s,proof.id,&proof.address).await?;
         return Ok(Json(json!({"ok":true})));
     }
-    if proof.purpose!="account" {return Err(bad());}
+    if proof.purpose!="account" && proof.purpose!="initial" {return Err(bad());}
     let mut tx = s.pool.begin().await?;
     let uid=proof.id;
     let addr=proof.address;

@@ -81,9 +81,9 @@ impl Dataset {
  #[cfg(not(feature = "services"))]
  "to_jsonb(t)",UF),Self::Groups=>("(SELECT g.*,i.gid_number AS directory_gid,coalesce(i.gid_number,g.posix_gid) AS effective_gid FROM public_resource_groups g LEFT JOIN directory_group_imports i ON i.group_id=g.id)","to_jsonb(t)||jsonb_build_object('user_ids',ARRAY(SELECT user_id FROM group_members m WHERE m.group_id=t.id ORDER BY user_id),'resource_ids',ARRAY(SELECT resource_id FROM group_grants g WHERE g.group_id=t.id ORDER BY resource_id))",&["id","name","description","department_id","department_name","posix_gid"]),
  Self::Resources|Self::MyResources=>("public_resources","to_jsonb(t)",RF),Self::Labs=>("labs","to_jsonb(t)",&["id","name","display_order","active","department_id","department_name"]),
- Self::Audit=>("audit",if cfg!(feature="services") {
+ Self::Audit=>("audit_history",if cfg!(feature="services") {
    "to_jsonb(t)||jsonb_build_object('actor_has_avatar', t.actor_username IS NOT NULL AND EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=t.actor_id))"
- } else { "to_jsonb(t)" },&["id","occurred_at","actor_id","action","target","department_id","actor_display","actor_name","actor_username","action_label","target_name","target_kind","department_name"])}
+ } else { "to_jsonb(t)" },&["id","occurred_at","occurrences","actor_id","action","target","department_id","actor_display","actor_name","actor_username","action_label","target_name","target_kind","department_name"])}
     }
     // Only call this after the field was checked against spec's static whitelist.
     fn col(self, k: &str) -> String {
