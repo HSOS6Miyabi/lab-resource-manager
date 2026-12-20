@@ -14,10 +14,16 @@ db() {
 }
 # Original Compose API is stopped before here and the provider smoke has exited.
 test "$(db postgres -c "SELECT count(*) FROM pg_stat_activity WHERE datname='lab' AND backend_type='client backend'")" = 0
+# TimescaleDB's own 2.29.1 template test stops the source scheduler without
+# setting restoring mode. Preserve exact trigger semantics and do it only
+# for these two disposable sources, not for a cluster or live service.
+db lab -c 'SELECT _timescaledb_functions.stop_background_workers()'
 db postgres -c 'CREATE DATABASE lab_perf_seed TEMPLATE lab'
 db lab_perf_seed < "$root/backend/tests/compact_receipts_perf_seed.sql"
+db lab_perf_seed -c 'SELECT _timescaledb_functions.stop_background_workers()'
 for name in lab_perf_a1 lab_perf_b1 lab_perf_b2 lab_perf_a2; do
   db postgres -c "CREATE DATABASE $name TEMPLATE lab_perf_seed"
+  db "$name" -c 'SELECT _timescaledb_functions.stop_background_workers()'
   case "$name" in
     lab_perf_a*) variant=old; db "$name" < "$root/backend/tests/compact_receipts_perf_old.sql";;
     lab_perf_b*) variant=new;;
