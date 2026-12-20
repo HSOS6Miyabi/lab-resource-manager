@@ -51,7 +51,7 @@ SQL
     cat "$root/backend/src/$schema"
   done
   cat "$root/sso/schema.sql" "$root/backend/src/samba_sid.sql" "$root/backend/src/resource_login.sql" \
-      "$root/backend/src/log_hypertables.sql" "$root/deploy/directory_profiles.sql"
+      "$root/backend/src/log_hypertables.sql" "$root/services/src/api/schema.sql" "$root/deploy/directory_profiles.sql"
   printf '%s\n' 'COMMIT;'
 } | db lab_provider_bytes
 git -C "$root" show "$old:sso/provider/provider.sql" | db lab_provider_bytes
