@@ -83,7 +83,7 @@ impl Dataset {
  Self::Resources|Self::MyResources=>("public_resources","to_jsonb(t)",RF),Self::Labs=>("labs","to_jsonb(t)",&["id","name","display_order","active","department_id","department_name"]),
  Self::Audit=>("audit_history",if cfg!(feature="services") {
    "to_jsonb(t)||jsonb_build_object('actor_has_avatar', t.actor_username IS NOT NULL AND EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=t.actor_id))"
- } else { "to_jsonb(t)" },&["id","occurred_at","occurrences","actor_id","action","target","department_id","actor_display","actor_name","actor_username","action_label","target_name","target_kind","department_name"])}
+ } else { "to_jsonb(t)" },&["id","occurred_at","occurrences","actor_id","action","target","department_id","actor_display","actor_name","actor_username","action_label","target_name","target_kind","department_name","source_ip","service"])}
     }
     // Only call this after the field was checked against spec's static whitelist.
     fn col(self, k: &str) -> String {
@@ -236,7 +236,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
                 .push_bind(uid.ok_or_else(Error::unauth)?);
         }
         Dataset::MyResources => {
-            q.push(" AND t.active AND EXISTS(SELECT 1 FROM effective_grants e WHERE e.resource_id=t.id AND e.user_id=").push_bind(uid.ok_or_else(Error::unauth)?).push(")");
+            q.push(" AND t.active AND EXISTS(SELECT 1 FROM (SELECT user_id,resource_id FROM effective_grants UNION ALL SELECT user_id,resource_id FROM provider_catalog_grants) e WHERE e.resource_id=t.id AND e.user_id=").push_bind(uid.ok_or_else(Error::unauth)?).push(")");
         }
         _ => {}
     }
@@ -377,7 +377,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         }
         if matches!(d,Dataset::Audit) {
             for word in t.split_whitespace().take(12) {
-                q.push(" AND strpos(lower(concat_ws(' ',t.actor_display,t.action,t.action_label,t.target_kind,t.target_name,t.target,t.department_name,
+                q.push(" AND strpos(lower(concat_ws(' ',t.actor_display,t.action,t.action_label,t.target_kind,t.target_name,t.target,t.department_name,t.source_ip,t.service,
                  CASE WHEN t.action LIKE 'host.pam.%' THEN 'Linux PAM' WHEN t.action IN ('auth.login','auth.passkey.login','sso.login') THEN '资源中心 门户 本人账号' END)),lower(")
                     .push_bind(word.to_owned()).push("))>0");
             }

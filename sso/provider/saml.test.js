@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createPrivateKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import {
+  createPrivateKey,
+  generateKeyPairSync,
+  randomBytes,
+  sign,
+} from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { inflateRawSync, deflateRawSync } from "node:zlib";
 import saml from "samlify";
@@ -83,11 +88,13 @@ test("SAML signs and verifies responses and rejects an unregistered callback", a
   const url = new URL(request.context);
   const req = { method: "GET", query: Object.fromEntries(url.searchParams) };
   const parsed = await fed.parse(req);
+  const picture =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1cAAAAASUVORK5CYII=";
   const response = await fed.sign(parsed, {
     username: "alice",
     email: "alice@example.test",
     uid_number: 1234,
-    picture: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1cAAAAASUVORK5CYII=",
+    picture,
   });
   const xml = Buffer.from(response.context, "base64").toString();
   assert.ok(
@@ -100,7 +107,7 @@ test("SAML signs and verifies responses and rejects an unregistered callback", a
     body: { SAMLResponse: response.context },
   });
   assert.equal(result.extract.nameID, "alice");
-  assert.ok(xml.includes("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1cAAAAASUVORK5CYII="));
+  assert.ok(xml.includes(picture));
   assert.equal((xml.match(/<ds:Signature xmlns:ds=/g) || []).length, 2);
   const altered = Buffer.from(
     xml.replace("alice@example.test", "other@example.test"),
@@ -133,7 +140,6 @@ test("SAML signs and verifies responses and rejects an unregistered callback", a
   await assert.rejects(() => fed.parse(bad));
 
   const records = [];
-  const picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1cAAAAASUVORK5CYII=";
   const user = { user_id: 42, username: "alice", email: "alice@example.test", uid_number: 1234, picture };
   const listener = createServer(server({
     issuer,

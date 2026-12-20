@@ -277,3 +277,16 @@ export const mailTypes = [
   ["email_verification", "邮箱验证"],
   ["password_reset", "密码重置"],
 ];
+
+export function safeUrl(s) {
+  try {
+    const u = new URL(s);
+    return ["https:", "http:"].includes(u.protocol) &&
+      !u.username &&
+      !u.password
+      ? u.href
+      : null;
+  } catch {
+    return null;
+  }
+}

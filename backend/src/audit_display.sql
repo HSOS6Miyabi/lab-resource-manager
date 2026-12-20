@@ -1,6 +1,6 @@
 (
 SELECT a.id, a.occurred_at,a.occurrences,a.first_occurred_at, a.actor_id, a.action, a.target, a.department_id,
-       d.name AS department_name,
+       d.name AS department_name,host(login.source_ip) AS source_ip,login.service,
        person.real_name AS actor_name, person.username AS actor_username,
        coalesce(nullif(concat_ws(' ',person.real_name,person.username),''),
                 CASE WHEN a.actor_id IS NULL THEN '未记录操作人' ELSE '账号 #' || a.actor_id END) AS actor_display,
@@ -20,6 +20,8 @@ SELECT a.id, a.occurred_at,a.occurrences,a.first_occurred_at, a.actor_id, a.acti
          WHEN '服务' THEN CASE a.target WHEN 'smtp' THEN '邮件服务' WHEN 'ldap' THEN 'LDAP 目录' ELSE a.target END
        END AS target_name
 FROM audit_history a
+LEFT JOIN audit original ON original.id=a.id
+LEFT JOIN resource_login_events login ON login.id=original.login_event_id
 LEFT JOIN (VALUES
   ('host.session.open','打开主机会话','资源',NULL),
   ('app.check.allowed','应用授权检查通过','资源',NULL),

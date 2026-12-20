@@ -386,7 +386,9 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         field("instructions", "使用说明", {
           type: "textarea",
           value: v.instructions,
-          help: "仅对获授权成员显示，例如主机地址、端口和连接步骤。",
+          help: applicationOnly
+            ? "向已授权成员说明如何登录和使用应用。请在接入配置中填写回调地址。"
+            : "仅对获授权成员显示，例如主机地址、端口和连接步骤。",
         });
     if (k === "groups") {
       const global = isGlobalAdmin(actor);

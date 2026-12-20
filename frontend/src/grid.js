@@ -3,7 +3,7 @@ import { invitationUrl } from "./app-location.js";
 import { actorLabel, actionLabel, targetLabel } from "./audit.js";
 import { pageSize, pager, updatePager } from "./pagination.js";
 import { personCell } from "./person-cell.js";
-import { api, arr, esc, button, badge, empty, icon, levels } from "./ui.js";
+import { api, arr, esc, safeUrl, button, badge, empty, icon, levels } from "./ui.js";
 const col = (key, label, opt = {}) => ({ key, label, ...opt }),
   opts = (o) => Object.entries(o),
   lookup = (o, k) => o[k] || k;
@@ -174,7 +174,7 @@ const defs = {
       col("from","起始时间",{datetime:true}),col("to","截止时间",{datetime:true}),
       col("category","操作类别",{options:opts({portal:"门户登录",pam:"PAM 检查",session:"服务器会话",oidc:"OIDC",oauth2:"OAuth2",saml:"SAML",gate:"应用授权检查",admin:"管理操作"})}),
       al.actor,al.act,col("target_kind","对象类型",{options:["账号","服务器","应用","课题组","用户组","LDAP 用户组","部门","申请","邀请链接","系统设置","通行密钥","服务","附件","SSH 公钥"].map(x=>[x,x])}),
-      al.tgt,col("min_occurrences","最少次数",{numeric:true}),
+      al.tgt,col("source_ip","来源 IP"),col("service","服务"),col("min_occurrences","最少次数",{numeric:true}),
     ],
     name: "审计记录",
   },
@@ -271,8 +271,13 @@ function rowActions(k, o, readonly, labAdmin) {
     return '<span class="muted">仅可查看</span>';
   }
   if (k === "audit") return button("audit-detail", "详情", "ghost", at);
-  if (k === "mine" || k === "memberApps")
-    return button("resource-details", "使用说明", "secondary", at);
+  if (k === "mine" || k === "memberApps") {
+    const href = safeUrl(o.url);
+    const open = k !== "memberApps" ? "" : href
+      ? '<a class="primary" target="_blank" rel="noopener noreferrer" href="' + esc(href) + '">打开应用</a>'
+      : '<span class="muted">未设置访问地址</span>';
+    return open + button("resource-details", "使用说明", "secondary", at);
+  }
   return (
     button("edit-" + k, "编辑", "secondary", at) +
     (k === "resources" ? button("manage-files", "附件", "secondary", at) : "") +

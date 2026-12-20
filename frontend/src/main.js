@@ -32,6 +32,7 @@ import {
   val,
   failure,
   flash,
+  safeUrl,
   checkedAttrs,
 } from "./ui.js";
 import {
@@ -452,18 +453,7 @@ function summaryCounts(v) {
     "</dl>"
   );
 }
-function safeUrl(s) {
-  try {
-    const u = new URL(s);
-    return ["https:", "http:"].includes(u.protocol) &&
-      !u.username &&
-      !u.password
-      ? u.href
-      : null;
-  } catch {
-    return null;
-  }
-}
+
 function wireDownloads(now) {
   if (now !== seq) return;
   document.querySelectorAll("[data-resource-files]").forEach((target) => {
@@ -701,7 +691,7 @@ document.addEventListener("click", async (e) => {
           (href
             ? '<a class="primary" href="' +
               esc(href) +
-              '" target="_blank" rel="noopener noreferrer">打开资源</a>'
+              '" target="_blank" rel="noopener noreferrer">' + (rec.kind === "application" ? "打开应用" : "打开资源") + "</a>"
             : "") +
           (a === "resource-details"
             ? '<section><h3>资源附件</h3><button class="secondary" data-resource-files="' +

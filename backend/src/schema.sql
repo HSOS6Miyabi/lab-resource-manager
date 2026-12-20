@@ -262,3 +262,9 @@ CREATE OR REPLACE VIEW effective_grants AS
  UNION SELECT ga.user_id,ga.resource_id FROM group_resource_access ga JOIN users u ON u.id=ga.user_id
  WHERE NOT u.require_verified_email OR u.email_verified;
 ALTER TABLE applications ADD COLUMN IF NOT EXISTS approved_profile jsonb;
+DO $$
+BEGIN
+ IF to_regclass('public.provider_catalog_grants') IS NULL THEN
+   CREATE VIEW public.provider_catalog_grants AS SELECT NULL::bigint AS user_id,NULL::bigint AS resource_id WHERE false;
+ END IF;
+END $$;
