@@ -543,6 +543,14 @@ pub async fn user_grants(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>
     tx.commit().await?;
     Ok(ok())
 }
+fn lab_display_order(v: &Value) -> Result<Option<i32>, Error> {
+    v.get("display_order").map(|n| {
+        n.as_i64().filter(|n| (0..=999999).contains(n))
+            .map(|n| n as i32)
+            .ok_or_else(|| Error::bad("显示顺序须为 0 到 999999 之间的整数"))
+    }).transpose()
+}
+
 pub async fn create_lab(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let scope = management_scope(&s, &h).await?;
     let who = scope.actor();
@@ -551,11 +559,12 @@ pub async fn create_lab(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let dep = crate::management::new_dep(scope, &v)?
         .ok_or_else(|| Error::bad("请选择课题组所属部门"))?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO labs(name,active,department_id) VALUES($1,$2,$3) RETURNING id",
+        "INSERT INTO labs(name,active,department_id,display_order) VALUES($1,$2,$3,$4) RETURNING id",
     )
     .bind(txt(&v, "name", 160)?)
     .bind(v["active"].as_bool().unwrap_or(true))
     .bind(dep)
+    .bind(lab_display_order(&v)?.unwrap_or(100))
     .fetch_one(&mut *tx)
     .await?;
     audit(&mut tx, Some(who), "lab.created", id).await?;
@@ -571,7 +580,7 @@ pub async fn patch_lab(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, 
     let mut tx = s.pool.begin().await?;
     crate::management::check_actor(&mut tx, scope).await?;
     crate::management::target(&mut tx, scope, "labs", id).await?;
-    sqlx::query("UPDATE labs SET name=COALESCE($1,name),active=COALESCE($2,active) WHERE id=$3 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["active"].as_bool()).bind(id).fetch_one(&mut *tx).await?;
+    sqlx::query("UPDATE labs SET name=COALESCE($1,name),active=COALESCE($2,active),display_order=COALESCE($4,display_order) WHERE id=$3 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["active"].as_bool()).bind(id).bind(lab_display_order(&v)?).fetch_one(&mut *tx).await?;
     audit(&mut tx, Some(who), "lab.updated", id).await?;
     tx.commit().await?;
     Ok(ok())

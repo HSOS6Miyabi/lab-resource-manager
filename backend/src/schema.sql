@@ -1,4 +1,5 @@
 CREATE TABLE IF NOT EXISTS labs(id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL UNIQUE,active BOOLEAN NOT NULL DEFAULT true);
+ALTER TABLE labs ADD COLUMN IF NOT EXISTS display_order INTEGER NOT NULL DEFAULT 100 CHECK(display_order BETWEEN 0 AND 999999);
 CREATE TABLE IF NOT EXISTS users(id BIGSERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT, email TEXT, real_name TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('admin','member')), state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','disabled','deleted')), lab_id BIGINT REFERENCES labs(id), student_level TEXT, expires_on DATE, shell TEXT, uid_number BIGINT UNIQUE CHECK(uid_number BETWEEN 1 AND 4294967294), gid_number BIGINT CHECK(gid_number BETWEEN 1 AND 4294967294), home_directory TEXT, migrated BOOLEAN NOT NULL DEFAULT false, email_verified BOOLEAN NOT NULL DEFAULT false, password_changed BOOLEAN NOT NULL DEFAULT false, created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (lower(email)) WHERE state<>'deleted';
 CREATE SEQUENCE IF NOT EXISTS lab_uid_numbers MINVALUE 1000000 MAXVALUE 4294967294 START 1000000;

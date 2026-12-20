@@ -80,7 +80,7 @@ impl Dataset {
  "to_jsonb(t)||jsonb_build_object('has_avatar',EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=t.id))",
  #[cfg(not(feature = "services"))]
  "to_jsonb(t)",UF),Self::Groups=>("(SELECT g.*,i.gid_number AS directory_gid,coalesce(i.gid_number,g.posix_gid) AS effective_gid FROM public_resource_groups g LEFT JOIN directory_group_imports i ON i.group_id=g.id)","to_jsonb(t)||jsonb_build_object('user_ids',ARRAY(SELECT user_id FROM group_members m WHERE m.group_id=t.id ORDER BY user_id),'resource_ids',ARRAY(SELECT resource_id FROM group_grants g WHERE g.group_id=t.id ORDER BY resource_id))",&["id","name","description","department_id","department_name","posix_gid"]),
- Self::Resources|Self::MyResources=>("public_resources","to_jsonb(t)",RF),Self::Labs=>("labs","to_jsonb(t)",&["id","name","active","department_id","department_name"]),
+ Self::Resources|Self::MyResources=>("public_resources","to_jsonb(t)",RF),Self::Labs=>("labs","to_jsonb(t)",&["id","name","display_order","active","department_id","department_name"]),
  Self::Audit=>("audit",if cfg!(feature="services") {
    "to_jsonb(t)||jsonb_build_object('actor_has_avatar', t.actor_username IS NOT NULL AND EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=t.actor_id))"
  } else { "to_jsonb(t)" },&["id","occurred_at","actor_id","action","target","department_id","actor_display","actor_name","actor_username","action_label","target_name","target_kind","department_name"])}
@@ -149,12 +149,13 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
     };
     let n = parse("page", 1, 100_000)?;
     let lim = parse("page_size", 50, 500)?;
-    let direction = match p.get("order").map(String::as_str).unwrap_or("desc") {
+    let labs = matches!(d, Dataset::Labs);
+    let direction = match p.get("order").map(String::as_str).unwrap_or(if labs { "asc" } else { "desc" }) {
         "asc" => " ASC NULLS LAST",
         "desc" => " DESC NULLS LAST",
         _ => return Err(Error::bad("排序方向无效")),
     };
-    let sort = p.get("sort").map(String::as_str).unwrap_or("id");
+    let sort = p.get("sort").map(String::as_str).unwrap_or(if labs { "display_order" } else { "id" });
     if !fields.contains(&sort) {
         return Err(Error::bad("不支持这个排序字段"));
     }
@@ -163,7 +164,12 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
     }
     // Filter and count typed projection keys only; serialize the limited page, never the entire table.
     let mut q = QueryBuilder::<Postgres>::new("WITH filtered AS MATERIALIZED (SELECT t.id,");
-    q.push(d.col(sort))
+    let sort_key = match (d, sort) {
+        (Dataset::Labs, "display_order") => "ROW(t.display_order,t.name,t.id)".to_owned(),
+        (Dataset::Users, "lab_name") => "(SELECT ROW(l.display_order,l.name,l.id) FROM labs l WHERE l.id=t.lab_id)".to_owned(),
+        _ => d.col(sort),
+    };
+    q.push(sort_key)
         .push(" AS sk FROM ")
         .push(if matches!(d,Dataset::Audit) && (p.contains_key("q") ||
             !matches!(sort,"id"|"occurred_at") || p.keys().any(|k|k.starts_with("filter.") && k!="filter.department_id")) {

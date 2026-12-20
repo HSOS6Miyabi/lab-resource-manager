@@ -1079,6 +1079,7 @@ document.addEventListener("submit", async (e) => {
         delete o._confirm_group_scope;
         Object.assign(o, groupMutation(f, !!n));
       }
+      if (k === "labs") o.display_order = Number(o.display_order);
       if (k === "labs" && o.department_id)
         o.department_id = Number(o.department_id);
       if (k === "labs" && o.department_id === "") delete o.department_id;

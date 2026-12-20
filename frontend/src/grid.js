@@ -131,7 +131,7 @@ const defs = {
   },
   labs: {
     path: "/admin/labs",
-    cols: [al.name, al.dept, al.active, al.id],
+    cols: [col("display_order", "显示顺序", { numeric: true }), al.name, al.dept, al.active, al.id],
     name: "课题组",
   },
   applications: {
@@ -264,8 +264,10 @@ export class DataGrid extends HTMLElement {
     if (!this.def) return;
     this.page = 1;
     this.size = pageSize();
-    this.sort = "id";
-    this.order = "desc";
+    this.defaultSort = k === "labs" ? "display_order" : "id";
+    this.defaultOrder = k === "labs" ? "asc" : "desc";
+    this.sort = this.defaultSort;
+    this.order = this.defaultOrder;
     this.search = "";
     this.filters = {};
     this.generation = 0;
@@ -324,8 +326,8 @@ export class DataGrid extends HTMLElement {
       a.set("view_department", this.department || "all");
     for (const [k, v] of Object.entries(this.filters))
       if (v) a.set(qsPrefix + k, v);
-    if (this.sort !== "id") a.set("t_sort", this.sort);
-    if (this.order !== "desc") a.set("t_order", this.order);
+    if (this.sort !== this.defaultSort) a.set("t_sort", this.sort);
+    if (this.order !== this.defaultOrder) a.set("t_order", this.order);
     if (this.page !== 1) a.set("t_page", this.page);
     history.replaceState(null, "", p + (a.size ? "?" + a : ""));
   }
@@ -479,8 +481,8 @@ export class DataGrid extends HTMLElement {
         this.filters = {};
         this.department = String(this.departmentScope?.defaultId || "");
         this.page = 1;
-        this.sort = "id";
-        this.order = "desc";
+        this.sort = this.defaultSort;
+        this.order = this.defaultOrder;
         this.build();
         this.querySelector(".clear-grid").focus({ preventScroll: true });
         this.apply();

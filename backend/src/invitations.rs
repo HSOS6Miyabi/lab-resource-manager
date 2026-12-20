@@ -69,7 +69,7 @@ pub async fn resolve(
     throttle(&s, format!("invite:{}", ip.ip()), 180, 60)?;
     let mut tx = s.pool.begin().await?;
     let (_, dep, name, exp, lab) = checked(&mut tx, v["token"].as_str()).await?;
-    let labs:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name) FROM labs WHERE active AND department_id=$1 AND ($2::bigint IS NULL OR id=$2) ORDER BY name,id").bind(dep).bind(lab).fetch_all(&mut *tx).await?;
+    let labs:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name) FROM labs WHERE active AND department_id=$1 AND ($2::bigint IS NULL OR id=$2) ORDER BY display_order,name,id").bind(dep).bind(lab).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"department_id":dep,"department_name":name,"lab_id":lab,"labs":labs,"expires_at":exp}),
@@ -102,6 +102,6 @@ pub async fn preference(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
 }
 pub async fn member_labs(State(s): State<App>, h: HeaderMap) -> R {
     let (id, _) = actor(&s, &h).await?;
-    let labs:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',l.id,'name',l.name) FROM labs l JOIN users u ON l.department_id = lab_membership(u.role,u.department_id) WHERE u.id=$1 AND l.active ORDER BY l.name,l.id").bind(id).fetch_all(&s.pool).await?;
+    let labs:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',l.id,'name',l.name) FROM labs l JOIN users u ON l.department_id = lab_membership(u.role,u.department_id) WHERE u.id=$1 AND l.active ORDER BY l.display_order,l.name,l.id").bind(id).fetch_all(&s.pool).await?;
     Ok(list(labs))
 }
