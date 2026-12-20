@@ -5,8 +5,8 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { server } from "./server.js";
 
-for (const dsm of [false, true])
-test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM" : "standard"), async (t) => {
+for (const [dsm, profileScope] of [[false,true], [true,true], [false,false]])
+test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM" : profileScope ? "OpenList" : "without profile"), async (t) => {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = {
     ...privateKey.export({ format: "jwk" }),
@@ -112,7 +112,7 @@ test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM
     client_id: "client",
     redirect_uri: callback,
     response_type: "code",
-    scope: "openid email profile",
+    scope: profileScope ? "openid profile email" : "openid email",
     state: "state1",
     nonce: "nonce1",
     code_challenge: challenge,
@@ -194,6 +194,8 @@ test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM
     Buffer.from(data.id_token.split(".")[1], "base64url"),
   );
   assert.equal(claims.sub, user.subject);
+  assert.equal(claims.preferred_username, profileScope ? "alice" : undefined);
+  assert.equal(claims.picture, undefined);
   assert.equal(claims.dsm_username, dsm ? "Alice@directory.example.test" : undefined);
   assert.equal(claims.nonce, "nonce1");
   assert.equal(claims.iss, issuer);
@@ -204,7 +206,8 @@ test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM
   assert.equal(info.status, 200);
   const profile = await info.json();
   assert.equal(profile.email, user.email);
-  assert.equal(profile.picture, user.picture);
+  assert.equal(profile.picture, profileScope ? user.picture : undefined);
+  assert.equal(profile.preferred_username, profileScope ? "alice" : undefined);
   assert.equal(profile.dsm_username, dsm ? "Alice@directory.example.test" : undefined);
   assert.equal((await exchange()).status, 400);
 });

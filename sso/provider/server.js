@@ -57,7 +57,7 @@ export function server({
       introspection: { enabled: true },
     },
     claims: {
-      openid: ["sub", "dsm_username"],
+      openid: ["sub", "dsm_username", "preferred_username"],
       profile: ["name", "preferred_username", "given_name", "family_name", "picture"],
       email: ["email", "email_verified"],
     },
@@ -70,14 +70,14 @@ export function server({
       return {
         accountId: sub,
         portalUserId: u.user_id,
-        claims: async () => ({
+        claims: async (_use, scope) => ({
           sub,
           ...(directory ? {
             dsm_username: directory.directory_domain
               ? `${u.username}@${directory.directory_domain}`
               : u.username,
           } : {}),
-          preferred_username: u.username.toLowerCase(),
+          ...(scope.split(" ").includes("profile") ? { preferred_username: u.username.toLowerCase() } : {}),
           name: u.real_name,
           picture: u.picture || undefined,
           given_name: u.username,
