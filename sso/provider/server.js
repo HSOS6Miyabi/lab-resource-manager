@@ -66,13 +66,17 @@ export function server({
       const client = token?.clientId || ctx.oidc.client?.clientId;
       const u = await account(client, { sub });
       if (!u) return;
+      const directory = clients.find(c => c.client_id === client && c.directory_username === true);
       return {
         accountId: sub,
         portalUserId: u.user_id,
         claims: async () => ({
           sub,
-          ...(clients.some(c => c.client_id === client && c.directory_username === true)
-            ? { dsm_username: u.username } : {}),
+          ...(directory ? {
+            dsm_username: directory.directory_domain
+              ? `${u.username}@${directory.directory_domain}`
+              : u.username,
+          } : {}),
           preferred_username: u.username.toLowerCase(),
           name: u.real_name,
           picture: u.picture || undefined,

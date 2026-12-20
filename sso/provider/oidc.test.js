@@ -21,6 +21,7 @@ test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM
   const client = {
     protocol: "oidc",
     directory_username: dsm,
+    directory_domain: "directory.example.test",
     method: dsm ? "client_secret_post" : "client_secret_basic",
     client_id: "client",
     secret,
@@ -193,7 +194,7 @@ test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM
     Buffer.from(data.id_token.split(".")[1], "base64url"),
   );
   assert.equal(claims.sub, user.subject);
-  assert.equal(claims.dsm_username, dsm ? user.username : undefined);
+  assert.equal(claims.dsm_username, dsm ? "Alice@directory.example.test" : undefined);
   assert.equal(claims.nonce, "nonce1");
   assert.equal(claims.iss, issuer);
   assert.deepEqual(records.at(-1), ["client", user.user_id, "oidc", true]);
@@ -204,6 +205,6 @@ test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM
   const profile = await info.json();
   assert.equal(profile.email, user.email);
   assert.equal(profile.picture, user.picture);
-  assert.equal(profile.dsm_username, dsm ? user.username : undefined);
+  assert.equal(profile.dsm_username, dsm ? "Alice@directory.example.test" : undefined);
   assert.equal((await exchange()).status, 400);
 });
