@@ -235,9 +235,9 @@ pub async fn password(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     .fetch_one(&s.pool)
     .await?;
     if migrated {
-        crate::directory::change_password(&username, old, p).await?;
+        let smb = crate::directory::change_password(&username, old, p).await?;
         let mut tx = s.pool.begin().await?;
-        sqlx::query("UPDATE users SET password_changed=true,auth_epoch=auth_epoch+1 WHERE id=$1 AND (migrated OR directory_managed)").bind(id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE users SET password_changed=true,auth_epoch=auth_epoch+1,smb_state=$2 WHERE id=$1 AND (migrated OR directory_managed)").bind(id).bind(smb).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM sessions WHERE user_id=$1")
             .bind(id)
             .execute(&mut *tx)

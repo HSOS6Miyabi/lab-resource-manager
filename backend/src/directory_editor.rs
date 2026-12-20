@@ -138,7 +138,7 @@ async fn save(s: App, h: HeaderMap, id: i64, v: Value, group: bool, password: bo
             req["op"] = json!("password");
             req["password"] = json!(p);
             sqlx::query(
-                "UPDATE users SET password_changed=true,auth_epoch=auth_epoch+1 WHERE id=$1",
+                "UPDATE users SET password_changed=true,auth_epoch=auth_epoch+1,smb_state='unverified' WHERE id=$1",
             )
             .bind(id)
             .execute(&mut *tx)
@@ -388,12 +388,14 @@ pub async fn create(
     sqlx::query("UPDATE users SET home_directory=$2,directory_managed=true,directory_state='provisioned',smb_state='initialized',password_hash=NULL WHERE id=$1")
         .bind(id).bind(changes["homeDirectory"].as_str()).execute(&mut **tx).await?;
     let (domain, rid_base): (Option<String>, i64) =
-        sqlx::query_as("SELECT samba_domain_sid,samba_rid_base FROM settings WHERE id=1 FOR SHARE")
+        sqlx::query_as("SELECT p.prefix,s.samba_rid_base FROM samba_sid_profile p JOIN settings s USING(id) WHERE p.id=1 FOR UPDATE OF p")
             .fetch_one(&mut **tx)
             .await?;
     let initial = profile(tx, id, None).await?;
     let created = ldap(json!({"op":"create","profile":initial,"domain_sid":domain,"rid_base":rid_base,"kind":"user","name":name,"number":uid,"real_name":real,"email":email,"password":password,"changes":changes})).await?;
-    if created["smb"] != "initialized" {
+    let pinned: bool = sqlx::query_scalar("SELECT pin_samba_sid_prefix($1)")
+        .bind(domain.as_deref()).fetch_one(&mut **tx).await?;
+    if !pinned || created["smb"] != "initialized" {
         return Err(unavailable());
     }
     Ok(())

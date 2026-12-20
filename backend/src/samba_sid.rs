@@ -42,7 +42,7 @@ pub async fn migrate(tx: &mut Tx<'_>) -> Result<(), sqlx::Error> {
         };
         let prefix = format!("S-1-5-21-{}-{}-{}", random(), random(), random());
         sqlx::query(
-            "INSERT INTO samba_sid_profile(id,prefix) VALUES(1,$1) ON CONFLICT(id) DO NOTHING",
+            "INSERT INTO samba_sid_profile(id,prefix) SELECT 1,CASE WHEN canonical_samba_domain_sid(samba_domain_sid) THEN samba_domain_sid ELSE $1 END FROM settings WHERE id=1 ON CONFLICT(id) DO NOTHING",
         )
         .bind(prefix)
         .execute(&mut **tx)

@@ -196,7 +196,7 @@ def execute(c, base, req):
     if not changes.keys() <= set(allowed):
         raise ValueError()
     if not group:
-        if "gidNumber" in changes or "sambaPrimaryGroupSID" in changes:
+        if any(k in changes for k in ("gidNumber", "sambaPrimaryGroupSID", "sambaSID")):
             gid=changes.get("gidNumber",first(attrs,"gidNumber"))
             if not isinstance(gid,str) or not re.fullmatch(r"[1-9][0-9]{0,9}",gid):
                 raise ValueError()
@@ -205,6 +205,9 @@ def execute(c, base, req):
                 raise Conflict()
             sid=first({k.lower():v for k,v in groups[0][1].items()},"sambaSID")
             if not sid or changes.get("sambaPrimaryGroupSID",sid)!=sid:
+                raise Conflict()
+            account_sid = changes.get("sambaSID", first(attrs, "sambaSID"))
+            if account_sid and account_sid.rsplit("-", 1)[0] != sid.rsplit("-", 1)[0]:
                 raise Conflict()
             changes["sambaPrimaryGroupSID"]=sid
         profile = portal_changes(req,attrs)

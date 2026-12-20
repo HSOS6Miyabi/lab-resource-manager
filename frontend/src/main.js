@@ -376,6 +376,13 @@ async function wireProfile(now) {
             needs_review: "目录同步待管理员处理",
           }[user.directory_profile_sync] || "未确认",
         ) +
+        (user.directory_managed ? "。SMB 账号状态：" + esc({
+          imported: "已导入，尚未验证共享登录",
+          provider_managed_not_verified: "由目录服务同步密码，尚未验证共享登录",
+          initialized: "已初始化，尚未验证共享登录",
+          disabled: "已禁用",
+          verified: "已验证",
+        }[user.state === "disabled" ? "disabled" : user.smb_state] || "尚未验证") : "") +
         "</p>",
     );
   }
@@ -1217,7 +1224,6 @@ document.addEventListener("submit", async (e) => {
     if (a === "general") {
       await patch("/admin/settings", {
         default_shell: o.default_shell,
-        samba_domain_sid: o.samba_domain_sid?.trim() || null,
         samba_rid_base: Number(o.samba_rid_base),
         linux_home_template: o.linux_home_template?.trim() || null,
         shells: o.shells

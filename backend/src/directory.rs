@@ -243,13 +243,17 @@ pub async fn apply(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     outcome
 }
 
-pub async fn change_password(username: &str, old: &str, new: &str) -> Result<(), Error> {
-    request(
+pub async fn change_password(username: &str, old: &str, new: &str) -> Result<&'static str, Error> {
+    let result = request(
         "change-password",
         json!({"username":username,"current_password":old,"new_password":new}),
     )
-    .await
-    .map(|_| ())
+    .await?;
+    Ok(if result["smb_sync"] == "provider_managed_not_verified" {
+        "provider_managed_not_verified"
+    } else {
+        "unverified"
+    })
 }
 
 pub async fn provision_if_configured(

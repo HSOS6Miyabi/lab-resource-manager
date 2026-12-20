@@ -687,22 +687,11 @@ pub async fn patch_settings(State(s): State<App>, h: HeaderMap, Json(v): J) -> R
         return Err(Error::bad("默认值须为允许的绝对 Shell 路径"));
     }
     if let Some(value) = v.get("samba_domain_sid") {
-        let sid = match value {
-            Value::Null => None,
-            Value::String(s) if s.trim().is_empty() => None,
-            Value::String(s) => {
-                let parts: Vec<_> = s.trim().strip_prefix("S-1-5-21-").unwrap_or("").split('-').collect();
-                if parts.len() != 3 || parts.iter().any(|part| {
-                    part.parse::<u32>().map_or(true, |n| n.to_string() != *part)
-                }) {
-                    return Err(Error::bad("请输入完整的 Samba 域 SID，不含用户 RID"));
-                }
-                Some(s.trim())
-            }
-            _ => return Err(Error::bad("域 SID 格式无效")),
-        };
-        sqlx::query("UPDATE settings SET samba_domain_sid=$1 WHERE id=1")
-            .bind(sid).execute(&mut *tx).await?;
+        let current: String = sqlx::query_scalar("SELECT prefix FROM samba_sid_profile WHERE id=1")
+            .fetch_one(&mut *tx).await?;
+        if value.as_str().map(str::trim) != Some(current.as_str()) {
+            return Err(Error::conflict("请在身份服务设置中修改 Samba 域 SID 前缀"));
+        }
     }
     if let Some(value) = v.get("samba_rid_base") {
         let base = value.as_i64().filter(|n| (1000..=294967294).contains(n) && n % 2 == 0)
