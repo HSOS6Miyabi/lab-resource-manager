@@ -133,7 +133,7 @@ export async function adminPage(p, u, tab = "general") {
           '</section>'
         : "") +
       '<div class="card">' +
-      displayGrid(k, scope, !isGlobalAdmin(u), isLabAdmin(u)) +
+      displayGrid(k, scope, !isGlobalAdmin(u), isLabAdmin(u), k === "users" ? await allItems("/admin/labs") : []) +
       "</div>"
     );
   }

@@ -177,10 +177,11 @@ function dateFmt(v) {
   const d = new Date(v);
   return isNaN(+d) ? esc(v) : esc(d.toLocaleString("zh-CN", { hour12: false }));
 }
-export const displayGrid = (k, scope, readonly = false, labAdmin = false) =>
+export const displayGrid = (k, scope, readonly = false, labAdmin = false, labs = []) =>
   '<lab-data-grid data-kind="' +
   esc(k) +
   '"' +
+  (labs.length ? ' data-labs="' + esc(JSON.stringify(labs.map(({id,name,department_id,active})=>({id,name,department_id,active})))) + '"' : "") +
   (scope ? ' data-department-scope="' + esc(JSON.stringify(scope)) + '"' : "") +
   (readonly ? ' data-readonly="true"' : "") + (labAdmin ? ' data-lab-admin="true"' : "") +
   "></lab-data-grid>";
@@ -274,6 +275,7 @@ export class DataGrid extends HTMLElement {
     this.department = this.departmentScope?.defaultId
       ? String(this.departmentScope.defaultId)
       : "";
+    this.labs = JSON.parse(this.dataset.labs || "[]");
     this.readUrl();
     this.build();
     this.refresh();
@@ -309,7 +311,8 @@ export class DataGrid extends HTMLElement {
       else if (k === "order") this.order = v === "asc" ? "asc" : "desc";
       else if (k === "page") this.page = Math.max(1, parseInt(v) || 1);
       else if (k === "q") this.search = v.slice(0, 160);
-      else if (this.def.cols.some((c) => c.key === k))
+      else if (k === "lab_id" && this.dataset.kind === "users") this.filters.lab_id = v;
+      else if (!["lab_name", "department_name"].includes(k) && this.def.cols.some((c) => c.key === k))
         this.filters[k] = v.slice(0, 160);
     }
   }
@@ -326,9 +329,27 @@ export class DataGrid extends HTMLElement {
     if (this.page !== 1) a.set("t_page", this.page);
     history.replaceState(null, "", p + (a.size ? "?" + a : ""));
   }
+  syncLabs() {
+    const select = this.querySelector("#flt-lab_id");
+    if (!select) return;
+    const departments = new Map((this.departmentScope?.items || []).map(d => [String(d.id), d.name]));
+    select.replaceChildren(new Option("不限", ""), new Option("未设置课题组", "unassigned"));
+    for (const lab of this.labs) {
+      if (this.department && String(lab.department_id) !== this.department) continue;
+      const dept = !this.department && departments.get(String(lab.department_id));
+      select.add(new Option((dept ? dept + " / " : "") + lab.name + (lab.active === false ? "（已停用）" : ""), String(lab.id)));
+    }
+    select.value = this.filters.lab_id || "";
+    if (!select.value) {
+      delete this.filters.lab_id;
+      select.value = "";
+    }
+  }
   build() {
     const d = this.def;
     const filters = d.cols
+      .filter(c => c.key !== "department_name")
+      .map(c => c.key === "lab_name" ? {...c, key:"lab_id", options:[]} : c)
       .map(
         (c) =>
           '<div class="field"><label for="flt-' +
@@ -430,6 +451,7 @@ export class DataGrid extends HTMLElement {
         e.setAttribute("role", "columnheader"),
       );
     }
+    this.syncLabs();
     if (this.department === "unassigned")
       this.querySelector("#grid-department").value = "unassigned";
     this.updateToolbar();
@@ -467,6 +489,7 @@ export class DataGrid extends HTMLElement {
     this.oninput = (e) => {
       if (e.target.id === "grid-department") {
         this.department = e.target.value;
+        this.syncLabs();
         this.page = 1;
         return this.apply();
       }

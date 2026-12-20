@@ -260,6 +260,10 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         if v.len() > 200 {
             return Err(Error::bad("筛选条件过长"));
         }
+        if field == "lab_id" && v == "unassigned" && matches!(d, Dataset::Users) {
+            q.push(" AND t.lab_id IS NULL");
+            continue;
+        }
         if field == "department_id" && v == "unassigned" {
             if matches!(d, Dataset::Resources | Dataset::MyResources | Dataset::Groups) {
                 q.push(" AND cardinality(t.department_ids)=0");
