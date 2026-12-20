@@ -1,5 +1,5 @@
 //! Verify a replacement OIDC application on its actual registered callback.
-use super::{legacy_metadata::Receipt, provider_err};
+use super::{legacy_migration::Receipt, provider_err};
 use crate::{core::*, sites::Site};
 use axum::{
     extract::{rejection::JsonRejection, ConnectInfo, DefaultBodyLimit, State},
@@ -51,7 +51,7 @@ fn supported_app(receipt: Receipt, resource: i64) -> Result<String, Error> {
         return Err(bad_flow());
     }
     let callback = row.callbacks.into_iter().next().ok_or_else(bad_flow)?;
-    let uri = url::Url::parse(&callback).map_err(|_| bad_flow())?;
+    let uri = reqwest::Url::parse(&callback).map_err(|_| bad_flow())?;
     if uri.scheme() != "https" || uri.host().is_none() || !uri.username().is_empty()
         || uri.password().is_some() || uri.query().is_some() || uri.fragment().is_some()
     {

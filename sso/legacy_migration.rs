@@ -10,7 +10,8 @@ use tokio::io::AsyncReadExt;
 
 #[path = "legacy_metadata.rs"]
 mod metadata;
-use metadata::{realm_of, Conflict, Inventory, Receipt, Snapshot, MAX_BYTES, MAX_GRANTS};
+pub(super) use metadata::Receipt;
+use metadata::{realm_of, Conflict, Inventory, Snapshot, MAX_BYTES, MAX_GRANTS};
 
 static PROOFS_ENABLED: AtomicBool = AtomicBool::new(false);
 static INVALID_LEGACY_MARKER: AtomicBool = AtomicBool::new(false);
