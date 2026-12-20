@@ -65,9 +65,9 @@ async fn issue(
         return Err(ServiceError::Disabled);
     }
     if kind!="reset" {
-        let revision:i64=sqlx::query_scalar("SELECT email_revision FROM users WHERE id=$1 AND coalesce(email,'')=$2 AND state='active'")
+        let revision:i64=sqlx::query_scalar("SELECT email_revision FROM users WHERE id=$1 AND coalesce(email,'')=$2 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)")
             .bind(uid).bind(prior).fetch_one(&s.pool).await.map_err(db)?;
-        return s.send_verification(if kind=="initial" {"initial"} else {"account"},uid,address,revision,&format!("{}/#verify_email=",s.origin)).await;
+        return s.send_verification(if kind=="initial" {"initial"} else {"account"},uid,address,revision,Some(prior),&format!("{}/#verify_email=",s.origin)).await;
     }
     let cfg: SmtpConfig = s.setting("smtp").await?.ok_or(ServiceError::Config)?;
     let _ = Mailer::new(&cfg)?;
@@ -171,12 +171,15 @@ pub(super) async fn verify(State(s): State<ServiceState>, Json(v): Json<TokenIn>
     let mut tx = s.pool.begin().await?;
     let uid=proof.id;
     let addr=proof.address;
+    let prior=proof.previous_address.ok_or_else(bad)?;
+    if proof.purpose=="initial" && addr!=prior {return Err(bad());}
     let n = sqlx::query(
-        "UPDATE users SET email=$2,email_verified=true,email_revision=email_revision+1 WHERE id=$1 AND email_revision=$3 AND state='active' AND NOT EXISTS (SELECT 1 FROM users WHERE id<>$1 AND lower(email)=lower($2) AND state<>'deleted')",
+        "UPDATE users SET email=$2,email_verified=true,email_revision=email_revision+1 WHERE id=$1 AND email_revision=$3 AND coalesce(email,'')=$4 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS (SELECT 1 FROM users WHERE id<>$1 AND lower(email)=lower($2) AND state<>'deleted')",
     )
     .bind(uid)
     .bind(&addr)
     .bind(proof.revision)
+    .bind(&prior)
     .execute(&mut *tx)
     .await
     .map_err(|_| bad())?;

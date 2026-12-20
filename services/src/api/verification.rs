@@ -13,8 +13,17 @@ pub struct Proof {
     pub id: i64,
     pub address: String,
     pub revision: i64,
-    pub receipt: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    invite_issued_micros: Option<i64>,
     until: i64,
+}
+
+impl Proof {
+    pub fn invite_issued_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.invite_issued_micros.and_then(chrono::DateTime::from_timestamp_micros)
+    }
 }
 
 fn reserve(key: String) -> crate::Result<()> {
@@ -51,7 +60,16 @@ impl ServiceState {
         mac.update(body);
         mac.verify_slice(tag).map_err(|_| ServiceError::Address)?;
         let proof: Proof = self.open("lab.email.v1", body)?;
-        if proof.until <= chrono::Utc::now().timestamp() {
+        let valid_context = match proof.purpose.as_str() {
+            "account" | "initial" => proof.previous_address.is_some() && proof.invite_issued_micros.is_none(),
+            "application" => proof.revision == 0 && proof.previous_address.is_none() && proof.invite_issued_micros.is_none(),
+            "invite" => proof.revision == 0 && proof.previous_address.is_none()
+                && proof.invite_issued_at().is_some_and(|time| {
+                    time.timestamp() > 0 && time.timestamp().checked_add(86400)==Some(proof.until)
+                }),
+            _ => false,
+        };
+        if proof.id <= 0 || !valid_context || proof.until <= chrono::Utc::now().timestamp() {
             return Err(ServiceError::Address);
         }
         Ok(proof)
@@ -62,6 +80,7 @@ impl ServiceState {
         id: i64,
         address: &str,
         revision: i64,
+        previous_address: Option<&str>,
         prefix: &str,
     ) -> crate::Result<()> {
         let cfg: SmtpConfig = self.setting("smtp").await?.ok_or(ServiceError::Config)?;
@@ -74,6 +93,10 @@ impl ServiceState {
             reserve(format!("{purpose}:{id}"))?;
         }
         reserve(format!("{purpose}:mail:{}", address.to_lowercase()))?;
+        // Issuance is stateless. The signed timestamp describes when the
+        // invitation proof was issued; it is used only if an application
+        // is actually submitted, never written by this mail sender.
+        let issued_at = chrono::Utc::now();
         let mut data = self.seal(
             "lab.email.v1",
             &Proof {
@@ -81,8 +104,9 @@ impl ServiceState {
                 id,
                 address: address.into(),
                 revision,
-                receipt: Uuid::new_v4(),
-                until: chrono::Utc::now().timestamp() + 86400,
+                previous_address: previous_address.map(str::to_owned),
+                invite_issued_micros: invite.then(|| issued_at.timestamp_micros()),
+                until: issued_at.timestamp() + 86400,
             },
         )?;
         let mut mac = self.mail_mac();

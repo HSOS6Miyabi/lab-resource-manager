@@ -24,7 +24,25 @@ CREATE INDEX IF NOT EXISTS service_events_queue ON service_events(created_at) WH
 CREATE INDEX IF NOT EXISTS service_events_retention ON service_events(created_at) WHERE sealed IS NULL;
 CREATE TABLE IF NOT EXISTS service_gc(id UUID PRIMARY KEY,profile_id BIGINT NOT NULL REFERENCES service_stores(id), created_at TIMESTAMPTZ NOT NULL DEFAULT now());
 
-CREATE TABLE IF NOT EXISTS service_application_emails(application_id BIGINT PRIMARY KEY REFERENCES applications(id),address TEXT NOT NULL, digest BYTEA UNIQUE,until TIMESTAMPTZ NOT NULL,verified_at TIMESTAMPTZ);
+CREATE TABLE IF NOT EXISTS service_application_emails(application_id BIGINT PRIMARY KEY REFERENCES applications(id),address TEXT NOT NULL,verified_at TIMESTAMPTZ NOT NULL);
+-- Keep each completed verification fact, not any obsolete challenge digest
+-- or expiry. Pending legacy challenges are reissued statelessly.
+DO $mail_verification_no_challenge$
+BEGIN
+ IF EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.service_application_emails'::regclass
+  AND attname='digest' AND NOT attisdropped) THEN
+  DELETE FROM public.service_application_emails WHERE verified_at IS NULL;
+  ALTER TABLE public.service_application_emails ALTER COLUMN verified_at SET NOT NULL,
+    DROP COLUMN digest,DROP COLUMN until;
+ END IF;
+ -- The reset writer/consumer keep their original digest, expiry and sender.
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='public.service_tokens'::regclass
+    AND conname='service_tokens_reset_only' AND convalidated AND contype='c') THEN
+   DELETE FROM public.service_tokens WHERE purpose<>'reset';
+   ALTER TABLE public.service_tokens ADD CONSTRAINT service_tokens_reset_only CHECK(purpose='reset');
+ END IF;
+END
+$mail_verification_no_challenge$;
 ALTER TABLE service_events ADD COLUMN IF NOT EXISTS application_id BIGINT REFERENCES applications(id);
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_revision bigint NOT NULL DEFAULT 0;
