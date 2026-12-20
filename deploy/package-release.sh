@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Package only public-facing executables from the exact image already tested by CI.
 set -euo pipefail
+export LC_ALL=C
+command -v readelf >/dev/null
 image="${1:?tested local image ID required}"
 out="${2:?output directory required}"
 revision="${3:?source revision required}"
@@ -15,14 +17,14 @@ cleanup() {
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
-cid="$(docker create "$image")"
+cid="$(docker create --pull=never --network=none "$image")"
 server=lab-resource-manager-linux-amd64
 host=lab-resource-manager-linux-host-amd64
 mkdir -p "$tmp/$server/bin" "$tmp/$host/bin" "$tmp/$host/lib"
 take() {
   local source="$1" target="$2" mode="$3"
   docker cp "$cid:$source" "$target"
-  test -f "$target" && test ! -L "$target" && test -s "$target"
+  [[ -f "$target" && ! -L "$target" && -s "$target" ]]
   chmod "$mode" "$target"
   readelf --file-header "$target" | grep -E 'Machine:.*(X86-64|x86-64)' >/dev/null
 }
@@ -38,7 +40,7 @@ readelf --dyn-syms --wide "$tmp/$host/lib/pam_lab_https.so" | grep -E ' pam_sm_a
 readelf --dyn-syms --wide "$tmp/$host/lib/libnss_lab.so.2" | grep -E ' _nss_lab_getpwnam_r$' >/dev/null
 for file in moepam-tty.sh lab-login-forwarder.service; do
   docker cp "$cid:/usr/local/share/lab/$file" "$tmp/$host/$file"
-  test -f "$tmp/$host/$file" && test ! -L "$tmp/$host/$file" && test -s "$tmp/$host/$file"
+  [[ -f "$tmp/$host/$file" && ! -L "$tmp/$host/$file" && -s "$tmp/$host/$file" ]]
   chmod 0644 "$tmp/$host/$file"
 done
 for kind in "$server" "$host"; do
