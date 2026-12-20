@@ -21,3 +21,14 @@ CREATE TABLE IF NOT EXISTS service_gc(id UUID PRIMARY KEY,profile_id BIGINT NOT 
 
 CREATE TABLE IF NOT EXISTS service_application_emails(application_id BIGINT PRIMARY KEY REFERENCES applications(id),address TEXT NOT NULL, digest BYTEA UNIQUE,until TIMESTAMPTZ NOT NULL,verified_at TIMESTAMPTZ);
 ALTER TABLE service_events ADD COLUMN IF NOT EXISTS application_id BIGINT REFERENCES applications(id);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_revision bigint NOT NULL DEFAULT 0;
+CREATE OR REPLACE FUNCTION advance_email_revision() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.email IS DISTINCT FROM OLD.email OR NEW.email_verified IS DISTINCT FROM OLD.email_verified OR NEW.state IS DISTINCT FROM OLD.state THEN
+   NEW.email_revision := OLD.email_revision + 1;
+ END IF;
+ RETURN NEW;
+END$$;
+CREATE OR REPLACE TRIGGER advance_email_revision BEFORE UPDATE OF email,email_verified,state ON users
+FOR EACH ROW EXECUTE FUNCTION advance_email_revision();

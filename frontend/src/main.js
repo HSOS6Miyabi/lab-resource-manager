@@ -133,6 +133,7 @@ function readRoute() {
   for (const k of Object.keys(keys))
     if (hash.startsWith(k + "=") && args.has(k)) {
       presentedLink = { route: keys[k], token: args.get(k),
+        verification: k === "apply" && args.has("proof") ? {proof:args.get("proof")} : undefined,
         suggestions: k === "apply" ? parsePrefill(hash) : {} };
       history.replaceState(null, "", "#/" + keys[k]);
       return [keys[k], new URLSearchParams()];
@@ -974,9 +975,9 @@ document.addEventListener("submit", async (e) => {
     if (a === "invite-verify") {
       const link=presentedLink;
       if (link?.route !== "apply") throw Error("请重新打开邀请链接");
-      const result=await post("/public/invitations/email",{token:link.token,...o});
+      await post("/public/invitations/email",{token:link.token,...o});
       if (presentedLink!==link) return;
-      link.verification={email:result.email || o.email,proof:result.proof};
+      link.verification={email:o.email};
       return render();
     }
     if (a === "apply" || a === "renew") {

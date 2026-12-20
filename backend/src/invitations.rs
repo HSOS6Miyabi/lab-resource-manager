@@ -75,12 +75,23 @@ pub async fn resolve(
     throttle(&s, format!("invite:{}", ip.ip()), 180, 60)?;
     let mut tx = s.pool.begin().await?;
     let policy:String=sqlx::query_scalar("SELECT invite_email_policy FROM settings WHERE id=1").fetch_one(&mut *tx).await?;
-    let (_, dep, name, exp, lab) = checked(&mut tx, v["token"].as_str()).await?;
+    let (id, dep, name, exp, lab) = checked(&mut tx, v["token"].as_str()).await?;
+    let mut result=json!({"email_policy":policy,"department_id":dep,"department_name":name,"lab_id":lab,"expires_at":exp});
+    #[cfg(feature="services")]
+    if let Some(raw)=v["proof"].as_str() {
+        let proof=s.svc.email_proof(raw).ok().filter(|p|p.purpose=="invite" && p.id==id)
+            .ok_or_else(||Error::bad("邮箱验证链接已失效，请重新发送"))?;
+        result["verified_email"]=json!(proof.address);
+        let sealed:Option<Vec<u8>>=sqlx::query_scalar("SELECT sealed_link FROM invitations WHERE id=$1").bind(id).fetch_one(&mut *tx).await?;
+        if let Some(data)=sealed {
+            let saved=s.svc.open_invitation(id,&data).map_err(|_|Error::internal())?;
+            result["suggestions"]=saved["suggestions"].clone();
+        }
+    }
     let labs:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name) FROM labs WHERE active AND department_id=$1 AND ($2::bigint IS NULL OR id=$2) ORDER BY display_order,name,id").bind(dep).bind(lab).fetch_all(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Json(
-        json!({"email_policy":policy,"department_id":dep,"department_name":name,"lab_id":lab,"labs":labs,"expires_at":exp}),
-    ))
+    result["labs"]=json!(labs);
+    Ok(Json(result))
 }
 pub async fn revoke(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
     let sc = management_scope(&s, &h).await?;
@@ -113,8 +124,8 @@ pub async fn member_labs(State(s): State<App>, h: HeaderMap) -> R {
     Ok(list(labs))
 }
 
-pub async fn verify_address(State(s):State<App>, ConnectInfo(ip):ConnectInfo<SocketAddr>, Json(v):J) -> R {
-    use rand::Rng;
+pub async fn verify_address(State(s):State<App>, Extension(site):Extension<crate::sites::Site>, ConnectInfo(ip):ConnectInfo<SocketAddr>, Json(v):J) -> R {
+
     let address=txt(&v,"email",254)?.to_lowercase();
     if !email(&address) || address.contains([',',';','<','>']) {return Err(Error::bad("邮箱格式无效"));}
     throttle(&s,format!("invite-email:{}",ip.ip()),40,600)?;
@@ -122,33 +133,15 @@ pub async fn verify_address(State(s):State<App>, ConnectInfo(ip):ConnectInfo<Soc
     let (id,_,_,_,_)=checked(&mut tx,v["token"].as_str()).await?;
     let policy:String=sqlx::query_scalar("SELECT invite_email_policy FROM settings WHERE id=1").fetch_one(&mut *tx).await?;
     if policy!="before" {return Err(Error::conflict("验证方式已调整，请重新打开邀请链接"));}
-    if let Some(code)=v["code"].as_str() {
-        let valid:Option<bool>=sqlx::query_scalar(
-            "UPDATE invitation_email_checks SET attempts=attempts+1 WHERE invitation_id=$1 AND address=$2
-             AND proof IS NULL AND attempts<5 AND valid_until>now() RETURNING challenge=$3")
-            .bind(id).bind(&address).bind(digest(code)).fetch_optional(&mut *tx).await?;
-        if valid!=Some(true) {
-            tx.commit().await?;
-            return Err(Error::bad("验证码错误或已失效，请重试或重新发送"));
-        }
-        let proof=token();
-        sqlx::query("UPDATE invitation_email_checks SET proof=$3,valid_until=now()+interval '1 hour' WHERE invitation_id=$1 AND address=$2")
-            .bind(id).bind(&address).bind(digest(&proof)).execute(&mut *tx).await?;
-        tx.commit().await?;
-        return Ok(Json(json!({"proof":proof,"email":address})));
-    }
-    throttle(&s,format!("invite-send:{address}"),5,3600)?;
-    let code=format!("{:08}",rand::thread_rng().gen_range(0..100_000_000u32));
-    let sent=sqlx::query("INSERT INTO invitation_email_checks(invitation_id,address,challenge,valid_until)
-        VALUES($1,$2,$3,now()+interval '10 minutes') ON CONFLICT(invitation_id,address) DO UPDATE
-        SET challenge=$3,proof=NULL,attempts=0,sent_at=now(),valid_until=excluded.valid_until
-        WHERE invitation_email_checks.sent_at<now()-interval '60 seconds'")
-        .bind(id).bind(&address).bind(digest(&code)).execute(&mut *tx).await?;
-    if sent.rows_affected()==0 {return Err(Error::bad("请在 60 秒后重新发送"));}
     tx.commit().await?;
+    throttle(&s,format!("invite-send:{address}"),5,3600)?;
     #[cfg(feature="services")]
     {
-        s.svc.send_invite_code(&address,&code).await.map_err(|_|Error::new(503,"mail_failed","验证码发送失败，请联系管理员检查邮件设置"))?;
+        let prefix=format!("{}#apply={}&proof=",site.root_url(),v["token"].as_str().unwrap_or_default());
+        s.svc.send_verification("invite",id,&address,0,&prefix).await.map_err(|e|match e {
+            lab_services::ServiceError::Disabled=>Error::new(429,"rate_limited","请稍后再发送验证邮件"),
+            _=>Error::new(503,"mail_failed","验证邮件发送失败，请联系管理员检查邮件设置"),
+        })?;
         Ok(ok())
     }
     #[cfg(not(feature="services"))]

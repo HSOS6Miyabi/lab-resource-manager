@@ -1071,6 +1071,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "hex",
+ "hmac",
  "lettre",
  "mailparse",
  "object_store",

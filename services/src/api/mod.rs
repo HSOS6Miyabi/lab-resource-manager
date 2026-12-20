@@ -3,6 +3,7 @@
 mod account;
 mod application_mail;
 mod media;
+mod verification;
 
 /// The caller must authorize access to the target user's profile.
 pub async fn authorized_avatar(s: &ServiceState, user_id: i64) -> Response {
@@ -164,10 +165,6 @@ impl ServiceState {
     }
     pub fn open_invitation(&self, id: i64, data: &[u8]) -> crate::Result<Value> {
         self.open(&format!("invitation:{id}"), data)
-    }
-    pub async fn send_invite_code(&self, address: &str, code: &str) -> crate::Result<()> {
-        let cfg: SmtpConfig = self.setting("smtp").await?.ok_or(ServiceError::Config)?;
-        Mailer::new(&cfg)?.send(&self.prefs().await?, Template::InviteCode { code }, address).await
     }
     pub fn seal_sso_secret(&self, data: &str) -> crate::Result<Vec<u8>> {
         self.seal("sso.client_secret.v1", &data)

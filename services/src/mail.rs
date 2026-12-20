@@ -76,7 +76,7 @@ pub enum Template<'a> {
         expires_on: &'a str,
         url: &'a str,
     },
-    InviteCode { code: &'a str },
+    InviteLink { url: &'a str },
     VerifyEmail {
         url: &'a str,
     },
@@ -166,17 +166,17 @@ fn render<'a>(p: &NotificationPrefs, t: Template<'a>) -> Result<Content<'a>> {
             vec![("当前到期日", expires_on)],
             Some(("申请延期", url)),
         ),
-        InviteCode { code } => (
+        InviteLink { url } => (
             true,
             "申请账号，请验证邮箱",
-            "请在申请页面填写验证码，10 分钟内有效。如非本人操作，请忽略此邮件。",
-            vec![("验证码", code)],
-            None,
+            "请在 24 小时内打开链接并填写申请。邀请到期或撤销后，链接将失效。",
+            vec![],
+            Some(("验证邮箱并填写申请", url)),
         ),
         VerifyEmail { url } => (
             p.email_verification,
             "验证你的邮箱",
-            "仅在你本人发起操作时使用此一次性链接。",
+            "请在 24 小时内确认邮箱。如非本人操作，请忽略此邮件。",
             vec![],
             Some(("验证邮箱", url)),
         ),

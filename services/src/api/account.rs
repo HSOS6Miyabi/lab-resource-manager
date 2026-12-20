@@ -64,6 +64,11 @@ async fn issue(
     if (kind == "reset" && !p.password_reset) || (kind != "reset" && !p.email_verification) {
         return Err(ServiceError::Disabled);
     }
+    if kind!="reset" {
+        let revision:i64=sqlx::query_scalar("SELECT email_revision FROM users WHERE id=$1 AND coalesce(email,'')=$2 AND state='active'")
+            .bind(uid).bind(prior).fetch_one(&s.pool).await.map_err(db)?;
+        return s.send_verification("account",uid,address,revision,&format!("{}/#verify_email=",s.origin)).await;
+    }
     let cfg: SmtpConfig = s.setting("smtp").await?.ok_or(ServiceError::Config)?;
     let _ = Mailer::new(&cfg)?;
     let t = secret();
@@ -88,14 +93,9 @@ async fn issue(
     sqlx::query("UPDATE service_events SET stage='superseded',sealed=NULL WHERE user_id=$1 AND kind=$2 AND stage='pending'").bind(uid).bind(kind).execute(&mut *tx).await.map_err(db)?;
     sqlx::query("INSERT INTO service_tokens(digest,user_id,purpose,address,prior_email,until) VALUES($1,$2,$3,$4,$5,now()+interval '20 minutes') ON CONFLICT(user_id,purpose) DO UPDATE SET digest=excluded.digest,address=excluded.address,prior_email=excluded.prior_email,until=excluded.until,made=now()")
  .bind(d).bind(uid).bind(kind).bind(address).bind(prior).execute(&mut *tx).await.map_err(db)?;
-    let frag = if kind == "reset" {
-        "reset_password"
-    } else {
-        "verify_email"
-    };
     let payload = s.seal(
         &key,
-        &json!({"url":format!("{}/#{frag}={}",s.origin,t.as_str())}),
+        &json!({"url":format!("{}/#reset_password={}",s.origin,t.as_str())}),
     )?;
     sqlx::query("INSERT INTO service_events(event_key,user_id,address,kind,sealed,stage,until) VALUES($1,$2,$3,$4,$5,'pending',now()+interval '20 minutes')").bind(&key).bind(uid).bind(address).bind(kind).bind(payload).execute(&mut *tx).await.map_err(db)?;
     tx.commit().await.map_err(db)?;
@@ -159,24 +159,24 @@ pub(super) async fn forgot(State(s): State<ServiceState>, Json(v): Json<EmailIn>
     ))
 }
 pub(super) async fn verify(State(s): State<ServiceState>, Json(v): Json<TokenIn>) -> Out {
-    let d = digest(&v.token)?;
     if !s.prefs().await?.email_verification {
         return Err(ServiceError::Disabled.into());
     }
-    if super::application_mail::confirm(&s, &d).await? {
+    let proof=s.email_proof(&v.token).map_err(|_|bad())?;
+    if proof.purpose=="application" {
+        super::application_mail::confirm(&s,proof.id,&proof.address).await?;
         return Ok(Json(json!({"ok":true})));
     }
+    if proof.purpose!="account" {return Err(bad());}
     let mut tx = s.pool.begin().await?;
-    let row=sqlx::query("DELETE FROM service_tokens WHERE digest=$1 AND purpose IN ('email','initial') AND until>now() RETURNING user_id,address,prior_email").bind(d).fetch_optional(&mut *tx).await?.ok_or_else(bad)?;
-    let uid = row.get::<i64, _>("user_id");
-    let addr = row.get::<String, _>("address");
-    let prev = row.get::<String, _>("prior_email");
+    let uid=proof.id;
+    let addr=proof.address;
     let n = sqlx::query(
-        "UPDATE users SET email=$2,email_verified=true WHERE id=$1 AND COALESCE(email,'')=$3 AND state='active'",
+        "UPDATE users SET email=$2,email_verified=true,email_revision=email_revision+1 WHERE id=$1 AND email_revision=$3 AND state='active' AND NOT EXISTS (SELECT 1 FROM users WHERE id<>$1 AND lower(email)=lower($2) AND state<>'deleted')",
     )
     .bind(uid)
     .bind(&addr)
-    .bind(&prev)
+    .bind(proof.revision)
     .execute(&mut *tx)
     .await
     .map_err(|_| bad())?;

@@ -461,7 +461,7 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
     if let Some(verified)=v.get("email_verified") {
         if scope.department().is_some() {return Err(Error::forbidden());}
         let verified=verified.as_bool().ok_or_else(||Error::bad("邮箱验证状态无效"))?;
-        let result=sqlx::query("UPDATE users SET email_verified=$2 WHERE id=$1 AND (NOT $2 OR email IS NOT NULL)")
+        let result=sqlx::query("UPDATE users SET email_verified=$2,email_revision=email_revision+1 WHERE id=$1 AND (NOT $2 OR email IS NOT NULL)")
             .bind(id).bind(verified).execute(&mut *tx).await?;
         if result.rows_affected()!=1 {return Err(Error::bad("请先设置邮箱"));}
         #[cfg(feature="services")]

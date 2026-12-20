@@ -1955,6 +1955,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "hex",
+ "hmac 0.12.1",
  "lettre",
  "object_store",
  "rand 0.8.8",

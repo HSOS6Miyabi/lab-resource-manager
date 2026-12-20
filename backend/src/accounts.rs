@@ -366,16 +366,24 @@ pub async fn apply(
     }
     let mut form = snapshot(&mut tx, &v, Some(dep)).await?;
     let policy:String=sqlx::query_scalar("SELECT invite_email_policy FROM settings WHERE id=1").fetch_one(&mut *tx).await?;
-    if policy=="before" {
-        let proof=txt(&v,"email_proof",64)?;
-        let consumed=sqlx::query("DELETE FROM invitation_email_checks WHERE invitation_id=$1 AND address=$2 AND proof=$3 AND valid_until>now()")
-            .bind(invite).bind(form["email"].as_str()).bind(digest(proof)).execute(&mut *tx).await?;
-        if consumed.rows_affected()!=1 {return Err(Error::bad("请重新验证此邀请所用的邮箱"));}
-    }
+    let receipt:Option<String>=if policy=="before" {
+        #[cfg(feature="services")]
+        {
+            let proof=s.svc.email_proof(txt(&v,"email_proof",2048)?).ok()
+                .filter(|p|p.purpose=="invite" && p.id==invite && Some(p.address.as_str())==form["email"].as_str())
+                .ok_or_else(||Error::bad("请重新验证此邀请所用的邮箱"))?;
+            Some(proof.receipt.to_string())
+        }
+        #[cfg(not(feature="services"))]
+        return Err(Error::bad("邮件服务未启用"));
+    } else {None};
     form["email_policy"]=json!(policy);
     form["department_id"] = json!(dep);
     form["department_name"] = json!(name);
-    let id:Option<i64>=sqlx::query_scalar("INSERT INTO applications(kind,snapshot,department_id,invitation_id) VALUES('new',$1,$2,$3) ON CONFLICT DO NOTHING RETURNING id").bind(form).bind(dep).bind(invite).fetch_optional(&mut *tx).await?;
+    let id:Option<i64>=sqlx::query_scalar("INSERT INTO applications(kind,snapshot,department_id,invitation_id,email_receipt) VALUES('new',$1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id").bind(form).bind(dep).bind(invite).bind(&receipt).fetch_optional(&mut *tx).await?;
+    if id.is_none() && receipt.is_some() && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM applications WHERE email_receipt=$1)").bind(&receipt).fetch_one(&mut *tx).await? {
+        return Err(Error::bad("此邮箱验证链接已用于提交申请"));
+    }
     if id.is_some() {
         sqlx::query("UPDATE invitations SET uses=uses+1 WHERE id=$1")
             .bind(invite)

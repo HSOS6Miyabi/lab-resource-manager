@@ -170,12 +170,9 @@ ALTER TABLE applications DROP CONSTRAINT IF EXISTS applications_invitation_id_fk
 ALTER TABLE invitations ADD COLUMN IF NOT EXISTS sealed_link BYTEA;
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS invite_email_policy TEXT NOT NULL DEFAULT 'self'
  CHECK (invite_email_policy IN ('self','approval','before','required'));
-CREATE TABLE IF NOT EXISTS invitation_email_checks(
- invitation_id bigint NOT NULL REFERENCES invitations(id) ON DELETE CASCADE,
- address text NOT NULL, challenge bytea NOT NULL, attempts integer NOT NULL DEFAULT 0,
- sent_at timestamptz NOT NULL DEFAULT now(), proof bytea, valid_until timestamptz NOT NULL,
- PRIMARY KEY(invitation_id,address)
-);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_revision bigint NOT NULL DEFAULT 0;
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS email_receipt TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS unique_email_receipt ON applications(email_receipt) WHERE email_receipt IS NOT NULL;
 CREATE OR REPLACE FUNCTION pin_application_department() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN IF OLD.department_id IS DISTINCT FROM NEW.department_id OR OLD.invitation_id IS DISTINCT FROM NEW.invitation_id THEN RAISE EXCEPTION 'immutable application scope' USING ERRCODE='23514'; END IF;RETURN NEW;END$$;
 DROP TRIGGER IF EXISTS immutable_application_department ON applications;
 CREATE TRIGGER immutable_application_department BEFORE UPDATE OF department_id,invitation_id ON applications FOR EACH ROW EXECUTE FUNCTION pin_application_department();

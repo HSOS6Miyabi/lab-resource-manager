@@ -24,6 +24,7 @@ sha2 = "0.10"
 argon2 = { version="0.5",features=["std"] }
 rand = "0.8"
 hex = "0.4"
+hmac = "0.12"
 [dev-dependencies]
 tower={version="0.5",features=["util"]}
 mailparse="0.16"

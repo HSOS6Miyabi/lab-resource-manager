@@ -208,20 +208,21 @@ export async function authPage(path, token, suggestions = {}, verification = {})
     let entry;
     try {
       entry = await api("/public/invitations/resolve", {
-        method: "POST",
-        body: { token },
+        method: "POST", body: {token, proof: verification.proof},
       });
     } catch (e) {
+      if (verification.proof && [400,422].includes(e.status))
+        return authShell(heading("MEMBERSHIP","邮箱验证链接已失效","请重新发送验证邮件。") + button("invite-retry","重新验证邮箱"));
       if ([400, 401, 403, 404, 409, 410].includes(e.status))
         return closed("此链接已失效、已撤销或不可用。请联系管理员获取新链接。");
       return closed("暂时无法验证邀请。请稍后重新打开管理员发给你的链接。");
     }
-    if (entry.email_policy === "before" && !verification.proof) {
-      const sent = !!verification.email;
-      return authShell(heading("MEMBERSHIP", "验证邮箱", "验证后即可填写账号申请资料。") +
-        form("invite-verify", field("email","邮箱",{type:"email",required:true,value:verification.email || "", attrs:sent?"readonly":'autocomplete="email"'}) +
-          (sent ? field("code","邮箱验证码",{required:true,attrs:'inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8"',help:"请输入邮件中的 8 位验证码，10 分钟内有效。"}) : ""),
-          sent?"验证并继续":"发送验证码", "", sent?button("invite-retry","更换邮箱或重新发送","ghost"):""));
+    if (entry.email_policy === "before" && !entry.verified_email) {
+      if (verification.email)
+        return authShell(heading("MEMBERSHIP","请查收验证邮件","请在 24 小时内打开邮件中的链接，继续填写申请。") +
+          '<p class="notice">' + esc(verification.email) + '</p>' + button("invite-retry","更换邮箱或重新发送","ghost"));
+      return authShell(heading("MEMBERSHIP","验证邮箱","验证后即可填写账号申请资料。") +
+        form("invite-verify",field("email","邮箱",{type:"email",required:true,attrs:'autocomplete="email"'}),"发送验证链接"));
     }
     const labs = entry.labs || [];
     const fixedLab = labs.find((lab) => lab.id === entry.lab_id);
@@ -233,7 +234,7 @@ export async function authPage(path, token, suggestions = {}, verification = {})
         (fixedLab ? '<p class="notice">受邀课题组：' + esc(fixedLab.name) + "</p>" : "") +
         (!labs.length
           ? '<p class="notice">暂无可选课题组，请联系发出邀请的管理员。</p>'
-          : form("apply", requestFields(labs, {...allowedPrefill(suggestions, labs),email:verification.proof ? verification.email : ""}, !!fixedLab, false, !!verification.proof), "提交申请")) +
+          : form("apply", requestFields(labs, {...allowedPrefill(entry.suggestions || suggestions, labs),email:entry.verified_email || ""}, !!fixedLab, false, !!entry.verified_email), "提交申请")) +
         '<div class="auth-foot">' +
         link("login", "返回登录", "ghost") +
         "</div>",
