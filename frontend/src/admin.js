@@ -282,7 +282,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
   let out = hide("_id", n || "") + hide("_type", k);
   let labsForUser = [], directory;
   if (k === "users") {
-    const canManageRole = n && !isLabAdmin(actor) && (
+    const canManageRole = n && !isGlobalAdmin(actor) && !isLabAdmin(actor) && (
       v.role === "lab_admin" ||
       (v.role === "member" && v.lab_id && v.department_id && v.state === "active")
     );
@@ -327,9 +327,9 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
             value: v.role || "member",
             options: [
               ["member", "成员"],
+              ["lab_admin", "课题组管理员"],
               ["department_admin", "部门管理员"],
               ["admin", "全局管理员"],
-              ...(v.role === "lab_admin" ? [["lab_admin", "课题组管理员"]] : []),
             ],
             help: v.role === "lab_admin" ? "更换部门或课题组会撤销课题组管理员权限。" : "",
           }) +
@@ -516,7 +516,6 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
     const sync = () => {
       if (r.value === "admin") s.value = "";
       s.disabled = r.value === "admin";
-      s.required = r.value === "department_admin";
       const current = l.value,
         dep = s.value ? Number(s.value) : null;
       l.replaceChildren(new Option("未设置", ""));
@@ -537,6 +536,14 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       if (Array.from(l.options).some((x) => x.value === current))
         l.value = current;
       const moved = !!n && s.value !== f.dataset.originalDept;
+      const changedLab = v.role === "lab_admin" && (moved || l.value !== f.dataset.originalLab);
+      r.querySelector('option[value="lab_admin"]').disabled = changedLab;
+      if (changedLab && r.value === "lab_admin") r.value = "member";
+      l.required = r.value === "lab_admin";
+      s.required = l.required || r.value === "department_admin";
+      const state = f.elements.state;
+      state.setCustomValidity(l.required && state.value !== "active"
+        ? "课题组管理员须使用已启用的账号。" : "");
       let warning = f.querySelector("[data-department-change]");
       if (moved && !warning) {
         warning = document.createElement("p");
@@ -550,6 +557,8 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
     };
     r.addEventListener("change", sync);
     s.addEventListener("change", sync);
+    l.addEventListener("change", sync);
+    f.elements.state.addEventListener("change", sync);
     sync();
     // A historical orphan remains stored, but is not a current selectable lab.
     // If no actual choice changes, omit lab_id rather than erasing history.

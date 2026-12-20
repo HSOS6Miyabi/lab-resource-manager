@@ -1108,7 +1108,6 @@ document.addEventListener("submit", async (e) => {
           if (f.elements.role.value === "admin" || (n && sameDept)) delete o.department_id;
           else
             o.department_id = o.department_id ? Number(o.department_id) : null;
-          if (o.role === "lab_admin") delete o.role;
           if (
             n &&
             sameDept &&

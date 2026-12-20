@@ -140,6 +140,9 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
     let explicit_term = v.get("expires_on").is_some();
     let until = crate::accounts::requested_term(if explicit_term { &v } else { &form })?;
     let automatic = k == "new" && editor::enabled();
+    if role == "lab_admin" && (lab.is_none() || state != "active") {
+        return Err(Error::bad("请为课题组管理员选择启用的账号和所属课题组"));
+    }
     let defaults = json!({"changes":{}});
     if automatic {
         sqlx::query("SELECT pg_advisory_xact_lock(73452029)").execute(&mut *tx).await?;
@@ -247,7 +250,7 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(mut v): J) -> 
     crate::management::check_actor(&mut tx, scope).await?;
     let role = v["role"].as_str().unwrap_or("member");
     let state = v["state"].as_str().unwrap_or("active");
-    if !["admin", "department_admin", "member"].contains(&role)
+    if !["admin", "department_admin", "lab_admin", "member"].contains(&role)
         || !["active", "disabled"].contains(&state)
     {
         return Err(Error::bad("角色或账号状态无效"));
@@ -291,6 +294,9 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(mut v): J) -> 
         .await?;
     replace_user_grants(&mut tx, scope, false, id, &v).await?;
     audit(&mut tx, Some(who), "user.created", id).await?;
+    if role == "lab_admin" {
+        audit(&mut tx, Some(who), "lab.admin.assigned", id).await?;
+    }
     if let Some(d)=directory {editor::create(&mut tx,id,d,&p).await?;}
     else if let Some(keys)=v.get("ssh_public_keys"){editor::local_keys(&mut tx,id,keys).await?;}
     tx.commit().await?;
@@ -321,7 +327,7 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
         if v.get("lab_id").is_some_and(|v|v.as_i64()!=Some(lab)) {return Err(Error::forbidden());}
     }
     let role = v.get("role").map(|_| txt(&v, "role", 32)).transpose()?;
-    if role.is_some_and(|r| !["admin", "department_admin", "member"].contains(&r)) {
+    if role.is_some_and(|r| !["admin", "department_admin", "lab_admin", "member"].contains(&r)) {
         return Err(Error::bad("角色无效"));
     }
     let state = v.get("state").map(|_| txt(&v, "state", 16)).transpose()?;
@@ -389,7 +395,13 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query("UPDATE users SET role=COALESCE($1,role), state=COALESCE($2,state),real_name=COALESCE($3,real_name),email_verified=CASE WHEN $4::text IS NOT NULL AND lower($4) IS DISTINCT FROM lower(email) THEN false ELSE email_verified END,email=COALESCE(lower($4),email),shell=CASE WHEN $5 THEN $6 ELSE shell END,expires_on=CASE WHEN $7 THEN $8 ELSE expires_on END,department_id=CASE WHEN $10 THEN $11 ELSE department_id END WHERE id=$9").bind(role).bind(state).bind(name).bind(mail).bind(v.get("shell").is_some()).bind(shell).bind(v.get("expires_on").is_some()).bind(expires).bind(id).bind(dept_changes).bind(department).execute(&mut *tx).await?;
+    let promote = role == Some("lab_admin") && old.0 != "lab_admin";
+    let initial_role = match role {
+        Some("lab_admin") if promote => Some("member"),
+        Some("lab_admin") => None,
+        other => other,
+    };
+    sqlx::query("UPDATE users SET role=COALESCE($1,role), state=COALESCE($2,state),real_name=COALESCE($3,real_name),email_verified=CASE WHEN $4::text IS NOT NULL AND lower($4) IS DISTINCT FROM lower(email) THEN false ELSE email_verified END,email=COALESCE(lower($4),email),shell=CASE WHEN $5 THEN $6 ELSE shell END,expires_on=CASE WHEN $7 THEN $8 ELSE expires_on END,department_id=CASE WHEN $10 THEN $11 ELSE department_id END WHERE id=$9").bind(initial_role).bind(state).bind(name).bind(mail).bind(v.get("shell").is_some()).bind(shell).bind(v.get("expires_on").is_some()).bind(expires).bind(id).bind(dept_changes).bind(department).execute(&mut *tx).await?;
     let (sn, ey) = crate::accounts::student_meta(&v)?;
     let lab = match v.get("lab_id") {
         Some(Value::Null) | None => None,
@@ -421,7 +433,24 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
         ),
     };
     sqlx::query("UPDATE users SET student_number=CASE WHEN $1 THEN $2 ELSE student_number END,enrollment_year=CASE WHEN $3 THEN $4 ELSE enrollment_year END,lab_id=CASE WHEN $5 THEN $6 ELSE lab_id END,student_level=CASE WHEN $7 THEN $8 ELSE student_level END WHERE id=$9").bind(v.get("student_number").is_some()).bind(sn).bind(v.get("enrollment_year").is_some()).bind(ey).bind(v.get("lab_id").is_some()).bind(lab).bind(v.get("student_level").is_some()).bind(lvl).bind(id).execute(&mut *tx).await?;
-    if (v.get("department_id").is_some() && old.3 != department)
+    if promote {
+        let changed = sqlx::query(
+            "UPDATE users u SET role='lab_admin' FROM labs l
+             WHERE u.id=$1 AND u.state='active' AND l.id=u.lab_id
+             AND l.active AND l.department_id=u.department_id"
+        ).bind(id).execute(&mut *tx).await?.rows_affected();
+        if changed != 1 {
+            return Err(Error::bad("请启用账号，并选择所属部门内已启用的课题组"));
+        }
+        audit(&mut tx, Some(who), "lab.admin.assigned", id).await?;
+    }
+    let revoked = old.0 == "lab_admin" && sqlx::query_scalar::<_,bool>(
+        "SELECT role <> 'lab_admin' FROM users WHERE id=$1"
+    ).bind(id).fetch_one(&mut *tx).await?;
+    if revoked {
+        audit(&mut tx, Some(who), "lab.admin.revoked", id).await?;
+    }
+    if revoked || (v.get("department_id").is_some() && old.3 != department)
         || role.is_some_and(|r| r != old.0)
         || state.is_some_and(|u| u != old.1)
         || mail.is_some_and(|m| !old.2.as_ref().is_some_and(|m0| m0.eq_ignore_ascii_case(m)))
