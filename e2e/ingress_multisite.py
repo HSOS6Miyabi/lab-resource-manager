@@ -54,8 +54,8 @@ def full_journey(a,t,base,second,cert,pin,primary,port,root_token,mail):
     assert raw(f'{SITE_A}:{port+1}',prefix+'/')[0]==421
     for host,pre,fo in [(ha,prefix,'/'),(hb,'',prefix or '/invalid')]:
         assert raw(host,pre+'/api/v1/setup',headers={'X-Lab-Public-Base-Path':fo,'X-Forwarded-Host':f'{ELSE}:{port}','X-Forwarded-Prefix':'/wrong'})[0]==200
-        assert raw(host,pre+'/api/v1/host/pam/auth','POST',{'Content-Type':'application/json'},'{}')[0]==404
-    cases.extend(['exact Host and runtime path profiles','overwrite synthetic incoming proxy headers','PAM remains absent from ordinary web ingress'])
+        assert raw(host,pre+'/api/v1/host/pam/account','POST',{'Content-Type':'application/json'},'{"username":"fixture","uid_number":1001,"gid_number":1001}')[0]==401
+    cases.extend(['exact Host and runtime path profiles','overwrite synthetic incoming proxy headers','PAM requires a host token at both HTTPS entrances'])
     if prefix:cases+=['canonical slash preserves encoded query','reject unrelated prefixes/path']
     adminpw='Qa-Prefix!'+secrets.token_hex(8)
     newpw='Qa-New-Prefix!'+secrets.token_hex(8)

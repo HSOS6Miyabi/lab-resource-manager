@@ -17,7 +17,7 @@ def run_tls(root, bootstrap):
     assert u["home_directory"]=="/srv/pam-check/pamstudent"
     identity=dict(username=u["username"],uid_number=u["uid_number"],gid_number=u["gid_number"])
     admin.call("PUT",f"/admin/users/{u['id']}/grants",{"resource_ids":[server]})
-    client=ssl.create_default_context(cafile=os.environ["LAB_PAM_TLS_CERT_FILE"]); base="https://"+os.environ["LAB_PAM_HTTPS_BIND"]+"/api/v1"
+    client=ssl.create_default_context(cafile=os.environ["LAB_TEST_WEB_CERT"]); base="https://"+os.environ["LAB_TEST_WEB_ADDR"]+"/api/v1"
     def request(path, body, status, bearer=token, ctx=client):
         headers={"Content-Type":"application/json","Authorization":"Bearer "+bearer}
         req=urllib.request.Request(base+path,data=None if body is None else json.dumps(body).encode(),headers=headers)
@@ -28,7 +28,7 @@ def run_tls(root, bootstrap):
             assert resp.getcode()==status,(path,status,resp.getcode(),data)
             assert resp.headers.get("Set-Cookie") is None
             return data
-    pg=pathlib.Path(__file__).resolve().parents[2]/"e2e"/".runtime"/"apt"/"pgroot"/"usr"/"lib"/"postgresql"/"17"/"bin"/"psql"
+    pg=pathlib.Path(__file__).resolve().parent.parent.parent/"e2e"/".runtime"/"apt"/"pgroot"/"usr"/"lib"/"postgresql"/"17"/"bin"/"psql"
     def fixture(sql):
         import shutil,urllib.parse
         assert os.environ.get("LAB_E2E_EPHEMERAL")=="1"
@@ -45,9 +45,9 @@ def run_tls(root, bootstrap):
     bad=request("/host/pam/auth",{**creds,"password":"NotThisPassword!100"},401)
     assert bad==request("/host/pam/auth",{**creds,"username":"absentaccount"},401)==request("/host/pam/auth",{**creds,"uid_number":u["uid_number"]+7},401)==request("/host/pam/auth",creds,401,bearer=token2)
     assert bad==request("/host/pam/account",{**identity,"gid_number":u["gid_number"]+1},401)==request("/host/pam/account",identity,401,bearer="1"*64)
-    assert request("/me",None,404)["error"]["code"]=="not_found"
-    # Plain HTTP and spoofed proxy headers cannot expose secure verifier.
-    check.Client(root).call("POST","/host/pam/auth",creds,404,{"Authorization":"Bearer "+token,"X-Forwarded-Proto":"https"})
+    assert request("/setup",None,200)["initialized"]
+    check.Client(root).call("POST","/host/pam/auth",creds,403,{"Authorization":"Bearer "+token,"Origin":root})
+    admin.call("POST","/host/pam/account",identity,401)
     try: request("/host/grants",None,200,ctx=ssl.create_default_context())
     except urllib.error.URLError as e: assert isinstance(e.reason,ssl.SSLCertVerificationError)
     else: raise AssertionError("Untrusted cert accepted")
@@ -66,10 +66,10 @@ def run_tls(root, bootstrap):
         else: request("/host/pam/auth",{**creds,"username":"throttleduser"},429,bearer=rotated)
     logs=admin.call("GET","/admin/audit?filter.action=host.pam.allowed&sort=id"); log=json.dumps(logs)
     assert logs["total"]>0 and pw not in log and token not in log and "NotThisPassword" not in log
-    print("PASS: genuine TLS certificate chain+host verification, local Argon2 password and live account grants, false credential/UID/GID/foreign host/disabled/rotation/revocation denials, no session, plain listener unavailable, no secrets in audit.")
+    print("PASS: genuine TLS certificate chain+host verification, local Argon2 password and live account grants, false credential/UID/GID/foreign host/disabled/rotation/revocation denials, no session, portal sessions rejected, no secrets in audit.")
 if __name__=="__main__":
     with tempfile.TemporaryDirectory(prefix="lab-pam-synthetic-tls-") as tmp:
         files=pathlib.Path(tmp);cert=files/"server.pem";key=files/"server.key"
         subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=localhost","-addext","subjectAltName=DNS:localhost,IP:127.0.0.1","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);key.chmod(0o600)
         with socket.socket() as sock: sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
-        os.environ.update(LAB_PAM_HTTPS_BIND=f"127.0.0.1:{port}",LAB_PAM_TLS_CERT_FILE=str(cert),LAB_PAM_TLS_KEY_FILE=str(key));check.run=run_tls;check.main()
+        os.environ.update(LAB_TEST_WEB_ADDR=f"127.0.0.1:{port}",LAB_TEST_WEB_CERT=str(cert),LAB_TEST_WEB_KEY=str(key));check.run=run_tls;check.main()

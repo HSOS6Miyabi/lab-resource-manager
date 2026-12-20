@@ -320,10 +320,19 @@ pub async fn create(
             changes[key] = json!(real);
         }
     }
+    if changes.get("sshPublicKey").is_none() {
+        changes["sshPublicKey"] = json!([]);
+    }
     store_keys(tx, id, true, &mut changes).await?;
-    sqlx::query("UPDATE users SET home_directory=$2,directory_managed=true,directory_state='provisioned',password_hash=NULL WHERE id=$1")
+    sqlx::query("UPDATE users SET home_directory=$2,directory_managed=true,directory_state='provisioned',smb_state='initialized',password_hash=NULL WHERE id=$1")
         .bind(id).bind(changes["homeDirectory"].as_str()).execute(&mut **tx).await?;
-    ldap(json!({"op":"create","kind":"user","name":name,"number":uid,"real_name":real,"email":email,"password":password,"changes":changes})).await?;
+    let (domain, rid_base): (Option<String>, i64) = sqlx::query_as(
+        "SELECT samba_domain_sid,samba_rid_base FROM settings WHERE id=1 FOR SHARE"
+    ).fetch_one(&mut **tx).await?;
+    let created = ldap(json!({"op":"create","domain_sid":domain,"rid_base":rid_base,"kind":"user","name":name,"number":uid,"real_name":real,"email":email,"password":password,"changes":changes})).await?;
+    if created["smb"] != "initialized" {
+        return Err(unavailable());
+    }
     Ok(())
 }
 pub async fn local_keys(tx: &mut Tx<'_>, id: i64, keys: &Value) -> Result<(), Error> {

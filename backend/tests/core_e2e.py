@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Isolated end-to-end contract checks against an actual PostgreSQL-backed server, no mock users."""
-import concurrent.futures, datetime as dt, http.cookiejar, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import ssl, concurrent.futures, datetime as dt, http.cookiejar, json, os, pathlib, shutil, socket, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from contextlib import contextmanager
 
 class Client:
  def __init__(self, root):
-  self.base=root; self.http=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+  self.base=root
+  handlers=[urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())]
+  if root.startswith("https://") and os.getenv("LAB_TEST_WEB_CERT"):
+   handlers.append(urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=os.environ["LAB_TEST_WEB_CERT"])))
+  self.http=urllib.request.build_opener(*handlers)
  def call(self,m,p,body=None, code=200, extra=None):
   hdr={"Content-Type":"application/json", **(extra or {})}
   data=None if body is None else json.dumps(body).encode()
@@ -176,6 +180,9 @@ def main():
  with tempfile.TemporaryDirectory(prefix="lab-backend-e2e-") as d:
   key=pathlib.Path(d)/"master";key.write_bytes(os.urandom(32));key.chmod(0o600)
   token=token_hex(32);env={**os.environ,"LAB_BOOTSTRAP_TOKEN":token,"LAB_COOKIE_SECURE":"false","PUBLIC_ORIGIN":root,"BIND_ADDR":f"127.0.0.1:{port}","LAB_MASTER_KEY_FILE":str(key),"LAB_STORAGE_ROOT":d+"/blobs"}
+  tls=os.environ.get("LAB_TEST_WEB_ADDR")
+  if tls:
+   env.update(PUBLIC_ORIGIN="https://"+tls,LAB_COOKIE_SECURE="true")
   with open(d+"/server.log","w+b") as slog:
    proc=subprocess.Popen([sys.argv[1]],env=env,stdout=slog,stderr=slog)
    try:
@@ -187,7 +194,12 @@ def main():
        if C.status==200:break
      except OSError:time.sleep(.1)
     else: raise AssertionError("Health timeout")
-    run(root,token)
+    if tls:
+     from shared_https import ingress
+     with ingress(d,root,tls):
+      run("https://"+tls,token)
+    else:
+     run(root,token)
    finally:
     proc.terminate();proc.wait(timeout=10)
    # Start the same binary against the same PG data after the first process exits.

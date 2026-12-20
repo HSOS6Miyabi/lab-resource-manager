@@ -1,10 +1,9 @@
 # Private, disposable test service; sshd has no published ports and binds only loopback.
 services:
-  api:
+  web:
     environment:
-      LAB_PAM_HTTPS_BIND: "0.0.0.0:8543"
-      LAB_PAM_TLS_CERT_FILE: /run/secrets/qa-tls-cert
-      LAB_PAM_TLS_KEY_FILE: /run/secrets/qa-tls-key
+      LAB_UI_TLS_CERT_FILE: /run/secrets/qa-tls-cert
+      LAB_UI_TLS_KEY_FILE: /run/secrets/qa-tls-key
     secrets: [qa-tls-cert, qa-tls-key]
     networks: [qa-ssh]
   sshclient:

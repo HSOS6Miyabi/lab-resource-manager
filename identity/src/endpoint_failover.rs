@@ -49,11 +49,16 @@ pub(crate) fn urls(
             || u.password().is_some()
             || u.query().is_some()
             || u.fragment().is_some()
-            || u.path() != GRANTS
         {
             return Err("expected trusted HTTPS grants endpoint");
         }
-        u.set_path(path);
+        let prefix = u.path().strip_suffix(GRANTS).ok_or("expected HTTPS grants path")?;
+        if !prefix.is_empty() && prefix.split('/').skip(1).any(|part| {
+            part.is_empty() || !part.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        }) {
+            return Err("invalid site prefix");
+        }
+        u.set_path(&format!("{prefix}{path}"));
         if urls.contains(&u) {
             return Err("duplicate HTTPS endpoint");
         }
@@ -229,6 +234,9 @@ mod tests {
         let p = "https://replica1.invalid/api/v1/host/grants";
         let b = "https://replica2.invalid/api/v1/host/grants";
         let parsed = urls(p, &[b.into()], "/api/v1/host/pam/account").unwrap();
+        let mounted = urls("https://a.invalid/lab/api/v1/host/grants", &[b.into()], "/api/v1/host/pam/auth").unwrap();
+        assert_eq!(mounted[0].path(), "/lab/api/v1/host/pam/auth");
+        assert_eq!(mounted[1].path(), "/api/v1/host/pam/auth");
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[1].path(), "/api/v1/host/pam/account");
         for bad in [

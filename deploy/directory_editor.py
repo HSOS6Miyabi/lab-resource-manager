@@ -15,7 +15,7 @@ def connect():
     ldap.set_option(ldap.OPT_X_TLS_CACERTFILE, "/run/directory-ca.pem")
     ldap.set_option(ldap.OPT_X_TLS_REQUIRE_CERT, ldap.OPT_X_TLS_DEMAND)
     uri = os.environ["LAB_IDENTITY_TARGET_URI"]
-    if not uri.startswith("ldaps://"):
+    if uri != "ldapi://%2Frun%2Flab-ldapi%2Fdirectory.sock" and not uri.startswith("ldaps://"):
         raise ValueError()
     c = ldap.initialize(uri)
     c.protocol_version = ldap.VERSION3
@@ -34,6 +34,53 @@ def first(attrs, key):
 class Conflict(Exception):
     pass
 
+def samba_identity(c, base, changes, req):
+    gid = changes["gidNumber"]
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", gid) or int(gid) < 1000:
+        raise ValueError()
+    groups = c.search_s(base, ldap.SCOPE_SUBTREE,
+                        f"(&(objectClass=posixGroup)(objectClass=sambaGroupMapping)(gidNumber={gid}))",
+                        ["sambaSID"])
+    if len(groups) != 1:
+        raise Conflict()
+    group_sid = first({k.lower():v for k,v in groups[0][1].items()}, "sambaSID")
+    if not re.fullmatch(r"S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+", group_sid):
+        raise Conflict()
+    domain = group_sid.rsplit("-", 1)[0]
+    if changes.get("sambaPrimaryGroupSID", group_sid) != group_sid:
+        raise Conflict()
+    changes["sambaPrimaryGroupSID"] = group_sid
+    if req.get("domain_sid") and req["domain_sid"] != domain:
+        raise Conflict()
+    base_rid = req.get("rid_base", 1000)
+    if not isinstance(base_rid, int) or not 1000 <= base_rid <= 294967294 or base_rid % 2:
+        raise ValueError()
+    rid = base_rid + 2 * int(changes["uidNumber"])
+    sid = changes.setdefault("sambaSID", f"{domain}-{rid}")
+    if not sid.startswith(domain + "-") or not 1000 <= int(sid.rsplit("-", 1)[1]) < 2**32:
+        raise ValueError()
+
+def verify_initialization(dn, password, uri, changes):
+    user = ldap.initialize(uri)
+    user.protocol_version = ldap.VERSION3
+    user.set_option(ldap.OPT_REFERRALS, 0)
+    user.network_timeout = 3
+    user.timeout = 4
+    try:
+        user.simple_bind_s(dn, password)
+        keys = ("uidNumber", "gidNumber", "homeDirectory", "loginShell", "sambaSID", "sambaPrimaryGroupSID")
+        result = user.search_s(dn, ldap.SCOPE_BASE, "(objectClass=sambaSamAccount)",
+                               [*keys, "sambaPwdLastSet", "sambaAcctFlags"])
+        if len(result) != 1:
+            raise Conflict()
+        attrs = {k.lower():v for k,v in result[0][1].items()}
+        if any(first(attrs, k) != changes[k] for k in keys):
+            raise Conflict()
+        if int(first(attrs, "sambaPwdLastSet") or 0) <= 0 or "U" not in first(attrs, "sambaAcctFlags"):
+            raise Conflict()
+    finally:
+        user.unbind_s()
+
 def execute(c, base, req):
     group = req["kind"] == "group"
     allowed = GROUP if group else USER
@@ -51,12 +98,14 @@ def execute(c, base, req):
             raise ValueError()
         if c.search_s(root,scope,"(uid="+escape(name)+")",["1.1"]):
             raise Conflict()
-        changes=req["changes"]
+        changes=dict(req["changes"])
         if changes.get("uidNumber")!=str(req["number"]) or not all(changes.get(k) for k in ("loginShell","uidNumber","gidNumber","homeDirectory","sn")):
             raise ValueError()
         dn="uid="+name+","+root
+        samba_identity(c,base,changes,req)
         mods=modifications(c,base,root,scope,group,allowed,{},changes)
-        entry={"objectClass":[b"inetOrgPerson",b"posixAccount"],"uid":[name.encode()],
+        entry={"objectClass":[b"inetOrgPerson",b"posixAccount",b"shadowAccount",b"sambaIdmapEntry"],
+               "sambaAcctFlags":[b"[U          ]"],"uid":[name.encode()],
                "cn":[req["real_name"].encode()],"mail":[req["email"].encode()]}
         for _,k,vals in mods:
             if vals:
@@ -64,10 +113,11 @@ def execute(c, base, req):
         c.add_s(dn,list(entry.items()))
         try:
             c.passwd_s(dn,None,req["password"])
-        except ldap.LDAPError:
+            verify_initialization(dn, req["password"], c.get_option(ldap.OPT_URI), changes)
+        except Exception:
             c.delete_s(dn)
             raise
-        return {"ok":True}
+        return {"ok":True,"smb":"initialized"}
     matches = c.search_s(root,scope,filt,fields)
     if len(matches)!=1:
         raise Conflict()

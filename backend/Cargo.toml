@@ -23,9 +23,6 @@ ssh-key = {version="0.6", default-features=false, features=["std","ecdsa"]}
 reqwest={version="0.12",default-features=false, features=["rustls-tls","json","stream"]}
 lab-services={path="../services",optional=true}
 lab-sso={path="../sso",optional=true}
-tokio-rustls={version="0.26",default-features=false,features=["ring","tls12"]}
-hyper={version="1",features=["http1","http2","server"]}
-hyper-util={version="0.1",features=["tokio","service"]}
 [features]
 default=["services","sso"]
 sso=["services","dep:lab-sso"]

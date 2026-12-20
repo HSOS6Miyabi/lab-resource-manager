@@ -1622,8 +1622,6 @@ dependencies = [
  "axum",
  "chrono",
  "hex",
- "hyper",
- "hyper-util",
  "lab-services",
  "lab-sso",
  "pinyin",
@@ -1636,7 +1634,6 @@ dependencies = [
  "ssh-key",
  "subtle",
  "tokio",
- "tokio-rustls",
  "tower-http",
  "zeroize",
 ]

@@ -1,4 +1,4 @@
-"""Dedicated Rust TLS verifier on isolated PostgreSQL; no actual OS PAM policy changes."""
+"""Shared HTTPS API on isolated PostgreSQL; no actual OS PAM policy changes."""
 import datetime
 import json
 import os
@@ -57,7 +57,7 @@ def glibc_nss(module,feed,user,*,gone=None):
 def run(i,d):
     base,ca,other_ca=i['pam_tls']
     assert urlsplit(base).hostname=='127.0.0.1'
-    req=verified(base,ca);assert req('/api/v1/setup')[0]==404
+    req=verified(base,ca);assert req('/api/v1/setup')[0]==200
     primary=d['a_id'];other=d['b_id'];j=i['jout'];a=i['admin'];u=d['fallback'];pw=i['dept_password']
     authentication='/api/v1/host/pam/auth';account='/api/v1/host/pam/account'
     subject={k:u[k] for k in ('username','uid_number','gid_number')}
@@ -74,7 +74,7 @@ def run(i,d):
     nss=os.getenv('LAB_NSS_FIXTURE_MODULE')
     if nss:
         glibc_nss(nss,g,u)
-        cases['actual glibc getent from dedicated TLS feed']='PASS (private fixture lease)'
+        cases['actual glibc getent from shared HTTPS feed']='PASS (private fixture lease)'
 
     initial=json.loads(tested('correct password',authentication,primary,good,200))
     assert initial['ok'] is True
@@ -96,10 +96,10 @@ def run(i,d):
         else:raise AssertionError('Untrusted certificate accepted: '+name)
     cert_fail('untrusted CA',verified(base,other_ca))
     cert_fail('wrong certificate hostname',verified(base.replace('127.0.0.1','localhost'),ca))
-    # No credential sent to unencrypted/ordinary web listeners even in this synthetic test.
+    # No credential sent to HTTP sites even in this synthetic test.
     r=i['anon'].request.post(i['base']+authentication, data={},headers={'Content-Type':'application/json'})
     assert r.status==404
-    cases['ordinary portal explicitly not an authenticator']=404
+    cases['HTTP site rejects authentication']=404
     current=good
     if 'credential_epoch' in initial:
         changed='Qa-Linux!'+secrets.token_hex(8)
@@ -122,4 +122,4 @@ def run(i,d):
         cases['revocation from live host feed no longer resolves through getent']='PASS'
 
     raw=json.dumps(j(a,'GET','/admin/audit'));assert pw not in raw and primary not in raw
-    (i['out']/'pam-tls-receipt.json').write_text(json.dumps({'status':'PASS','backend':'actual dedicated Rust listener / PostgreSQL. Loopback and synthetic CA, synthetic user only.','cases':cases,'not_tested':['physical host sshd','OS PAM account/session','NSS deployment']},ensure_ascii=False,indent=2)+'\n')
+    (i['out']/'pam-tls-receipt.json').write_text(json.dumps({'status':'PASS','backend':'shared Rust API / PostgreSQL. Loopback and synthetic CA, synthetic user only.','cases':cases,'not_tested':['physical host sshd','OS PAM account/session','NSS deployment']},ensure_ascii=False,indent=2)+'\n')

@@ -28,6 +28,8 @@ export function renderFields({fields,shells=[],creating=false,groups=[]}) {
         opt.attrs='inputmode="numeric" pattern="[0-9]{1,10}"';
         opt.placeholder="自动分配";
       }
+      if (creating && k==="sambaSID") opt.placeholder="按域 SID 和 UID 自动生成";
+      if (creating && k==="sambaPrimaryGroupSID") opt.placeholder="使用所选主组的 SID";
       if (creating && k==="homeDirectory") opt.placeholder="按用户名自动生成";
       if (creating && ["sn","displayName"].includes(k)) opt.placeholder="默认使用真实姓名";
       if (k==="gidNumber" && groups.length) {

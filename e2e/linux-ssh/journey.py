@@ -1,4 +1,5 @@
 """CI-only: the portal, PG, sshd, host policy, NSS, PAM and relay are real. All identities are synthetic."""
+import ssl
 import http.cookiejar
 import json
 from pathlib import Path
@@ -9,13 +10,14 @@ import time
 import urllib.error
 import urllib.request
 
-origin = 'http://127.0.0.1:18091'
+origin = 'https://127.0.0.1:18091'
 work=Path(sys.argv[1])
 assert work.is_dir() and work.name.startswith('lab-ssh-qa.') and sys.argv[2].startswith('lab-ssh-qa-')
 compose=['docker','compose','--project-directory',str(work),'-p',sys.argv[2],
          '-f',str(work/'compose.yaml'),'-f',str(work/'compose.qa.yaml')]
 def client():
     op=urllib.request.build_opener(urllib.request.ProxyHandler({}),
+          urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(work/'.secrets/qa-ca'))),
           urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     def call(method,path,form=None):
         data=None if form is None else json.dumps(form).encode()
@@ -91,10 +93,10 @@ assert len(token)==64 and all(c in "0123456789abcdef" for c in token)
 for flag,wanted in (('--http2','2'),('--http1.1','1.1')):
     protocol=exe('curl','--silent','--show-error','--fail',flag,'--cacert','/etc/lab-test-ca.pem',
                   '--config','-','--output','/dev/null','--write-out','%{http_version}',
-                  'https://api:8543/api/v1/host/grants',
+                  'https://web:8080/api/v1/host/grants',
                   stdin=f'header = "Authorization: Bearer {token}"\nheader = "Accept-Encoding: gzip, br"\n').stdout.strip()
     assert protocol==wanted,(flag,protocol)
-pass_case('dedicated host TLS negotiates HTTP/2 and HTTP/1.1 with real authenticated requests')
+pass_case('shared web TLS negotiates HTTP/2 and HTTP/1.1 with real authenticated requests')
 member('POST','/me/ssh-keys',dict(label='disposable CI only',public_key=public))
 def refresh():exe('/usr/libexec/lab-host-policy','refresh',user='10992:10992')
 refresh()
@@ -223,7 +225,7 @@ try:
     assert all('[MoePAM]' not in x.stdout+x.stderr for x in (sftp,scp))
     assert all(exe('cat','/run/lab-test/'+x+'-marker').stdout=='kept' for x in ('scp','sftp'))
     # Local refused primary, valid secondary; no synthetic endpoint body or URL is printed.
-    tty_config(dict(cfg,endpoint=cfg['endpoint'].replace(':8543',':1'),fallback_endpoints=[cfg['endpoint']]))
+    tty_config(dict(cfg,endpoint=cfg['endpoint'].replace(':8080',':1'),fallback_endpoints=[cfg['endpoint']]))
     fallback=markers(ssh('publickey',pty=True,stdin='exit\n'))
     assert len(fallback)==3 and fallback[0]=='[MoePAM] authorization: primary network; trying backup 1'
     assert re.fullmatch(r'\[MoePAM\] authorization: OK \(backup1, [0-9]{1,6} ms\)',fallback[1]) and fallback[2]==expected_home

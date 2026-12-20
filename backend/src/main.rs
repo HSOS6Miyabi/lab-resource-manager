@@ -40,6 +40,11 @@ async fn guard(State(s): State<App>, mut req: Request, next: Next) -> Response {
     request_guard(req, next, Some(&site.origin)).await
 }
 async fn host_guard(req: Request, next: Next) -> Response {
+    if req.method() == axum::http::Method::POST
+        && !req.extensions().get::<sites::Site>().is_some_and(sites::Site::secure)
+    {
+        return Error::missing().into_response();
+    }
     request_guard(req, next, None).await
 }
 async fn request_guard(req: Request, next: Next, origin: Option<&str>) -> Response {
@@ -261,7 +266,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             axum::routing::patch(admin::patch_resource).delete(admin::delete_resource),
         )
         .route("/admin/resources/{id}/host-token", post(admin::host_token))
-        .route("/host/grants", get(admin::host_grants))
+        .merge(pam::routes())
         .route(
             "/admin/departments",
             get(listing::departments).post(admin::create_department),
@@ -320,7 +325,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .with_state(s.clone())
         .nest("/api/v1", api);
-    pam::start(s.clone()).await?;
     let listener = tokio::net::TcpListener::bind(
         env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
     )

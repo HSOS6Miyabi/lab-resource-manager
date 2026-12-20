@@ -61,7 +61,7 @@ ui_headers() {
 }
 tls_config() {
   if [ -n "$tls" ]; then
-    printf '    ssl_certificate "%s";\n    ssl_certificate_key "%s";\n    ssl_protocols TLSv1.2 TLSv1.3;\n' "$cert" "$key"
+    printf '    http2 on;\n    ssl_certificate "%s";\n    ssl_certificate_key "%s";\n    ssl_protocols TLSv1.2 TLSv1.3;\n' "$cert" "$key"
   fi
 }
 cat <<HEAD
@@ -110,7 +110,10 @@ SITE
   printf '    if ($http_host != "%s") { return 421; }\n' "$auth"
   printf '%s\n' '    add_header X-Content-Type-Options nosniff always;' '    add_header Referrer-Policy no-referrer always;' '    add_header X-Frame-Options DENY always;'
   if [ -n "$p" ]; then printf '    location = %s { return 308 %s/$is_args$args; }\n' "$p" "$p"; fi
-  printf '    location ^~ %s/api/v1/host/pam/ { return 404; }\n' "$p"
+  printf '    location ^~ %s/api/v1/host/pam/ {\n' "$p"
+  printf '%s\n' '    client_max_body_size 8k;' '    client_body_buffer_size 8k;' '    gzip off;'
+  proxy "$strip" "$auth" '/api/v1/host/pam/' 46s
+  printf '%s\n' '    }'
   # Allow backend S3 timeout/rollback to complete; normal API stays at 35s.
   # The admin probe performs PUT + GET + DELETE (45s budget each).
   for storage_route in storage_probe avatar download; do

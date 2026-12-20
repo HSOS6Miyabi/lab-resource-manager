@@ -28,7 +28,7 @@ export LAB_COOKIE_SECURE='true'
 3. 会话 Cookie 不设置 `Domain`，路径绑定入口，HTTPS 使用 Secure。后端也校验对应入口的会话；即使复制 Cookie、改名也不能跨入口使用。浏览器有 `Origin` 的修改请求必须与当前入口精确一致。多入口或前缀更新后，以新入口重新登录。
 4. 管理员邀请使用实际创建它的页面地址；登录、验证邮箱和找回等 SMTP 链接统一以主入口（含前缀）生成，不会随着触发邮件的站点改变。
 5. 在同一个 OIDC 客户端白名单注册每个入口的完整地址，例如 `https://a.example.test/lab/api/v1/auth/oidc/callback` 和 `https://b.example.test/api/v1/auth/oidc/callback`；不用通配符。发起登录的入口决定一次性 state 和回调，只能在同一入口消费。门户会话不因 IdP 在另一个入口已登录而自动共享。凭据、回调的 query/授权码/state 不应进入访问日志或验收截图。细节见 [SSO 部署说明](../sso/broker/README.zh-CN.md)。
-6. Linux PAM/NSS 与 Windows 主机接入继续走专用 HTTPS 和逐主机令牌，不公开到任一门户入口。主机访问不了某个门户域名，不意味着应关闭 PAM TLS 或改用浏览器 Cookie。
+6. Linux PAM/NSS 与 Windows 客户端共用门户 HTTPS 入口。为每台主机分别签发令牌。Linux 客户端的 `endpoint` 包含站点前缀和授权名单路径，Windows 客户端的 `origin` 使用根路径站点，网关按站点前缀转发 `/api/v1/host/` 下的请求。
 
 ## 发布前验收
 

@@ -1,5 +1,4 @@
-//! Native host verifier. Only the dedicated rustls listener below exposes these routes.
-//! Never trusts forwarded headers, password hashes supplied by hosts or browser sessions.
+//! Host authentication and authorization on the main API router.
 use crate::core::*;
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
@@ -7,32 +6,22 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Extension, Json, Router,
+    Json, Router,
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{env, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
-use tokio_rustls::{
-    rustls::{
-        self,
-        pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
-    },
-    TlsAcceptor,
-};
+use std::{net::SocketAddr, time::Duration};
 use tower_http::compression::{
     predicate::{Predicate, SizeAbove},
     CompressionLayer, CompressionLevel,
 };
 use zeroize::Zeroizing;
 
-const TLS_CONNECTIONS: usize = 128;
 const ACTIVE_REQUESTS: usize = 128;
-const HTTP2_STREAMS_PER_CONNECTION: u32 = 8;
 const HEADER_BYTES: u32 = 16 * 1024;
 const HEADER_FIELDS: usize = 32;
 const REQUEST_BODY_BYTES: usize = 8 * 1024;
-const TLS_HANDSHAKE_BUDGET: Duration = Duration::from_secs(5);
-const CONNECTION_BUDGET: Duration = Duration::from_secs(45);
+const REQUEST_BUDGET: Duration = Duration::from_secs(45);
 
 async fn host_request_limits(req: Request, next: Next) -> Response {
     let bytes: usize = req
@@ -46,14 +35,14 @@ async fn host_request_limits(req: Request, next: Next) -> Response {
     {
         return Error::new(431, "host_headers_too_large", "请求头过大").into_response();
     }
-    // Multiplexing must not increase aggregate in-flight handler work above
-    // the old HTTP/1 connection budget. Existing per-host and credential
-    // limits still run inside the handlers.
     static REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(ACTIVE_REQUESTS);
     let Ok(_permit) = REQUESTS.try_acquire() else {
         return Error::new(503, "host_busy", "主机接口繁忙，请稍后重试").into_response();
     };
-    next.run(req).await
+    match tokio::time::timeout(REQUEST_BUDGET, next.run(req)).await {
+        Ok(response) => response,
+        Err(_) => offline().into_response(),
+    }
 }
 
 async fn roster_headers(mut response: Response) -> Response {
@@ -174,42 +163,16 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
         json!({"ok":true})
     }))
 }
-pub async fn start(s: App) -> Result<(), Box<dyn std::error::Error>> {
-    let bind = env::var_os("LAB_PAM_HTTPS_BIND");
-    if bind.is_none() {
-        if env::var_os("LAB_PAM_TLS_CERT_FILE").is_some()
-            || env::var_os("LAB_PAM_TLS_KEY_FILE").is_some()
-        {
-            return Err("LAB_PAM_HTTPS_BIND is required with PAM TLS files".into());
-        }
-        return Ok(());
-    }
-    let certs = CertificateDer::pem_file_iter(PathBuf::from(env::var("LAB_PAM_TLS_CERT_FILE")?))?
-        .collect::<Result<Vec<_>, _>>()?;
-    let key = PrivateKeyDer::from_pem_file(PathBuf::from(env::var("LAB_PAM_TLS_KEY_FILE")?))?;
-    // Same explicit, standards-based TLS backend as this build's existing clients.
-    // Do not depend on a process-global provider that may change with feature unification.
-    // No claim of a post-quantum key exchange is made for the ring distribution.
-    #[allow(deprecated)]
-    let provider = rustls::crypto::ring::default_provider();
-    let mut cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(certs, key)?;
-    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    let tls = TlsAcceptor::from(Arc::new(cfg));
-    let listener =
-        tokio::net::TcpListener::bind(bind.unwrap().to_str().ok_or("invalid TLS listen address")?)
-            .await?;
-    let api = Router::new()
-        .route("/api/v1/host/pam/auth", post(auth))
-        .route("/api/v1/host/pam/account", post(account))
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/host/pam/auth", post(auth))
+        .route("/host/pam/account", post(account))
         .route(
-            "/api/v1/host/pam/login-events",
+            "/host/pam/login-events",
             post(crate::resource_login::host_event),
         )
         .route(
-            "/api/v1/host/grants",
+            "/host/grants",
             get(crate::admin::host_grants)
                 // Only this trusted bulk GET may use HTTP content coding.
                 // Password/auth/account/session routes are never compressed.
@@ -227,66 +190,7 @@ pub async fn start(s: App) -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .layer(middleware::map_response(roster_headers)),
         )
-        .fallback(|| async { Error::missing() })
         .layer(DefaultBodyLimit::max(REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(crate::host_guard))
         .layer(middleware::from_fn(host_request_limits))
-        .with_state(s);
-    let slots = Arc::new(tokio::sync::Semaphore::new(TLS_CONNECTIONS));
-    tokio::spawn(async move {
-        loop {
-            let Ok(permit) = slots.clone().acquire_owned().await else {
-                break;
-            };
-            let (stream, addr) = match listener.accept().await {
-                Ok(v) => v,
-                Err(_) => {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    continue;
-                }
-            };
-            let tls = tls.clone();
-            let svc = api.clone().layer(Extension(ConnectInfo(addr)));
-            tokio::spawn(async move {
-                let _permit = permit;
-                let Ok(Ok(stream)) =
-                    tokio::time::timeout(TLS_HANDSHAKE_BUDGET, tls.accept(stream)).await
-                else {
-                    return;
-                };
-                // Choose the protocol solely from authenticated TLS ALPN.
-                // Legacy clients without ALPN still use HTTP/1.1. There is no
-                // protocol sniffing or cleartext HTTP/2 upgrade path.
-                let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
-                let service = hyper_util::service::TowerToHyperService::new(svc);
-                let io = hyper_util::rt::TokioIo::new(stream);
-                if h2 {
-                    let mut builder = hyper::server::conn::http2::Builder::new(
-                        hyper_util::rt::TokioExecutor::new(),
-                    );
-                    builder
-                        .max_concurrent_streams(HTTP2_STREAMS_PER_CONNECTION)
-                        .max_pending_accept_reset_streams(16)
-                        .max_header_list_size(HEADER_BYTES)
-                        .initial_stream_window_size(16 * 1024)
-                        .initial_connection_window_size(128 * 1024)
-                        .max_send_buf_size(32 * 1024);
-                    let _ = tokio::time::timeout(
-                        CONNECTION_BUDGET,
-                        builder.serve_connection(io, service),
-                    )
-                    .await;
-                } else {
-                    let mut builder = hyper::server::conn::http1::Builder::new();
-                    builder.max_headers(HEADER_FIELDS).max_buf_size(32 * 1024);
-                    let _ = tokio::time::timeout(
-                        CONNECTION_BUDGET,
-                        builder.serve_connection(io, service),
-                    )
-                    .await;
-                }
-            });
-        }
-    });
-    Ok(())
 }

@@ -673,7 +673,17 @@ async function settingsPage(tab) {
             value: (s.shells || []).join("\n"),
             help: "每行一个绝对路径。",
           }) +
-          homeTemplateControl(s.linux_home_template),
+          homeTemplateControl(s.linux_home_template) +
+          field("samba_domain_sid", "Samba 域 SID 前缀", {
+            value: s.samba_domain_sid || "",
+            placeholder: "自动使用 LDAP 主组所属的域",
+            help: "填写 S-1-5-21 开头的域 SID，不含用户 RID。须与主组所属域一致。",
+          }) +
+          field("samba_rid_base", "用户 RID 起始值", {
+            value: String(s.samba_rid_base ?? 1000),
+            type: "number", required: true, attrs: 'min="1000" max="294967294" step="2"',
+            help: "新用户 RID 等于起始值加上 UID 的两倍。修改设置不会重写已有用户的 SID。",
+          }),
         "保存通用设置",
       );
     } else if (tab === "mail" || tab === "storage") {

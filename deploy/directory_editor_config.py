@@ -13,6 +13,7 @@ verifier=subprocess.check_output(['docker','run','--network','none','--entrypoin
 cfg=Path('ldap/slapd.conf').read_text()
 base=re.search(r'^suffix "([^"]+)"',cfg,re.M)[1]
 dn="cn=editor,dc=directory-editor"
+cfg='localSSF 128\n'+cfg
 cfg=cfg.replace('moduleload back_mdb','moduleload back_mdb\nmoduleload smbk5pwd\nmoduleload argon2\npassword-hash {ARGON2}',1)
 cfg=cfg.replace('database mdb',"""attributetype ( 1.3.6.1.4.1.24552.500.1.1.1.13 NAME 'sshPublicKey' DESC 'OpenSSH public key' EQUALITY octetStringMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.40 )
 objectclass ( 1.3.6.1.4.1.24552.500.1.1.2.0 NAME 'ldapPublicKey' SUP top AUXILIARY MAY ( sshPublicKey $ uid ) )

@@ -21,7 +21,7 @@ write(cfg/'pam.token',received['token'],0o400)
 write(q/'password',received['password']+'\n',0o400)
 write(cfg/'ca.pem',Path('/etc/lab-test-ca.pem').read_text(),0o644)
 write(cfg/'host.json',json.dumps({
-    'endpoint':'https://api:8543/api/v1/host/grants','ca_file':str(cfg/'ca.pem'),
+    'endpoint':'https://web:8080/api/v1/host/grants','ca_file':str(cfg/'ca.pem'),
     'resource_id':received['resource_id'],'token_file':str(cfg/'sync.token'),
     'pam_token_file':str(cfg/'pam.token'),'pam_service':'sshd','pam_https_enabled':True,
     'nss_cache_writer_uid':10992,'home_roots':['/srv/qa-homes']

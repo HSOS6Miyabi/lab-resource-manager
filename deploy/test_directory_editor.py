@@ -43,9 +43,12 @@ if __name__=='__main__':
     req=dict(kind="user",name="newdemo",number=10050)
     password=secrets.token_urlsafe(30)
     changes=dict(uidNumber="10050",gidNumber="10012",loginShell="/bin/bash",
-                 homeDirectory="/home/newdemo",sn="Demo",sambaSID="S-1-5-21-12345-12345-12345-2005")
-    editor.execute(c,base,dict(req,op="create",real_name="New Demo",email="demo@example.invalid",password=password,changes=changes))
+                 homeDirectory="/home/newdemo",sn="Demo")
+    receipt=editor.execute(c,base,dict(req,op="create",rid_base=2000,real_name="New Demo",email="demo@example.invalid",password=password,changes=changes))
     row=editor.execute(c,base,dict(req,op="read"))
+    assert receipt["smb"]=="initialized"
+    assert row["fields"]["sambaSID"]=="S-1-5-21-12345-12345-12345-22100"
+    assert row["fields"]["sambaPrimaryGroupSID"]=="S-1-5-21-12345-12345-12345-2002"
     assert row["fields"]["gidNumber"]=="10012"
     ldap.initialize("ldaps://directory.lab.internal:1389").simple_bind_s(row["dn"],password)
     editor.execute(c,base,dict(req,op="write",revision=row["revision"],changes={"loginShell":"/bin/sh"}))

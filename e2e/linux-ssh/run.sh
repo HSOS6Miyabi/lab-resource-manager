@@ -3,7 +3,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; root="$(cd "$here/../.." && pwd)"
 work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/lab-ssh-qa.XXXXXXXX")"
-export LAB_HTTP_PORT=18091 PUBLIC_ORIGIN=http://127.0.0.1:18091 PUBLIC_BASE_PATH=/ PUBLIC_SITES='[]' LAB_COOKIE_SECURE=false
+export LAB_HTTP_PORT=18091 PUBLIC_ORIGIN=https://127.0.0.1:18091 PUBLIC_BASE_PATH=/ PUBLIC_SITES='[{"origin":"https://web:8080","base_path":""}]' LAB_COOKIE_SECURE=true
 project="lab-ssh-qa-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-0}-$$"
 export LAB_SSH_QA_IMAGE="lab-ssh-fixture:$project"
 compose=(docker compose --project-directory "$work" -p "$project" -f "$work/compose.yaml" -f "$work/compose.qa.yaml")
@@ -36,7 +36,7 @@ PYVERIFY
     umask 077
     openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=fixture-only QA CA' -keyout ca.key -out qa-ca >/dev/null 2>&1
     openssl req -new -newkey rsa:2048 -nodes -subj '/CN=api' -keyout qa-key -out api.csr >/dev/null 2>&1
-    printf 'subjectAltName=DNS:api\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > ext
+    printf 'subjectAltName=DNS:web,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > ext
     openssl x509 -req -in api.csr -CA qa-ca -CAkey ca.key -CAcreateserial -days 1 -extfile ext -out qa-cert >/dev/null 2>&1
     chmod 0444 qa-ca qa-cert qa-key  # Compose binds individual files into selected containers; parent dir 0700.
 )

@@ -54,12 +54,12 @@ docker compose -p lab-acceptance -f compose.yaml -f local-build.compose.yaml -f 
 为门户用户组同步补充 POSIX GID，另加 `-f identity-group.compose.yaml`。预建专用 LDAP OU，提供 `LAB_IDENTITY_GROUP_CONTAINER_DN`、独立 writer DN 和可由 UID 10001 读取的凭据文件路径 `LAB_IDENTITY_GROUP_FILE`。writer 只写专用 OU 内的受管组和版本记录，只读核对必要的 UID/GID 和冲突，不能改已有外部组、用户主组、密码、Shell 或公钥。CA 校验的 LDAPS 与私有 IPC 保持启用。选用没有被目标主机本地用户或组占用的 GID，先用隔离目录与测试账号验证 `gidNumber`、`memberUid` 和实际的 `id` 输出。目录补充组身份是 LDAP 域的共同属性，不替代每台服务器的准入检查。
 
 
-## 可选 Linux PAM／NSS 与 Windows RDP 专用 HTTPS
-门户默认不启用 PAM 密码验证 API，不把它接到普通 Web 网关。仅在明确授权的 Linux 或 Windows 主机访问组件需要使用时添加 `-f pam-https.compose.yaml`：`LAB_PAM_TLS_CERT` 是匹配客户端所用 DNS 名称（证书 SAN）的 PEM 链，`LAB_PAM_TLS_KEY` 是 API UID 10001 可读的 0400/0600 私钥。均从宿主机**只读**挂入。默认只绑定宿主回环 18443；若目标 Linux 主机需要联网，通过部署方明确限定的私有接口和网络 ACL 可达，配置正确的 CA 和 DNS。不得关闭 TLS 证书或主机名验证。每台服务器使用自己独立的、能轮换的主机接入令牌，不能共用。
-```sh
-LAB_PAM_TLS_CERT=/secure/path/host-access-chain.pem LAB_PAM_TLS_KEY=/secure/path/host-access-key.pem \
- docker compose -f compose.yaml -f pam-https.compose.yaml up -d --pull always --no-build --wait
-```
+## Linux PAM、NSS 与 Windows RDP 接入
+
+主机认证、授权名单和登录事件由门户 API 统一处理。沿用现有 Web 网关和 HTTPS 证书。将 API 置于私有网络，仅由可信网关转发请求。网关必须在接收主机请求前完成 TLS 握手，并按站点配置设置 Host 和路径前缀。
+
+在每台服务器上单独配置主机令牌。Linux 客户端按[主备配置](../identity/docs/https-failover.zh-CN.md)填写完整的 `endpoint`。Windows 客户端的 `origin` 填写根路径站点的地址，例如 `https://sso.example.org`。直接调用 API 时也可以使用带前缀的站点，例如 `https://a.example.org/lab/api/v1/host/pam/account`。
+
 PAM/NSS 只配置在单独验收的目标 Linux 机器，避免修改部署 API 的宿主机账户。他人已创建的家目录不自动迁移；全局和逐主机策略只影响该用户在主机上的有效路径。请保留本地应急 SSH/控制台接入，不把 PAM 配置覆盖到全系统。容器启动、真正的目标主机 NSS/PAM 集成应分别执行验收。
 
 
@@ -97,7 +97,7 @@ location ^~ /lab/ {
 
 先在经管理员指定的可丢弃 Linux VM 上验收；当前云端没有已暴露的 KVM/容器守护进程，真实 SSH/PAM 建家不能由本地组装/浏览器回归替代。使用官方带校验值的发行版镜像，独立临时网卡/卷、合成账号与端口，不接生产 LDAP、邮箱、S3 或目标主机，不改变云端/日常工作站的 /etc。
 
-1. 从单独测试目录执行 `docker compose config --quiet`，再执行 `docker compose -p lab-smoke up -d --pull always --no-build --wait` 与 `docker compose -p lab-smoke ps`。实际浏览器完成初始化、退出重登、资源授权。重建 Web/API 后点开原数据，确认数据库持久化。需要额外 TLS 时用 `-f pam-https.compose.yaml` 提供临时 CA 签发证书。
+1. 从单独测试目录执行 `docker compose config --quiet`，再执行 `docker compose -p lab-smoke up -d --pull always --no-build --wait` 与 `docker compose -p lab-smoke ps`。实际浏览器完成初始化、退出重登、资源授权。重建 Web/API 后点开原数据，确认数据库持久化。
 2. 依 [Linux 主机的 NSS/PAM 配置](../identity/README.zh-CN.md) 在**隔离目标 VM**安装发布模块和精确的主机授权，保留现有主机入口；新建专用测试 sshd 配置，用 `sshd -t -f <合成测试配置>` 验证后，只监听仅用于测试的回环/专网端口。先查 `getent -s lab passwd <合成用户>` 和 `getent -s lab initgroups <合成用户>`，确认 UID/GID、shell 和有效家目录。
 3. 用交互提示输入合成密码（不写 argv 或日志）：`ssh -p <测试端口> <合成用户>@<测试地址>`。核对首次登录实际创建 0700 家目录、预置文件和所有者一致；退出后创建文件并二次登录核对原内容完整。错密、错误主机、撤权、禁用分别做新连接的拒绝验证。不要强断其他会话。回收此次启动的测试容器和虚拟机；不要对正式 Compose 卷使用 `down -v`。
 4. Windows NLA 验收需要另一台独立的可销毁测试机；按 [Windows 的验收矩阵](../windows-rdp/README.zh-CN.md) 核对已授权账号、错误密码、未授权账号、换密重绑、撤权以及失联绝对到期。PE 链接成功不是原生远程桌面登录成功。
@@ -106,6 +106,14 @@ location ^~ /lab/ {
 
 运行合成验收前，先签出到一个全新的测试目录，再生成该目录专用的 `deploy/.secrets`，使用专用 Compose 项目和数据卷。**仅修改 Compose 项目名不会把现有目录里的文件式 secrets 隔离开**。不要在已有生产部署目录运行合成测试，也不要复用生产 LDAP、SMTP、S3、Keycloak 或主机凭据。
 
-[Windows 原生 RDP 客户端](../windows-rdp/README.zh-CN.md)和 Linux PAM 可使用同一个专用 HTTPS 服务地址，但每台资源主机都必须独立登记、使用自己的令牌；不要把同一个主机令牌复制给多台机器。
+[Windows 原生 RDP 客户端](../windows-rdp/README.zh-CN.md)和 Linux PAM 可使用同一个门户 HTTPS 地址，但每台资源主机都必须独立登记、使用自己的令牌；不要把同一个主机令牌复制给多台机器。
 
 详细入口配置见 [多入口部署说明](../docs/PUBLIC_ENTRANCES.zh-CN.md)。
+
+## 本机 PostgreSQL 和 OpenLDAP
+
+复用本机 PostgreSQL 时，依次加载 `compose.yaml` 和 `external-pg-unix.compose.yaml`，再加载其他服务配置。应用以 `lab_app` 身份连接 `lab` 数据库，套接字目录为 `/run/postgresql`。数据库管理员应先配置本机身份验证和数据库访问范围，避免向容器共享采用 `trust` 的套接字。
+
+使用 `directory-editor.compose.yaml` 时，目录编辑器和身份服务通过专用卷中的 `/run/lab-ldapi/directory.sock` 连接 OpenLDAP。目录配置需包含 `localSSF 128`。外部客户端继续使用 LDAPS。
+
+在系统设置的通用设置中配置 Samba 域 SID 前缀和用户 RID 起始值。留空域 SID 时，开户程序从 LDAP 主组读取域 SID。新账号使用主组 SID 和自动分配的用户 SID。管理员可在创建时指定同域内未占用的用户 SID。系统通过 OpenLDAP 的 smbk5pwd 同步密码，并在开户时检查密码设置时间和用户绑定结果。`initialized` 表示目录已初始化，实际共享访问还需 Samba 服务和共享权限。

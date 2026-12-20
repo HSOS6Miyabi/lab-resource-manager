@@ -38,6 +38,8 @@ struct Config {
     #[serde(default)]
     nss_cache_writer_uid: Option<u32>,
     #[serde(default)]
+    nss_group_aliases: std::collections::BTreeMap<u32, String>,
+    #[serde(default)]
     pam_https_enabled: bool,
 }
 #[derive(Serialize, Deserialize, Clone)]
@@ -295,8 +297,15 @@ fn publish_nss(conf: &Config, g: &Grants) -> Result<(), Any> {
         let groups: Vec<_> = u
             .unix_groups
             .iter()
-            .filter(|v| ident(&v.name) && supp_gid(v.gid_number))
+            .filter(|v| supp_gid(v.gid_number))
             .cloned()
+            .map(|mut group| {
+                if let Some(name) = conf.nss_group_aliases.get(&group.gid_number) {
+                    group.name.clone_from(name);
+                }
+                group
+            })
+            .filter(|v| ident(&v.name))
             .collect();
         if groups.iter().filter(|g| g.gid_number == gid).count() != 1 {
             continue;

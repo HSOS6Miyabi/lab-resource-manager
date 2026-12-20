@@ -1,14 +1,21 @@
 services:
   directory:
     pull_policy: always
-    command: ["-d","0","-f","/config/editor.conf","-h","ldaps:///"]
+    command: ["-d","0","-f","/config/editor.conf","-h","ldaps:/// ldapi://%2Frun%2Flab-ldapi%2Fdirectory.sock"]
+    volumes: [ldapi:/run/lab-ldapi]
+  identity:
+    environment:
+      LAB_IDENTITY_TARGET_URI: "ldapi://%2Frun%2Flab-ldapi%2Fdirectory.sock"
+    volumes: [ldapi:/run/lab-ldapi:ro]
   api:
     environment:
       LAB_DIRECTORY_USER_LIFECYCLE: "enabled"
-      LAB_IDENTITY_TARGET_URI: "${LAB_IDENTITY_TARGET_URI}"
+      LAB_IDENTITY_TARGET_URI: "ldapi://%2Frun%2Flab-ldapi%2Fdirectory.sock"
       LAB_IDENTITY_BASE: "${LAB_IDENTITY_BASE}"
-    volumes: ["./material/ca.pem:/run/directory-ca.pem:ro"]
+    volumes: ["./material/ca.pem:/run/directory-ca.pem:ro", "ldapi:/run/lab-ldapi:ro"]
     secrets: [directory_editor]
 secrets:
   directory_editor:
     file: ./.secrets/directory-editor
+volumes:
+  ldapi: {}

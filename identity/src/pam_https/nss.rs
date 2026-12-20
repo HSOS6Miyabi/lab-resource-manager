@@ -1,5 +1,5 @@
-// Narrow glibc NSS provider. No HTTP, authentication, shadow data or arbitrary
-// account enumeration. All public rows originate in the validated host lease.
+// Narrow glibc NSS provider. No HTTP, authentication, shadow data or ungranted
+// accounts. All public rows originate in the validated host lease.
 #[path = "../nss_wire.rs"]
 mod wire;
 use libc::{c_char, c_int, gid_t, uid_t};
@@ -442,5 +442,58 @@ pub unsafe extern "C" fn _nss_lab_initgroups_dyn(
             *start += 1;
         }
         SUCCESS
+    })
+}
+
+// Keep separate process-wide cursors. A short buffer must retry the same row.
+static PASSWD_POS: Mutex<usize> = Mutex::new(0);
+static GROUP_POS: Mutex<u32> = Mutex::new(0);
+
+#[no_mangle]
+pub extern "C" fn _nss_lab_setpwent(_: c_int) -> c_int {
+    *PASSWD_POS.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+    SUCCESS
+}
+#[no_mangle]
+pub extern "C" fn _nss_lab_endpwent() -> c_int {
+    _nss_lab_setpwent(0)
+}
+#[no_mangle]
+pub extern "C" fn _nss_lab_setgrent(_: c_int) -> c_int {
+    *GROUP_POS.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+    SUCCESS
+}
+#[no_mangle]
+pub extern "C" fn _nss_lab_endgrent() -> c_int {
+    _nss_lab_setgrent(0)
+}
+#[no_mangle]
+pub unsafe extern "C" fn _nss_lab_getpwent_r(
+    p: *mut libc::passwd, b: *mut c_char, l: usize, e: *mut c_int,
+) -> c_int {
+    guard(|| {
+        let Some(c) = load() else { return MISSING };
+        let mut pos = PASSWD_POS.lock().unwrap_or_else(|err| err.into_inner());
+        let Some(user) = c.lease.members.get(*pos) else { return MISSING };
+        let status = user_entry(user, p, b, l, e);
+        if status == SUCCESS {
+            *pos += 1;
+        }
+        status
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn _nss_lab_getgrent_r(
+    p: *mut libc::group, b: *mut c_char, l: usize, e: *mut c_int,
+) -> c_int {
+    guard(|| {
+        let Some(c) = load() else { return MISSING };
+        let mut pos = GROUP_POS.lock().unwrap_or_else(|err| err.into_inner());
+        let Some((&id, group)) = c.groups.range(*pos..).next() else { return MISSING };
+        let status = group_entry(group, id, p, b, l, e);
+        if status == SUCCESS {
+            *pos = id + 1;
+        }
+        status
     })
 }

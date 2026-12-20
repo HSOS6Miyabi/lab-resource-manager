@@ -2,6 +2,7 @@
 Never mount production files, contact a third-party identity provider, or bind non-loopback by default."""
 import argparse, functools, hashlib, http.client, http.server, json, mimetypes, os, secrets, socket, subprocess, shutil, sys, tempfile, threading, time, urllib.request
 from pathlib import Path
+from contextlib import ExitStack
 from journey import run
 ROOT=Path(__file__).resolve().parent.parent
 
@@ -22,7 +23,7 @@ class Proxy(http.server.SimpleHTTPRequestHandler):
             body=self.rfile.read(n) if n else None
             if self.command=="PUT" and self.path.split("?")[0]=="/api/v1/me/avatar":
                 self.server.avatar_digest=(hashlib.sha256(body or b"").digest(),n)
-            c.request(self.command,self.path,body=body,headers={k:v for k,v in self.headers.items() if k.lower() not in {'connection','proxy-connection','transfer-encoding'}})
+            c.request(self.command,self.path,body=body,headers={k:v for k,v in self.headers.items() if k.lower() not in {'connection','proxy-connection','transfer-encoding','x-lab-public-base-path'}} | {'X-Lab-Public-Base-Path':'/'})
             r=c.getresponse();b=r.read();self.send_response(r.status)
             for k,v in r.getheaders():
                 if k.lower() not in {'connection','transfer-encoding','content-length','server','date'}:self.send_header(k,v)
@@ -47,7 +48,7 @@ def pam_tls_fixture(t):
     ext=t/"qa-pam.ext";ext.write_text("subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n")
     openssl("x509","-req","-in",t/"qa-pam.csr","-CA",ca,"-CAkey",cak,"-set_serial",1,"-days",1,"-extfile",ext,"-out",cert)
     key.chmod(0o600)
-    return {"LAB_PAM_HTTPS_BIND":f"127.0.0.1:{port}","LAB_PAM_TLS_CERT_FILE":str(cert),"LAB_PAM_TLS_KEY_FILE":str(key)},(f"https://127.0.0.1:{port}",ca,other)
+    return {"LAB_TEST_WEB_ADDR":f"127.0.0.1:{port}","LAB_TEST_WEB_CERT":str(cert),"LAB_TEST_WEB_KEY":str(key)},(f"https://127.0.0.1:{port}",ca,other)
 
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--width',type=int,choices=[320,360,390,1440],required=True);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--departments',action='store_true');ap.add_argument('--transfer-only',action='store_true');ap.add_argument('--shared-groups-only',action='store_true');ap.add_argument('--approval-groups-only',action='store_true');ap.add_argument('--apps-only',action='store_true');ap.add_argument('--home-only',action='store_true');ap.add_argument('--pam-tls',action='store_true');a=ap.parse_args();assert not a.pam_tls or a.home_only
@@ -78,8 +79,15 @@ def main():
         os.environ["LAB_BOOTSTRAP_TOKEN"]=secrets.token_hex(32)
         env={**os.environ,"BIND_ADDR":f"127.0.0.1:{apiport}","PUBLIC_ORIGIN":base,"LAB_COOKIE_SECURE":"false","LAB_MASTER_KEY_FILE":str(key),"LAB_STORAGE_ROOT":str(t/'storage')}
         tls_vars,tls=pam_tls_fixture(t) if a.pam_tls else ({},None)
-        env.update(tls_vars)
-        with (t/'api.log').open('wb') as log:
+        with (t/'api.log').open('wb') as log, ExitStack() as gateways:
+            if tls:
+                sys.path.insert(0, str(ROOT/'backend/tests'))
+                from shared_https import ingress
+                os.environ.update(tls_vars)
+                env['PUBLIC_SITES']=json.dumps([dict(origin=tls[0],base_path="")])
+                gateway=t/'https'
+                gateway.mkdir()
+                gateways.enter_context(ingress(gateway, f"http://127.0.0.1:{apiport}", tls_vars['LAB_TEST_WEB_ADDR']))
             srv=subprocess.Popen([str(binary)],env=env,stdout=log,stderr=log)
             try:
                 for i in range(100):

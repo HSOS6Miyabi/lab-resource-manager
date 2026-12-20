@@ -1,0 +1,13 @@
+services:
+  postgres:
+    profiles: [bundled-db]
+  api:
+    depends_on: !reset {}
+    environment:
+      LAB_PG_SOCKET: /run/postgresql
+    volumes:
+      - type: bind
+        source: /run/postgresql
+        target: /run/postgresql
+        read_only: true
+        bind: {create_host_path: false}

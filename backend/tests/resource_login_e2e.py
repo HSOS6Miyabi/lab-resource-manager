@@ -75,8 +75,8 @@ def acceptance(root, bootstrap):
         return subprocess.run([psql,"-XqAt","-v","ON_ERROR_STOP=1","-c",statement],env=env,
                               check=True,text=True,capture_output=True).stdout.strip()
 
-    endpoint="https://"+os.environ["LAB_PAM_HTTPS_BIND"]+"/api/v1"
-    context=ssl.create_default_context(cafile=os.environ["LAB_PAM_TLS_CERT_FILE"])
+    endpoint="https://"+os.environ["LAB_TEST_WEB_ADDR"]+"/api/v1"
+    context=ssl.create_default_context(cafile=os.environ["LAB_TEST_WEB_CERT"])
     def host(path, payload, status=200, bearer=t_a):
         request=urllib.request.Request(endpoint+path,data=json.dumps(payload).encode(),
              headers={"Content-Type":"application/json","Authorization":"Bearer "+bearer})
@@ -119,8 +119,8 @@ def acceptance(root, bootstrap):
         host(REPORT,{**report_a,"service":service},422)
     host(REPORT,{**report_a,"gid_number":ua["gid_number"]+90},403)
     host(REPORT,report_a,401,bearer="1"*64)
-    check.Client(root).call("POST",REPORT,report_a,404,
-                           {"Authorization":"Bearer "+t_a,"X-Forwarded-Proto":"https"})
+    check.Client(root).call("POST",REPORT,report_a,403,
+                           {"Authorization":"Bearer "+t_a,"Origin":root})
     rotated=admin.call("POST",f"/admin/resources/{server_a}/host-token",{})["token"]
     host(REPORT,report_a,401)
     assert host(REPORT,report_a,bearer=rotated)["duplicate"]
@@ -241,7 +241,7 @@ if __name__=="__main__":
                        "-keyout",str(key),"-out",str(cert)],check=True,capture_output=True)
         key.chmod(0o600)
         with socket.socket() as sock:sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
-        os.environ.update(LAB_PAM_HTTPS_BIND=f"127.0.0.1:{port}",LAB_PAM_TLS_CERT_FILE=str(cert),
-                          LAB_PAM_TLS_KEY_FILE=str(key))
+        os.environ.update(LAB_TEST_WEB_ADDR=f"127.0.0.1:{port}",LAB_TEST_WEB_CERT=str(cert),
+                          LAB_TEST_WEB_KEY=str(key))
         check.run=acceptance
         check.main()

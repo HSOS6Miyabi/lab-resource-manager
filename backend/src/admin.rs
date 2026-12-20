@@ -136,10 +136,15 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
     // JSON null, is an explicit approval decision, not client-side authority.
     let explicit_term = v.get("expires_on").is_some();
     let until = crate::accounts::requested_term(if explicit_term { &v } else { &form })?;
+    let automatic = k == "new" && editor::enabled();
+    let defaults = json!({"changes":{}});
+    if automatic {
+        sqlx::query("SELECT pg_advisory_xact_lock(73452029)").execute(&mut *tx).await?;
+    }
     let uid = if k == "new" {
         let mut approved = form.clone();
         approved["expires_on"] = json!(until);
-        let new_id = new_member(&mut tx, &approved, txt(&v, "username", 64)?, pw.unwrap(), None).await?;
+        let new_id = new_member(&mut tx, &approved, txt(&v, "username", 64)?, pw.unwrap(), automatic.then_some(&defaults)).await?;
         sqlx::query("UPDATE users SET department_id=$1 WHERE id=$2")
             .bind(owned)
             .bind(new_id)
@@ -172,8 +177,13 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
     replace_user_grants(&mut tx, scope, false, uid, &v).await?;
     sqlx::query("UPDATE applications SET owner_id=$1,status='approved',decided_at=now(),decided_by=$2,decision_term=$4 WHERE id=$3").bind(uid).bind(who).bind(id).bind(json!({"expires_on":until})).execute(&mut *tx).await?;
     audit(&mut tx, Some(who), "application.approved", id).await?;
+    if automatic {
+        editor::create(&mut tx, uid, &defaults, secret(&v, "password")?).await?;
+    }
     tx.commit().await?;
-    let directory_status = if kind == "new" {
+    let directory_status = if automatic {
+        "provisioned"
+    } else if kind == "new" {
         crate::directory::provision_if_configured(
             &s,
             uid,
@@ -258,6 +268,8 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(mut v): J) -> 
     if scope.department().is_some() && role != "member" {
         return Err(Error::forbidden());
     }
+    let defaults = json!({"changes":{"sshPublicKey":v.get("ssh_public_keys").cloned().unwrap_or_else(||json!([]))}});
+    let directory = directory.or_else(|| editor::enabled().then_some(&defaults));
     if directory.is_some(){
         if state!="active" {return Err(Error::bad("新建 LDAP 账号时请选择已启用"))}
         sqlx::query("SELECT pg_advisory_xact_lock(73452029)").execute(&mut *tx).await?;
@@ -662,6 +674,30 @@ pub async fn patch_settings(State(s): State<App>, h: HeaderMap, Json(v): J) -> R
     {
         return Err(Error::bad("默认值须为允许的绝对 Shell 路径"));
     }
+    if let Some(value) = v.get("samba_domain_sid") {
+        let sid = match value {
+            Value::Null => None,
+            Value::String(s) if s.trim().is_empty() => None,
+            Value::String(s) => {
+                let parts: Vec<_> = s.trim().strip_prefix("S-1-5-21-").unwrap_or("").split('-').collect();
+                if parts.len() != 3 || parts.iter().any(|part| {
+                    part.parse::<u32>().map_or(true, |n| n.to_string() != *part)
+                }) {
+                    return Err(Error::bad("请输入完整的 Samba 域 SID，不含用户 RID"));
+                }
+                Some(s.trim())
+            }
+            _ => return Err(Error::bad("域 SID 格式无效")),
+        };
+        sqlx::query("UPDATE settings SET samba_domain_sid=$1 WHERE id=1")
+            .bind(sid).execute(&mut *tx).await?;
+    }
+    if let Some(value) = v.get("samba_rid_base") {
+        let base = value.as_i64().filter(|n| (1000..=294967294).contains(n) && n % 2 == 0)
+            .ok_or_else(|| Error::bad("RID 起始值须为 1000 至 294967294 之间的偶数"))?;
+        sqlx::query("UPDATE settings SET samba_rid_base=$1 WHERE id=1")
+            .bind(base).execute(&mut *tx).await?;
+    }
     if let Some(val) = v.get("linux_home_template") {
         let ht = crate::homes::template(val)?;
         sqlx::query("UPDATE settings SET linux_home_template=$1 WHERE id=1")
@@ -710,7 +746,11 @@ pub async fn host_grants(State(s): State<App>, h: HeaderMap) -> R {
         .filter(|x| x.len() == 64)
         .ok_or_else(Error::unauth)?;
     let (id,server_home,global_home):(i64,Option<String>,Option<String>)=sqlx::query_as("SELECT r.id,r.linux_home_template,(SELECT linux_home_template FROM settings WHERE id=1) FROM resources r JOIN host_keys k ON k.resource_id=r.id WHERE r.active AND r.kind='server' AND k.token_digest=$1").bind(digest(t)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
-    let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',p.id,'credential_epoch',identity.auth_epoch,'username',p.username,'uid_number',p.uid_number,'gid_number',p.gid_number,'shell',p.effective_shell,'directory_home',p.home_directory,'unix_groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('name',d.name,'gid_number',d.gid_number) ORDER BY d.gid_number) FROM (SELECT lg.gid_number,lg.name FROM directory_groups lg WHERE lg.provenance<>'resource_group' AND (lg.gid_number=p.gid_number OR lg.member_uids ? p.username) UNION SELECT rgd.gid_number,rgd.name FROM group_resource_access ga JOIN resource_groups ag ON ag.id=ga.group_id JOIN directory_groups rgd ON rgd.gid_number=ag.posix_gid WHERE ga.user_id=p.id AND ga.resource_id=$1) d),'[]'::jsonb),'ssh_public_keys',ARRAY(SELECT k.public_key FROM ssh_keys k WHERE k.user_id=p.id ORDER BY k.id)) FROM public_users p JOIN users identity ON identity.id=p.id JOIN effective_grants g ON g.user_id=p.id WHERE g.resource_id=$1 AND p.uid_number IS NOT NULL AND p.gid_number IS NOT NULL AND p.state='active' AND (p.expires_on IS NULL OR p.expires_on >= (now() AT TIME ZONE 'UTC')::date) ORDER BY p.id").bind(id).fetch_all(&s.pool).await?;
+    let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',p.id,'credential_epoch',identity.auth_epoch,'username',p.username,'uid_number',p.uid_number,'gid_number',p.gid_number,'shell',p.effective_shell,'directory_home',p.home_directory,'unix_groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('name',d.name,'gid_number',d.gid_number) ORDER BY d.gid_number) FROM (SELECT lg.gid_number,lg.name FROM directory_groups lg WHERE lg.provenance<>'resource_group' AND (lg.gid_number=p.gid_number OR lg.member_uids ? p.username) UNION SELECT mapped.gid_number,mapped.name FROM group_resource_access access
+                JOIN directory_group_imports imp ON imp.group_id=access.group_id
+                JOIN directory_groups mapped ON mapped.gid_number=imp.gid_number
+                WHERE access.user_id=p.id AND access.resource_id=$1 AND mapped.name IN ('users','lab','use_server','vip','externs','noob')
+                UNION SELECT rgd.gid_number,rgd.name FROM group_resource_access ga JOIN resource_groups ag ON ag.id=ga.group_id JOIN directory_groups rgd ON rgd.gid_number=ag.posix_gid WHERE ga.user_id=p.id AND ga.resource_id=$1) d),'[]'::jsonb),'ssh_public_keys',ARRAY(SELECT k.public_key FROM ssh_keys k WHERE k.user_id=p.id ORDER BY k.id)) FROM public_users p JOIN users identity ON identity.id=p.id JOIN effective_grants g ON g.user_id=p.id WHERE g.resource_id=$1 AND p.uid_number IS NOT NULL AND p.gid_number IS NOT NULL AND p.state='active' AND (p.expires_on IS NULL OR p.expires_on >= (now() AT TIME ZONE 'UTC')::date) ORDER BY p.id").bind(id).fetch_all(&s.pool).await?;
     let users: Vec<Value> = rows
         .into_iter()
         .filter_map(|mut r| {

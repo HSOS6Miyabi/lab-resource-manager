@@ -122,6 +122,8 @@ CREATE TABLE IF NOT EXISTS resource_departments(resource_id BIGINT NOT NULL REFE
 DO $$ BEGIN IF EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='resources' AND column_name='department_id') THEN EXECUTE 'INSERT INTO resource_departments(resource_id,department_id) SELECT id,department_id FROM resources WHERE department_id IS NOT NULL ON CONFLICT DO NOTHING'; END IF;END $$;
 ALTER TABLE resources DROP COLUMN IF EXISTS department_id;
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS linux_home_template TEXT;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS samba_domain_sid TEXT;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS samba_rid_base BIGINT NOT NULL DEFAULT 1000;
 ALTER TABLE resources ADD COLUMN IF NOT EXISTS linux_home_template TEXT;
 CREATE OR REPLACE VIEW public_resources AS SELECT r.id,r.name,r.kind,r.description,r.instructions,r.url,r.active,ARRAY(SELECT rd.department_id FROM resource_departments rd WHERE rd.resource_id=r.id ORDER BY rd.department_id) AS department_ids,r.linux_home_template,CASE WHEN r.kind='server' THEN COALESCE(r.linux_home_template,(SELECT linux_home_template FROM settings WHERE id=1)) END AS effective_linux_home_template FROM resources r;
 ALTER TABLE resource_groups ADD COLUMN IF NOT EXISTS department_id BIGINT REFERENCES departments(id);

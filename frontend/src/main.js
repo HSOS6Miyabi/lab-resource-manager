@@ -1198,6 +1198,8 @@ document.addEventListener("submit", async (e) => {
     if (a === "general") {
       await patch("/admin/settings", {
         default_shell: o.default_shell,
+        samba_domain_sid: o.samba_domain_sid?.trim() || null,
+        samba_rid_base: Number(o.samba_rid_base),
         linux_home_template: o.linux_home_template?.trim() || null,
         shells: o.shells
           .split("\n")

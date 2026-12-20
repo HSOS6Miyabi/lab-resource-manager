@@ -7,7 +7,6 @@ from pathlib import Path
 import secrets
 import socket
 import ssl
-import struct
 import subprocess
 import tempfile
 
@@ -24,9 +23,9 @@ def acceptance(portal, bootstrap):
     admin.call("POST","/auth/login",{"username":"protoadmin","password":password})
     rid=admin.call("POST","/admin/resources",{"name":"Protocol host","kind":"server"})["id"]
     token=admin.call("POST",f"/admin/resources/{rid}/host-token",{})["token"]
-    addr,port=os.environ["LAB_PAM_HTTPS_BIND"].rsplit(":",1)
-    origin="https://"+os.environ["LAB_PAM_HTTPS_BIND"]+"/api/v1/host"
-    trust=os.environ["LAB_PAM_TLS_CERT_FILE"]
+    addr,port=os.environ["LAB_TEST_WEB_ADDR"].rsplit(":",1)
+    origin="https://"+os.environ["LAB_TEST_WEB_ADDR"]+"/api/v1/host"
+    trust=os.environ["LAB_TEST_WEB_CERT"]
 
     def tls(offered):
         ctx=ssl.create_default_context(cafile=trust)
@@ -36,46 +35,14 @@ def acceptance(portal, bootstrap):
 
     with tls(["http/1.1","h2"]) as peer:
         assert peer.selected_alpn_protocol()=="h2"
-        # RFC preface and empty SETTINGS from an ordinary client. Assert the
-        # server advertises actual flow/header limits, not just ALPN support.
-        peer.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"+b"\x00\x00\x00\x04\x00\x00\x00\x00\x00")
-
-        def receive(n):
-            data=bytearray()
-            while len(data)<n:
-                part=peer.recv(n-len(data))
-                assert part,"TLS ended before HTTP/2 SETTINGS"
-                data.extend(part)
-            return bytes(data)
-
-        for _ in range(8):
-            frame=receive(9)
-            size=int.from_bytes(frame[:3],"big")
-            assert size<=16384
-            data=receive(size)
-            if frame[3]==4 and frame[4]==0:
-                settings=dict(struct.iter_unpack("!HI",data))
-                assert settings[3]==8 and settings[4]==16384 and settings[6]==16384
-                break
-        else:
-            raise AssertionError("No server SETTINGS")
     with tls(["http/1.1"]) as peer:
         assert peer.selected_alpn_protocol()=="http/1.1"
     with tls([]) as peer:
         assert peer.selected_alpn_protocol() is None
-        peer.sendall(b"GET /api/v1/host/grants HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        peer.sendall(b"GET /api/v1/host/grants HTTP/1.1\r\nHost: "+os.environ["LAB_TEST_WEB_ADDR"].encode()+b"\r\nConnection: close\r\n\r\n")
         assert peer.recv(4096).startswith(b"HTTP/1.1 401")
 
-    # An HTTP/1.1 negotiation does not sniff/switch to HTTP/2. The normal
-    # portal listener still cannot route to these private operations.
-    with tls(["http/1.1"]) as peer:
-        peer.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
-        try:
-            reject=peer.recv(4096)
-        except (ssl.SSLError,ConnectionResetError):
-            reject=b""
-        assert not reject or reject.startswith((b"HTTP/1.1 4",b"HTTP/1.1 505"))
-    check.Client(portal).call("POST","/host/pam/auth",{},404)
+    check.Client(portal).call("POST","/host/pam/auth",{},403,{"Origin":portal})
 
     with tempfile.TemporaryDirectory(prefix="lab-h2-wire-") as capture:
         stage=Path(capture)
@@ -129,7 +96,7 @@ def acceptance(portal, bootstrap):
                 assert h.get("content-encoding")==expected,(version,coding,h)
                 if expected:
                     assert n<plain
-        print("PASS: true ALPN H2/H1 + no-ALPN fallback; actual bounded H2 SETTINGS; no protocol sniffing; 1 KiB roster and gzip/Brotli/identity negotiation with q=0, Vary, and lossless contents.")
+        print("PASS: true ALPN H2/H1 + no-ALPN fallback; 1 KiB roster and gzip/Brotli/identity negotiation with q=0, Vary, and lossless contents.")
 
         u=users[0]
         subject={key:u[key] for key in ("username","uid_number","gid_number")}
@@ -158,7 +125,7 @@ if __name__=="__main__":
         with socket.socket() as sock:
             sock.bind(("127.0.0.1",0))
             port=sock.getsockname()[1]
-        os.environ.update(LAB_PAM_HTTPS_BIND=f"127.0.0.1:{port}",LAB_PAM_TLS_CERT_FILE=str(cert),
-                          LAB_PAM_TLS_KEY_FILE=str(key))
+        os.environ.update(LAB_TEST_WEB_ADDR=f"127.0.0.1:{port}",LAB_TEST_WEB_CERT=str(cert),
+                          LAB_TEST_WEB_KEY=str(key))
         check.run=acceptance
         check.main()

@@ -270,6 +270,12 @@ enum LError {
 }
 async fn connect_directory(c: &Config) -> Result<ldap3::Ldap, LError> {
     let uri = c.uri.as_ref().ok_or(LError::Unconfigured)?;
+    if uri == "ldapi://%2Frun%2Flab-ldapi%2Fdirectory.sock" {
+        let (conn, ldap) = timeout(Duration::from_secs(4), LdapConnAsync::new(uri))
+            .await.map_err(|_| LError::Down)?.map_err(|_| LError::Down)?;
+        ldap3::drive!(conn);
+        return Ok(ldap);
+    }
     let url = reqwest::Url::parse(uri).map_err(|_| LError::Unconfigured)?;
     if url.scheme() != "ldaps"
         || url.host_str().is_none()

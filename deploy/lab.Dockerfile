@@ -30,7 +30,7 @@ RUN echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections \
  && groupadd -g 10001 lab \
  && useradd -u 10001 -g lab -M -s /usr/sbin/nologin lab \
  && install -d -m 0750 -o 10001 -g 10001 /var/lib/lab/attachments /run/lab-identity-ipc /run/lab-identity/staged \
- && install -d -m 0700 -o 10001 -g 10001 /var/lib/ldap-ha /run/ldap-ha
+ && install -d -m 0700 -o 10001 -g 10001 /var/lib/ldap-ha /run/ldap-ha /run/lab-ldapi
 COPY --from=native /out/release/lab-resource-manager /out/release/lab-identity /out/release/lab-ldif-preflight /out/release/lab-login-forwarder /out/release/lab-ldap-ha /usr/local/bin/
 COPY --from=native /out/release/lab-host-policy /usr/local/share/lab/lab-host-policy
 COPY --from=native /out/release/libpam_lab_https.so /usr/local/share/lab/pam_lab_https.so
