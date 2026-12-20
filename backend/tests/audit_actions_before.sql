@@ -40,18 +40,11 @@ DROP VIEW public.audit_actions_readable;
 ALTER TABLE public.audit DROP COLUMN action_code;
 CREATE INDEX IF NOT EXISTS resource_login_pam_legacy_retention
  ON audit(occurred_at,id) WHERE action IN ('host.pam.allowed','host.pam.denied');
+
 -- Preserve the department at event time. No later user move reattributes historical audit.
-CREATE OR REPLACE FUNCTION audit_department() RETURNS trigger LANGUAGE plpgsql AS $legacy_audit_department$ DECLARE n BIGINT; BEGIN
+CREATE OR REPLACE FUNCTION audit_department() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE n BIGINT; BEGIN
  IF NEW.department_id IS NOT NULL THEN RETURN NEW;END IF;
- IF NEW.target~'^[0-9]{1,18}
- VALUES ('2025-07-15T03:02:00Z',NULL,'fixture.旧动作','fixture.legacy',NULL,'2001:db8::85'),
-        ('2025-07-15T03:03:00Z',NULL,'fixture.旧动作','fixture.legacy2','synthetic',NULL),
-        ('2025-07-15T03:12:00Z',NULL,'host.pam.denied','fixture.aggregate',NULL,NULL),
-        ('2025-07-15T03:12:01Z',NULL,'host.pam.denied','fixture.aggregate',NULL,NULL);
-CREATE TEMP TABLE old_action_rows ON COMMIT DROP AS SELECT id,occurred_at,actor_id,action,target,department_id,login_event_id,source_ip,client FROM audit;
-CREATE TEMP TABLE old_audit_history ON COMMIT DROP AS SELECT * FROM audit_history;
-CREATE TEMP TABLE old_audit_keys ON COMMIT DROP AS SELECT * FROM audit_event_keys;
- THEN
+ IF NEW.target~'^[0-9]{1,18}$' THEN
   n:=NEW.target::bigint;
   IF NEW.action LIKE 'application.%' OR NEW.action LIKE 'renewal.%' THEN SELECT department_id INTO NEW.department_id FROM applications WHERE id=n;
   ELSIF NEW.action LIKE 'user.%' THEN SELECT lab_membership(role,department_id) INTO NEW.department_id FROM users WHERE id=n;
@@ -61,9 +54,10 @@ CREATE TEMP TABLE old_audit_keys ON COMMIT DROP AS SELECT * FROM audit_event_key
   END IF;
  END IF;
  IF NEW.department_id IS NULL AND NEW.actor_id IS NOT NULL THEN SELECT lab_membership(role,department_id) INTO NEW.department_id FROM users WHERE id=NEW.actor_id;END IF;
- RETURN NEW;END $legacy_audit_department$;
+ RETURN NEW;END $$;
 DROP TRIGGER IF EXISTS audit_department ON audit;
 CREATE TRIGGER audit_department BEFORE INSERT ON audit FOR EACH ROW EXECUTE FUNCTION audit_department();
+
 INSERT INTO audit(occurred_at,actor_id,action,target,client,source_ip)
  VALUES ('2025-07-15T03:02:00Z',NULL,'fixture.旧动作','fixture.legacy',NULL,'2001:db8::85'),
         ('2025-07-15T03:03:00Z',NULL,'fixture.旧动作','fixture.legacy2','synthetic',NULL),
