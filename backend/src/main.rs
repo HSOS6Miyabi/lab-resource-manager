@@ -22,6 +22,7 @@ mod sites;
 mod samba_sid;
 mod resource_login;
 mod group_directory;
+mod sync_wake;
 #[cfg(feature = "services")]
 mod service_maintenance;
 use axum::{
@@ -110,6 +111,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .acquire_timeout(Duration::from_secs(7))
         .connect(&url)
         .await?;
+    let compatible_timescale = sqlx::query_scalar::<_, bool>(include_str!("timescale_required.sql"))
+        .fetch_one(&pool)
+        .await?;
+    if !compatible_timescale {
+        return Err("需要安装并启用 TimescaleDB 2.13 或更新的 2.x 版本；请先由数据库管理员完成迁移".into());
+    }
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(12239472)")
         .execute(&mut *tx)
@@ -121,10 +128,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&mut *tx)
         .await?;
+    sqlx::raw_sql(include_str!("resource_catalog_index.sql"))
+        .execute(&mut *tx)
+        .await?;
     sqlx::raw_sql(include_str!("passkeys.sql"))
         .execute(&mut *tx)
         .await?;
     sqlx::raw_sql(include_str!("group_directory.sql"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::raw_sql(include_str!("directory_wake.sql"))
         .execute(&mut *tx)
         .await?;
     sqlx::raw_sql(include_str!("posix_ids.sql"))
@@ -208,48 +221,59 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         hash_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         dummy_hash: Arc::new(hash_sync(&token()).unwrap()),
     };
+    let mut wake_channels = Vec::with_capacity(4);
     if std::env::var_os("LAB_IDENTITY_SOCKET").is_some() {
-        let da = s.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(10));
-            loop {
-                tick.tick().await;
-                for _ in 0..8 {
-                    if !matches!(directory::profile_tick(&da).await, Ok(true)) {
-                        break;
-                    }
-                }
-            }
-        });
-    }
-    #[cfg(feature="services")]
-    {
-        let photos=s.clone();
-        tokio::spawn(async move {
-            let mut tick=tokio::time::interval(Duration::from_secs(5));
-            loop {
-                tick.tick().await;
-                for _ in 0..8 {
-                    let converted=photos.svc.backfill_portrait().await.unwrap_or(false);
-                    let synced=directory_editor::photo_tick(&photos).await.unwrap_or(false);
-                    if !converted && !synced {break;}
-                }
-            }
-        });
+        wake_channels.push("lab_directory_profile");
     }
     if directory_editor::enabled() {
-        let links=s.clone();
-        tokio::spawn(async move {
-            let mut tick=tokio::time::interval(Duration::from_secs(5));
-            loop {
-                tick.tick().await;
-                for _ in 0..16 {
-                    if !matches!(directory_editor::link_tick(&links).await,Ok(true)) { break; }
-                }
-            }
-        });
+        wake_channels.push("lab_directory_links");
     }
-    group_directory::start(s.clone());
+    if group_directory::enabled() {
+        wake_channels.push(group_directory::WAKE_CHANNEL);
+    }
+    #[cfg(feature = "services")]
+    wake_channels.push("lab_directory_portraits");
+    let mut wakes = sync_wake::channels(&s.pool, &wake_channels);
+    if let Some(wake) = wakes.remove("lab_directory_profile") {
+        let app = s.clone();
+        let clock = s.clone();
+        tokio::spawn(sync_wake::run_worker(
+            wake, "LDAP login profile", 8,
+            move || { let app = app.clone(); async move { directory::profile_tick(&app).await } },
+            move || { let clock = clock.clone(); async move { directory::profile_next_due_ms(&clock).await } },
+        ));
+    }
+    if let Some(wake) = wakes.remove("lab_directory_links") {
+        let app = s.clone();
+        let clock = s.clone();
+        tokio::spawn(sync_wake::run_worker(
+            wake, "LDAP links", 16,
+            move || { let app = app.clone(); async move { directory_editor::link_tick(&app).await } },
+            move || { let clock = clock.clone(); async move { directory_editor::link_next_due_ms(&clock).await } },
+        ));
+    }
+    #[cfg(feature = "services")]
+    if let Some(wake) = wakes.remove("lab_directory_portraits") {
+        if directory_editor::enabled() {
+            let app = s.clone();
+            let clock = s.clone();
+            tokio::spawn(sync_wake::run_worker(
+                wake.clone(), "LDAP photo", 8,
+                move || { let app = app.clone(); async move { directory_editor::photo_tick(&app).await } },
+                move || { let clock = clock.clone(); async move { directory_editor::photo_next_due_ms(&clock).await } },
+            ));
+        }
+        let app = s.clone();
+        let clock = s.clone();
+        tokio::spawn(sync_wake::run_worker(
+            wake, "portrait repair", 8,
+            move || { let app = app.clone(); async move { app.svc.backfill_portrait().await } },
+            move || { let clock = clock.clone(); async move { clock.svc.backfill_portrait_next_due_ms().await } },
+        ));
+    }
+    if let Some(wake) = wakes.remove(group_directory::WAKE_CHANNEL) {
+        group_directory::start(s.clone(), wake);
+    }
     resource_login::start(s.pool.clone());
     session_cleanup::start(s.pool.clone());
     let api = Router::new()

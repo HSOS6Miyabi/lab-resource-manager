@@ -268,6 +268,18 @@ pub(super) async fn avatar_put(
 }
 
 impl ServiceState {
+    /// The lease or retry deadline for runnable repair work; no timer if empty.
+    pub async fn backfill_portrait_next_due_ms(&self) -> crate::Result<Option<i64>> {
+        sqlx::query_scalar(
+            "SELECT (SELECT ceil(extract(epoch FROM (GREATEST(photo_retry, now()) - now())) * 1000)::bigint
+               FROM service_objects WHERE owner_user IS NOT NULL AND avatar_jpeg IS NULL
+               ORDER BY photo_retry LIMIT 1)",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db)
+    }
+
     pub async fn backfill_portrait(&self)->crate::Result<bool>{
         let candidate:Option<(Uuid,i64)>=sqlx::query_as("UPDATE service_objects SET photo_retry=now()+interval '5 minutes' WHERE id=(SELECT id FROM service_objects WHERE owner_user IS NOT NULL AND avatar_jpeg IS NULL AND photo_retry<=now() ORDER BY photo_retry LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id,profile_id")
             .fetch_optional(&self.pool).await.map_err(db)?;

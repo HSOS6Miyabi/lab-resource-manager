@@ -477,12 +477,18 @@ async fn cleanup_once(pool: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
     .execute(pool)
     .await?
     .rows_affected();
+    // A coalesced receipt can outlive its original linked audit timestamp.
+    // Keep that anchor until the raw receipt has actually expired and been removed.
     let legacy = sqlx::query(
         "WITH picked AS (
-      SELECT id FROM audit WHERE action IN ('host.pam.allowed','host.pam.denied')
-        AND occurred_at < statement_timestamp() - make_interval(days => (
+      SELECT a.id FROM audit a WHERE a.action IN ('host.pam.allowed','host.pam.denied')
+        AND a.occurred_at < statement_timestamp() - make_interval(days => (
           SELECT days FROM resource_login_retention WHERE id=1
-        )) ORDER BY occurred_at,id LIMIT 2000 FOR UPDATE SKIP LOCKED)
+        ))
+        AND (a.login_event_id IS NULL OR (
+          SELECT true FROM resource_login_events e WHERE e.id=a.login_event_id
+        ) IS NULL)
+      ORDER BY a.occurred_at,a.id LIMIT 2000 FOR UPDATE OF a SKIP LOCKED)
       DELETE FROM audit WHERE id IN(SELECT id FROM picked)",
     )
     .execute(pool)

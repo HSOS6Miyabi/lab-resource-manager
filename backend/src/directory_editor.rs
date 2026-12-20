@@ -46,6 +46,22 @@ async fn ldap(req: Value) -> Result<Value, Error> {
         None => Ok(result),
     }
 }
+#[cfg(feature = "services")]
+pub async fn photo_next_due_ms(s: &App) -> Result<Option<i64>, Error> {
+    if !enabled() {
+        return Ok(None);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT (SELECT ceil(extract(epoch FROM (GREATEST(o.photo_retry, now()) - now())) * 1000)::bigint
+           FROM service_objects o JOIN users u ON u.id=o.owner_user
+           WHERE o.owner_user IS NOT NULL AND o.photo_synced_at IS NULL AND o.avatar_jpeg IS NOT NULL
+           AND u.state='active' AND (u.migrated OR u.directory_managed) AND u.uid_number>=1000
+           ORDER BY o.photo_retry LIMIT 1)",
+    )
+    .fetch_one(&s.pool)
+    .await?)
+}
+
 #[cfg(feature="services")]
 pub async fn photo_tick(s:&App)->Result<bool,Error>{
     if !enabled(){return Ok(false);}
@@ -59,7 +75,10 @@ pub async fn photo_tick(s:&App)->Result<bool,Error>{
          AND o.photo_retry<=now() AND u.state='active' AND (u.migrated OR u.directory_managed) AND u.uid_number>=1000
          ORDER BY o.photo_retry LIMIT 1 FOR UPDATE OF o SKIP LOCKED")
         .fetch_optional(&mut *tx).await?;
-    let Some((id,req))=candidate else{return Ok(false)};
+    let Some((id, req)) = candidate else {
+        tx.commit().await?;
+        return Ok(false);
+    };
     let applied=ldap(req).await.is_ok_and(|res|res["ok"]==true);
     sqlx::query("UPDATE service_objects SET photo_synced_at=CASE WHEN $2 THEN now() END,photo_retry=now()+interval '5 minutes' WHERE id=$1::text::uuid")
         .bind(id).bind(applied).execute(&mut *tx).await?;
@@ -270,13 +289,25 @@ pub fn enabled() -> bool {
     std::env::var("LAB_DIRECTORY_USER_LIFECYCLE").as_deref() == Ok("enabled")
 }
 
+// A future link retry has one database-derived deadline. An empty queue
+// yields NULL and the worker sleeps until a committed notification.
+pub async fn link_next_due_ms(s: &App) -> Result<Option<i64>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT ceil(extract(epoch FROM (min(next_try)-clock_timestamp()))*1000)::bigint
+         FROM directory_link_jobs",
+    ).fetch_one(&s.pool).await?)
+}
+
 pub async fn link_tick(s: &App) -> Result<bool, Error> {
     let mut tx = s.pool.begin().await?;
     let job: Option<(String,i64)> = sqlx::query_as(
         "SELECT kind,entity_id FROM directory_link_jobs WHERE next_try<=now()
          ORDER BY next_try LIMIT 1 FOR UPDATE SKIP LOCKED"
     ).fetch_optional(&mut *tx).await?;
-    let Some((kind,id)) = job else { return Ok(false) };
+    let Some((kind, id)) = job else {
+        tx.commit().await?;
+        return Ok(false);
+    };
     let sql = if kind == "user" {
         "SELECT jsonb_build_object('kind','user','op','profile','name',u.username,'number',u.uid_number,
          'uuid',p.attributes->'entryuuid'->>0,'profile',jsonb_build_object('displayName',u.real_name,

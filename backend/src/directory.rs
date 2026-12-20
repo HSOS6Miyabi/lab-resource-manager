@@ -320,10 +320,21 @@ pub async fn provision_if_configured(
     }
 }
 
+// Report milliseconds against the database clock, not the worker's wall
+// clock. A claimed row is due only after both its retry time and lease.
+pub async fn profile_next_due_ms(s: &App) -> Result<Option<i64>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT ceil(extract(epoch FROM (min(GREATEST(j.next_try,j.lease_until))-clock_timestamp()))*1000)::bigint
+         FROM directory_profile_jobs j JOIN users u ON u.id=j.user_id
+         WHERE j.status='pending' AND u.state='active' AND u.directory_managed",
+    ).fetch_one(&s.pool).await?)
+}
+
 pub async fn profile_tick(s: &App) -> Result<bool, Error> {
     let mut tx = s.pool.begin().await?;
     let claim:Option<(i64,i64)>=sqlx::query_as("WITH pick AS (SELECT j.user_id FROM directory_profile_jobs j JOIN users u ON u.id=j.user_id WHERE u.state='active' AND u.directory_managed AND j.status='pending' AND j.next_try<=now() AND (j.lease_until IS NULL OR j.lease_until<now()) ORDER BY j.next_try,j.user_id LIMIT 1 FOR UPDATE OF j SKIP LOCKED) UPDATE directory_profile_jobs j SET lease_until=now()+interval '60 seconds' FROM pick WHERE j.user_id=pick.user_id RETURNING j.user_id,j.revision").fetch_optional(&mut *tx).await?;
     let Some((id, rev)) = claim else {
+        tx.commit().await?;
         return Ok(false);
     };
     let (name,uid,shell,keys,baseline):(String,i64,String,Vec<String>,Option<Value>)=sqlx::query_as("SELECT p.username,p.uid_number,p.effective_shell,ARRAY(SELECT public_key FROM ssh_keys WHERE user_id=p.id ORDER BY id),b.ssh_public_keys FROM public_users p LEFT JOIN directory_key_shadow b ON b.user_id=p.id WHERE p.id=$1").bind(id).fetch_one(&mut *tx).await?;
