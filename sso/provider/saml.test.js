@@ -147,7 +147,11 @@ test("SAML signs and verifies responses and rejects an unregistered callback", a
     jwk: { ...createPrivateKey(privateKey).export({ format: "jwk" }), kid: "test", use: "sig", alg: "RS256" },
     cookieKey: randomBytes(32).toString("hex"),
     adapter: MemoryAdapter,
-    account: async (clientId, identity) => clientId === client.client_id && identity.id === "allowed" ? user : undefined,
+    account: async (clientId, identity) => {
+      if (clientId !== client.client_id) return;
+      if (identity.id === "allowed") return user;
+      if (identity.id === "no-email") return { ...user, email: undefined };
+    },
     session: async req => req.headers["x-test-user"],
     saml: fed,
     remember: async () => true,
@@ -171,7 +175,13 @@ test("SAML signs and verifies responses and rejects an unregistered callback", a
       req.end();
     });
   }
-  assert.equal((await authorize("denied")).status, 403);
+  const denied = await authorize("denied");
+  assert.equal(denied.status, 403);
+  assert.match(denied.body, /应用授权/);
+  const missing = await authorize("no-email");
+  assert.equal(missing.status, 403);
+  assert.match(missing.body, /需要邮箱/);
+  assert.doesNotMatch(missing.body, /SAMLResponse/);
   const allowed = await authorize("allowed");
   assert.equal(allowed.status, 200);
   const assertion = allowed.body.match(/name="SAMLResponse" value="([^"]+)"/);
@@ -179,6 +189,7 @@ test("SAML signs and verifies responses and rejects an unregistered callback", a
   assert.ok(Buffer.from(assertion[1], "base64").toString().includes(picture));
   assert.deepEqual(records, [
     [client.client_id, "denied", "saml", false],
+    [client.client_id, "no-email", "saml", false],
     [client.client_id, "allowed", "saml", true],
   ]);
 });

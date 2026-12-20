@@ -161,6 +161,7 @@ test("OIDC discovery, code exchange, userinfo, replay and denial " + (dsm ? "DSM
   cookies.clear();
   const denied = await authorize("denied");
   assert.equal(denied.response.status, 403);
+  assert.match(await denied.response.text(), /查看我的应用/);
   assert.deepEqual(records, [["client", "denied", "oidc", false]]);
   cookies.clear();
   const result = await authorize("allowed");
