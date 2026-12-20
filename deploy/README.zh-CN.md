@@ -120,7 +120,7 @@ location ^~ /lab/ {
 
 ## 已启用独立 OIDC/SAML 提供方时的 SQL 升级
 
-只有已经部署独立提供方时才执行，不因此新增服务。先停旧提供方实例及同库写入，按原配置让新 API 完成其自身数据库迁移并确认健康。API **不会**运行提供方 SQL。人工从已核对发布 SHA 的镜像取出 `/opt/provider/provider.sql`，或使用相同 Git 提交的 `sso/provider/provider.sql`；用已有安全连接配置及授权数据库管理员对**实际门户库**执行：
+只有已经部署独立提供方时才执行，不因此新增服务。先停旧提供方实例及同库写入，按原配置让新 API 完成其自身数据库迁移并确认健康。API **不会**运行提供方 SQL。若为新启用的独立提供方，先核该数据库已通过正式目录资料准备步骤具备 `deploy/directory_profiles.sql` 所定义的联系人分类和索引；缺失时应由授权库管理员按完整目录方案准备，不得在提供方脚本里只补一个默认值来绕过邮箱共享限制。人工从已核对发布 SHA 的镜像取出 `/opt/provider/provider.sql`，或使用相同 Git 提交的 `sso/provider/provider.sql`；用已有安全连接配置及授权数据库管理员对**实际门户库**执行：
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -f /受保护路径/provider.sql

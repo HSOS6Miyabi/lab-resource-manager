@@ -26,6 +26,11 @@ CREATE ROLE lab_provider_ci LOGIN PASSWORD 'synthetic-control-only-5002';
 GRANT CONNECT ON DATABASE lab TO lab_provider,lab_provider_ci;
 GRANT USAGE ON SCHEMA public TO lab_provider,lab_provider_ci;
 SQL
+# The real provider needs the directory contact-only email policy. API
+# startup does not install it. Use the unmodified project schema as its owner
+# before preparing the old provider on this disposable database.
+test "$(git -C "$root" hash-object "$root/deploy/directory_profiles.sql")" = 52ec12cd5aa643c5ea858c33c6adbffe2a901f75
+{ printf 'SET ROLE lab_app;\n'; cat "$root/deploy/directory_profiles.sql"; } | db
 git -C "$root" show "$old:sso/provider/provider.sql" | db
 db < "$root/e2e/provider_continuity.sql"
 # Exercise the independently installed provider SQL exactly as packaged.
