@@ -35,4 +35,5 @@ CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
    AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date);
 GRANT SELECT ON provider_accounts TO lab_provider;
 GRANT SELECT,INSERT,UPDATE,DELETE ON provider_state TO lab_provider;
+GRANT SELECT,INSERT,UPDATE ON sso_provider_inventory TO lab_provider;
 COMMIT;

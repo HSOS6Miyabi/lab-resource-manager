@@ -378,15 +378,21 @@ async fn integration_status(State(s): State<App>, h: HeaderMap, Path(id): Path<i
         "SELECT jsonb_build_object(
           'gate_issued',g.resource_id IS NOT NULL,
           'name',r.name,'active',r.active,'version',g.xmin::text,
-          'imported_client',(
-            SELECT jsonb_build_object('protocol',c.protocol,'client_id',c.client_id,
-                   'callback_url',c.callback_url,'secret_verified',c.secret_verified,
-                   'verified_at',c.verified_at,'issuer',c.issuer,'imported',c.imported)
-            FROM sso_imported_client c JOIN oidc_provider p ON p.id=1 AND p.issuer=c.issuer
-            WHERE c.resource_id=r.id AND c.imported
-              AND NOT EXISTS(SELECT 1 FROM sso_legacy_migration m WHERE m.source_issuer=c.issuer)),
+          'reported_at',i.reported_at,
+          'provider_current',coalesce(i.reported_at>now()-interval '90 seconds',false),
+          'provider_client',(SELECT jsonb_build_object(
+            'protocol',v->>'protocol','client_id',v->>'client_id','issuer',v->>'issuer',
+            'callbacks',v->'callbacks','secret_configured',v->'secret_configured')
+            FROM jsonb_array_elements(i.clients) v WHERE v->>'resource_id'=r.id::text LIMIT 1),
+          'imported_client',(SELECT jsonb_build_object(
+            'protocol',c.protocol,'client_id',c.client_id,'callback_url',c.callback_url,
+            'issuer',c.issuer,'imported',c.imported,'verified_at',c.verified_at,
+            'secret_verified',c.secret_verified)
+            FROM sso_imported_client c WHERE c.resource_id=r.id AND c.imported),
           'registration_receipts','[]'::jsonb,'client_management',false)
-         FROM resources r LEFT JOIN sso_app_gate g ON g.resource_id=r.id WHERE r.id=$1 AND r.kind='application'",
+         FROM resources r LEFT JOIN sso_app_gate g ON g.resource_id=r.id
+         LEFT JOIN sso_provider_inventory i ON i.singleton
+         WHERE r.id=$1 AND r.kind='application'",
     ).bind(id).fetch_optional(&s.pool).await?.ok_or_else(Error::missing)?;
     Ok(resource_token_no_store(status))
 }

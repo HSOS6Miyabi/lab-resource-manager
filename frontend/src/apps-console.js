@@ -1,7 +1,10 @@
-import { api, button, esc, field, heading, id } from "./ui.js";
+import { api, button, esc, heading, id } from "./ui.js";
 import { allItems, displayGrid } from "./grid.js";
 import { apiUrl } from "./app-location.js";
-import { paintResourceTokenRaw, resourceTokenPanel } from "./resource-token-ui.js";
+import {
+  paintResourceTokenRaw,
+  resourceTokenPanel,
+} from "./resource-token-ui.js";
 import "./apps-console.css";
 
 const protocols = [
@@ -24,7 +27,7 @@ export async function appsPage(user) {
       button("app-record", "＋ 新建应用", "primary"),
     ) +
     '<section class="card app-library" aria-label="应用目录">' +
-    '<div class="app-section-title"><h2>应用目录</h2><p class="muted">选择“接入配置”查看或设置应用的登录方式。</p></div>' +
+    '<div class="app-section-title"><h2>应用目录</h2><p class="muted">选择“接入配置”查看应用的登录方式和回调地址。</p></div>' +
     displayGrid("apps", scope) +
     "</section>" +
     '<section class="card app-library"><h2>我该选哪种协议？</h2><dl class="app-protocols">' +
@@ -38,85 +41,104 @@ export async function appsPage(user) {
   );
 }
 
-function grantStatus(status) {
-  if (typeof status?.gate_issued !== "boolean")
-    return "无法读取令牌状态；请打开页面重试。";
-  return "权限检查令牌" + (status.gate_issued ? "已签发" : "尚未签发") +
-    "。这不表示应用已配置完成或能够登录。";
-}
-
-function setupGuide(protocol, settings) {
-  const issuer = settings?.enabled && typeof settings.issuer === "string"
-    ? '<div class="app-endpoint"><span>门户当前 OIDC 签发者（供参考）</span><code>' +
-      esc(settings.issuer) + "</code></div>" : "";
-  const steps = (heading, items) =>
-    "<h3>" + heading + "</h3><ol>" + items.map((x) => "<li>" + x + "</li>").join("") + "</ol>";
-  if (protocol === "ldap")
-    return steps("已有 LDAP 目录怎么接？", [
-      "在所用身份提供方配置 LDAP 目录联邦。用受信 CA 校验 LDAPS 或 StartTLS，并限制目录账号和用户搜索范围。",
-      "用测试账号核对登录和属性映射；再按应用实际支持的 OIDC 或 SAML 手工接入。",
-      "门户不为第三方签发目录绑定账号；仅接受 LDAP bind 的应用不能在这里登记。",
-    ]);
-  if (protocol === "saml")
-    return steps("配置 SAML 单点登录", [
-      "在支持 SAML 的外部身份提供方登记应用的精确 ACS、SP Entity ID 和签名公证书；不要提交私钥。",
-      "由应用从可信来源读取外部 IdP 元数据和公钥。门户不是 SAML 身份提供方，也不直接接受 SAML 登录。",
-      "从应用发起登录并验证签名、请求关联、受众、接收地址与时限。只使用从已验证断言取得、与门户已绑定的稳定身份做门禁检查；若与门户 OIDC 身份不同，需先明确映射。",
-    ]);
-  if (protocol === "oauth2")
-    return steps("配置 API 授权", [
-      "到可信授权服务手工登记精确回调地址、应用凭据和权限。使用授权码与 S256 PKCE，不申请 openid scope。",
-      "资源服务端依据该提供方的可信端点验证令牌、受众和权限；客户端密钥不放浏览器。",
-      "纯 OAuth 2.0 不是登录协议。不要把 access token 当成 ID token 或未经验证的用户身份。",
-    ]);
-  return steps("配置应用登录", [
-    "在受信任的 OIDC 提供方手工登记应用。使用应用自己的精确回调地址，不使用门户回调或通配符。",
-    "在应用服务端配置该提供方的签发者、独立客户端 ID 和密钥；使用授权码、openid scope 和 S256 PKCE。",
-    "验证 ID token 的签名、签发者、受众、有效期与 nonce，然后使用已验证的 issuer 和 sub 检查本系统的应用权限。",
-  ]) + issuer;
+function connection(status) {
+  if (!status)
+    return '<p role="alert">无法读取应用配置，请重新打开此窗口。</p>';
+  const client = status.provider_client;
+  const record = status.imported_client;
+  const current = status.provider_current;
+  const c = client || record;
+  const conflict =
+    client &&
+    (!record ||
+      ["client_id", "issuer", "protocol"].some((k) => client[k] !== record[k]));
+  const state = !status.active
+    ? "应用已停用"
+    : !current
+      ? "身份服务状态待确认"
+      : !client
+        ? record
+          ? "仅有登记记录"
+          : "尚未接入"
+        : conflict
+          ? "登记信息不一致"
+          : "已加载";
+  const protocol =
+    protocols.find(([key]) => key === c?.protocol)?.[1] || c?.protocol;
+  const detail = (label, value) =>
+    '<div class="app-endpoint"><span>' +
+    esc(label) +
+    "</span><code>" +
+    esc(value) +
+    "</code></div>";
+  const saml = c?.protocol === "saml";
+  const callbacks = client?.callbacks || (record ? [record.callback_url] : []);
+  const time = status.reported_at
+    ? new Date(status.reported_at).toLocaleString("zh-CN", { hour12: false })
+    : "";
+  const ok = current && client && !conflict && status.active;
+  return (
+    '<div class="app-summary"><strong>' +
+    esc(protocol || "单点登录") +
+    '</strong><span class="app-state ' +
+    (ok ? "is-loaded" : "") +
+    '">' +
+    state +
+    "</span></div>" +
+    (!status.active
+      ? "<p>应用已停用，用户暂时无法登录。</p>"
+      : !current
+        ? "<p>未收到身份服务的最新报告，以下为上次保存的配置。</p>"
+        : !client
+          ? "<p>当前身份服务未加载此应用。</p>"
+          : conflict
+            ? "<p>身份服务加载的配置与门户登记信息不符，请核对客户端和签发者。</p>"
+            : "") +
+    (c
+      ? '<div class="app-config-values">' +
+        detail(saml ? "服务提供方实体 ID" : "客户端 ID", c.client_id) +
+        detail(saml ? "身份提供方实体 ID" : "签发者", c.issuer) +
+        callbacks
+          .map((v) => detail(saml ? "断言接收地址（ACS）" : "回调地址", v))
+          .join("") +
+        (client
+          ? detail(
+              saml ? "SAML 元数据" : "OIDC 发现文档",
+              c.issuer +
+                (saml
+                  ? "/protocol/saml/descriptor"
+                  : "/.well-known/openid-configuration"),
+            )
+          : "") +
+        (client && !saml
+          ? detail("客户端密钥", client.secret_configured ? "已配置" : "未配置")
+          : "") +
+        "</div>"
+      : "") +
+    (time ? '<p class="muted">身份服务上次报告时间 ' + esc(time) + "</p>" : "")
+  );
 }
 
 export async function openAppSetup(resourceId, originButton, modal) {
   const row = originButton
     .closest("lab-data-grid")
     ?.rows?.find((v) => String(v.id) === String(resourceId));
-  let settings = null;
   const d = modal(
     row?.name ? row.name + " · 接入配置" : "应用身份接入",
-    '<div class="app-setup"><p class="muted">在外部身份提供方登记应用；本门户只管理资源授权，不创建或修改外部客户端。</p>' +
-      field("protocol", "接入协议", {
-        type: "select",
-        options: protocols.map(([code, label]) => [code, label]),
-      }) +
-      '<section data-guide class="app-guide" aria-live="polite"></section>' +
-      '<details class="app-progress"><summary>查看接入记录</summary><p data-app-receipts>正在查询…</p>' +
-      "<p>请在应用端分别验证已授权、未授权、已撤权的账号。</p></details>" +
-      '<details class="app-grant"><summary>授权检查与令牌</summary><p>先在用户或用户组管理中授予应用，再在应用服务端对受保护的请求进行检查。登录成功不等于获准使用。</p>' +
-      '<div class="app-endpoint"><span>应用服务端请求（令牌只保存在服务端）</span><code>POST ' +
+    '<div class="app-setup"><section data-app-connection aria-live="polite">正在读取接入配置…</section>' +
+      '<details class="app-grant"><summary>授权检查与令牌</summary>' +
+      "<p>仅在应用服务器需要单独调用权限检查接口时生成令牌。使用资源中心单点登录时，无需额外签发。</p>" +
+      '<div class="app-endpoint"><span>应用服务器接口</span><code>POST ' +
       esc(apiUrl("/sso/grants/check")) +
       "</code></div>" +
-      "<p>携带仅限本应用的 Bearer 令牌，提交已验证身份的 issuer 和 subject。只有返回 200 且 allowed 为 true 才放行；拒绝或超时均不放行。</p>" +
+      "<p>使用本应用的 Bearer 令牌，提交已验证的 issuer 和 subject。仅当接口返回 200 且 allowed 为 true 时放行。</p>" +
       resourceTokenPanel("app", resourceId) +
       "</details></div>",
   );
-  const p = d.querySelector('select[name="protocol"]');
-  const guide = d.querySelector("[data-guide]");
-  const grant = d.querySelector(".app-grant");
-  const update = () => {
-    guide.innerHTML = setupGuide(p.value, settings);
-    grant.hidden = p.value === "ldap";
-  };
-  p.addEventListener("change", update);
-  update();
-  const [provider, status] = await Promise.all([
-    api("/admin/sso/config").catch(() => null),
-    api("/admin/sso/apps/" + id(resourceId) + "/status", {
-      headers: { "Cache-Control": "no-cache" },
-    }).catch(() => null),
-  ]);
-  if (!p.isConnected || !d.open) return;
-  settings = provider;
-  d.querySelector("[data-app-receipts]").textContent = grantStatus(status);
+  const status = await api("/admin/sso/apps/" + id(resourceId) + "/status", {
+    headers: { "Cache-Control": "no-cache" },
+  }).catch(() => null);
+  if (!d.open) return;
+  d.querySelector("[data-app-connection]").innerHTML = connection(status);
   paintResourceTokenRaw(d.querySelector("[data-resource-token=app]"), status);
-  update();
 }

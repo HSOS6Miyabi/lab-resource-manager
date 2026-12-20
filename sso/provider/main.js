@@ -91,7 +91,7 @@ setInterval(
       .catch(() => console.error("Provider storage unavailable")),
   60000,
 ).unref();
-server({
+const app = server({
   issuer,
   clients,
   jwk,
@@ -101,4 +101,33 @@ server({
   session,
   saml,
   remember,
-}).listen(8080);
+});
+const inventory = JSON.stringify(
+  clients.map((c) => ({
+    resource_id: c.resource_id,
+    client_id: c.client_id,
+    protocol: c.protocol,
+    issuer,
+    callbacks:
+      c.protocol === "saml"
+        ? [c.callback_url]
+        : c.callbacks || [c.callback_url],
+    secret_configured: c.protocol === "oidc" && Boolean(c.secret),
+  })),
+);
+async function publishInventory() {
+  try {
+    await db.query(
+      `INSERT INTO sso_provider_inventory(singleton,reported_at,clients)
+      VALUES(true,now(),$1::jsonb) ON CONFLICT(singleton) DO UPDATE SET
+      reported_at=excluded.reported_at,clients=excluded.clients`,
+      [inventory],
+    );
+  } catch {
+    console.error("Unable to publish application inventory");
+  }
+}
+app.listen(8080, () => {
+  void publishInventory();
+  setInterval(publishInventory, 30000).unref();
+});

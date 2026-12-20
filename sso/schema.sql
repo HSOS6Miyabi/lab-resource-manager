@@ -148,3 +148,8 @@ CREATE TABLE IF NOT EXISTS sso_legacy_verified_application (
  PRIMARY KEY(source_issuer,issuer,generation,resource_id),
  UNIQUE(issuer,generation,client_id)
 );
+CREATE TABLE IF NOT EXISTS sso_provider_inventory (
+  singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+  reported_at timestamptz NOT NULL DEFAULT now(),
+  clients jsonb NOT NULL CHECK (jsonb_typeof(clients)='array')
+);

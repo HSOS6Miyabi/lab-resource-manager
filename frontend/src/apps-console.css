@@ -184,3 +184,9 @@ dialog:has(form[data-f="entity"] input[name="kind"][value="application"])
 
 .app-setup, .app-setup > * { min-width: 0; }
 .app-setup { grid-template-columns: minmax(0, 1fr); }
+.app-summary { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.app-state { padding:4px 10px; border-radius:1rem; color:var(--muted); background:var(--bg); font-size:.875rem; }
+.app-state.is-loaded { background:#ddf5ec; color:#136145; }
+.app-config-values { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr)); gap:12px 20px; margin:16px 0; }
+.app-config-values .app-endpoint { margin:0; min-width:0; align-content:start; gap:5px; }
+.app-config-values code { white-space:normal; overflow-wrap:anywhere; user-select:all; }
