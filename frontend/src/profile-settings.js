@@ -82,7 +82,9 @@ export function profileSettings(u) {
       ? '<p class="muted profile-email-status">' +
         (email_verified
           ? "已验证，可用此邮箱登录。"
-          : "尚未验证。可在下方填入同一个邮箱，重新发送验证邮件。") +
+          : u.contact_email_verified
+            ? "管理员已验证此联系邮箱。多个账号共用该地址，请使用用户名登录。"
+            : "尚未验证。可在下方填入同一个邮箱，重新发送验证邮件。") +
         "</p>"
       : "") +
     form(

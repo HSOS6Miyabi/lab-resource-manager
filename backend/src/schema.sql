@@ -111,6 +111,16 @@ DO $$ BEGIN
 CREATE OR REPLACE FUNCTION lab_membership(r text,d bigint) RETURNS bigint LANGUAGE sql IMMUTABLE AS $$ SELECT CASE WHEN r<>'admin' THEN d END $$;
 DO $$BEGIN IF EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='users' AND column_name='preferred_department_id') THEN EXECUTE 'UPDATE users SET department_id=COALESCE(preferred_department_id,department_id) WHERE role=''admin'''; END IF;END$$;
 CREATE INDEX IF NOT EXISTS users_department_id ON users(department_id,id);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS contact_email_verified_at timestamptz;
+CREATE OR REPLACE FUNCTION clear_contact_verification() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF lower(OLD.email) IS DISTINCT FROM lower(NEW.email) OR NEW.state='deleted' THEN
+   NEW.contact_email_verified_at := NULL;
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER clear_contact_verification BEFORE UPDATE OF email,state ON users
+FOR EACH ROW EXECUTE FUNCTION clear_contact_verification();
 CREATE OR REPLACE VIEW public_users AS SELECT u.id,u.username,u.email,u.real_name,u.role,u.state,u.lab_id,u.student_level,u.expires_on,u.shell,COALESCE(u.shell,s.default_shell) AS effective_shell,u.uid_number,u.gid_number,u.home_directory,u.migrated,u.email_verified,(u.migrated AND NOT u.password_changed) AS suggest_password_change,u.created_at,u.student_number,u.enrollment_year,u.directory_managed,u.directory_state,u.smb_state,COALESCE(j.status,CASE WHEN u.directory_managed THEN 'unchanged' ELSE 'not_applicable' END) AS directory_profile_sync,j.applied_at AS directory_profile_applied_at,lab_membership(u.role,u.department_id) AS department_id,CASE WHEN u.role<>'admin' THEN d.name END AS department_name,CASE WHEN u.role='admin' THEN u.department_id END AS preferred_department_id FROM users u CROSS JOIN settings s LEFT JOIN directory_profile_jobs j ON j.user_id=u.id LEFT JOIN departments d ON d.id=u.department_id WHERE s.id=1;
 
 ALTER TABLE users DROP COLUMN IF EXISTS preferred_department_id;
