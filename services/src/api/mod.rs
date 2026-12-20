@@ -2,6 +2,7 @@
 //! on authenticated requests and the same origin/CSRF policy used by core handlers.
 mod account;
 mod application_mail;
+mod blob_gc;
 mod media;
 mod verification;
 
@@ -14,9 +15,10 @@ use crate::{
     DEFAULT_MAX_BLOB, MAX_AVATAR_BYTES,
 };
 pub use account::{
-    blob_gc_tick, initial_after_approval, mail_maintenance_tick, maintenance_tick, notification_event,
+    initial_after_approval, mail_maintenance_tick, maintenance_tick, notification_event,
     MailEvent,
 };
+pub use blob_gc::{blob_gc_next_due_ms, blob_gc_one, blob_gc_tick, BLOB_GC_WAKE_CHANNEL};
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
@@ -65,7 +67,6 @@ pub struct ServiceState {
         >,
     >,
     smtp_cache: Arc<tokio::sync::RwLock<Option<(Vec<u8>, Arc<Mailer>)>>>,
-    blob_gc_lock: Arc<tokio::sync::Mutex<()>>,
     pool: PgPool,
     master: Arc<Zeroizing<[u8; 32]>>,
     origin: String,
@@ -111,7 +112,6 @@ impl ServiceState {
             directory_reset: None,
             blob_cache: Arc::default(),
             smtp_cache: Arc::default(),
-            blob_gc_lock: Arc::default(),
             pool,
             master: Arc::new(Zeroizing::new(key)),
             origin: normalized.trim_end_matches('/').to_owned(),

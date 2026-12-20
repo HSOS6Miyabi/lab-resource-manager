@@ -7,6 +7,7 @@ export LAB_IMAGE="${LAB_IMAGE:-kenvix/lab-resource-manager:latest}"
 export LAB_HTTP_PORT=18080 PUBLIC_ORIGIN=http://127.0.0.1:18080 PUBLIC_BASE_PATH=/ PUBLIC_SITES='[]' LAB_COOKIE_SECURE=false
 project="lab-smoke-${GITHUB_RUN_ID:-0}-${GITHUB_RUN_ATTEMPT:-0}-$$"
 capture=
+target=
 compose=(docker compose --project-directory "$fixture" -p "$project" -f "$fixture/compose.yaml")
 
 cleanup() {
@@ -70,7 +71,7 @@ if [[ -n "$capture" ]]; then
   test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$postgres")" = "$project"
   test "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$postgres")" = postgres
 fi
-python3 - "$fixture/.secrets/bootstrap-token" "$PUBLIC_ORIGIN" "$capture" "$postgres" <<'PY'
+python3 - "$fixture/.secrets/bootstrap-token" "$PUBLIC_ORIGIN" "$capture" "$postgres" "$target" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
 import email
 import email.policy
@@ -81,6 +82,8 @@ import re
 import secrets
 import subprocess
 import sys
+import time
+import uuid
 import urllib.parse
 import urllib.request
 
@@ -195,6 +198,43 @@ if sys.argv[3]:
     final = json.loads(fixture_sql(sequence_and_state))
     assert final[1:] == [1,1,0,0], "a second application or verification row was written"
     print("PASS: invite email issuance is datastore- and sequence-free; wrong email/purpose rejected, one concurrent application, rejected-application replay blocked.")
+
+
+    # Protect the fixture from touching anything outside its verified disposable
+    # API/PG containers. Real HTTP creates and deletes a single synthetic file.
+    resource = int(api("/admin/resources",
+       {"name":"Synthetic blob cleanup", "kind":"server", "department_ids":[department]})["id"])
+    attach = urllib.request.Request(origin + f"/api/v1/resources/{resource}/attachments?name=cleanup.txt",
+        data=b"synthetic attachment eligible for removal", method="POST",
+        headers={"Content-Type":"application/octet-stream","Origin":origin})
+    with browser.open(attach,timeout=8) as response:
+        key=uuid.UUID(json.load(response)["id"])
+    def file_present():
+        command = 'test -f "${LAB_STORAGE_ROOT:-/var/lib/lab/blobs}/$1"'
+        result=subprocess.run(["docker","exec",sys.argv[5],"sh","-ec",command,"sh",key.hex],
+            timeout=8, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        assert result.returncode in (0,1), "fixture container storage path unavailable"
+        return result.returncode == 0
+    assert file_present(), "real attachment was not written to the isolated default file store"
+    # The old oldest-20 scan stalled indefinitely behind rows whose store could
+    # not open. Deliberately invalid synthetic store config, not a real secret.
+    broken=int(fixture_sql("INSERT INTO service_stores(sealed) VALUES(decode('00','hex')) RETURNING id"))
+    fixture_sql(f"""INSERT INTO service_gc(id,profile_id,created_at)
+       SELECT gen_random_uuid(),{broken},now()-interval '1 day' FROM generate_series(1,24)""")
+    assert api(f"/attachments/{key}",{},method="DELETE")=={"ok":True}
+    # Only the QA runner checks completion, before the old 60s cadence.
+    started=time.monotonic()
+    while time.monotonic()-started<10:
+        state=json.loads(fixture_sql(f"""SELECT json_build_array(
+           (SELECT count(*) FROM service_gc WHERE profile_id={broken} AND attempts>0),
+           NOT EXISTS(SELECT FROM service_gc WHERE id='{key}'::uuid))"""))
+        if state == [24,True] and not file_present():
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("committed attachment delete did not drain past broken profiles")
+    assert fixture_sql(f"SELECT count(*) FROM service_gc WHERE profile_id={broken}") == "24"
+    print("PASS: committed HTTP attachment delete wakes durable GC, removes physical bytes promptly, and backs off faulty older stores without starvation.")
 
 PY
 
