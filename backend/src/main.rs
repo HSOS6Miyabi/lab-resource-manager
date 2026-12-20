@@ -228,6 +228,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/setup", get(accounts::setup_status).post(accounts::setup))
         .route("/auth/login", post(accounts::login))
         .route("/auth/logout", post(accounts::logout))
+        .route("/public/invitations/email", post(invitations::verify_address))
         .route("/public/invitations/resolve", post(invitations::resolve))
         .route(
             "/admin/invitations",

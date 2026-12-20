@@ -179,7 +179,7 @@ pub async fn logout(
     Ok(r)
 }
 pub async fn me(State(s): State<App>, h: HeaderMap) -> R {
-    let (id, _) = actor(&s, &h).await?;
+    let (id, _, _) = session_actor(&s, &h).await?;
     Ok(Json(user_json(&s, id).await?))
 }
 pub async fn profile(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
@@ -309,7 +309,7 @@ pub fn student_meta(v: &Value) -> Result<(Option<&str>, Option<i32>), Error> {
     };
     Ok((n, y))
 }
-async fn snapshot(tx: &mut Tx<'_>, v: &Value, department: Option<i64>) -> Result<Value, Error> {
+pub(crate) async fn snapshot(tx: &mut Tx<'_>, v: &Value, department: Option<i64>) -> Result<Value, Error> {
     let real = txt(v, "real_name", 200)?;
     let mail = txt(v, "email", 254)?;
     if !email(mail) {
@@ -365,6 +365,14 @@ pub async fn apply(
         v["lab_id"]=json!(lab);
     }
     let mut form = snapshot(&mut tx, &v, Some(dep)).await?;
+    let policy:String=sqlx::query_scalar("SELECT invite_email_policy FROM settings WHERE id=1").fetch_one(&mut *tx).await?;
+    if policy=="before" {
+        let proof=txt(&v,"email_proof",64)?;
+        let consumed=sqlx::query("DELETE FROM invitation_email_checks WHERE invitation_id=$1 AND address=$2 AND proof=$3 AND valid_until>now()")
+            .bind(invite).bind(form["email"].as_str()).bind(digest(proof)).execute(&mut *tx).await?;
+        if consumed.rows_affected()!=1 {return Err(Error::bad("请重新验证此邀请所用的邮箱"));}
+    }
+    form["email_policy"]=json!(policy);
     form["department_id"] = json!(dep);
     form["department_name"] = json!(name);
     let id:Option<i64>=sqlx::query_scalar("INSERT INTO applications(kind,snapshot,department_id,invitation_id) VALUES('new',$1,$2,$3) ON CONFLICT DO NOTHING RETURNING id").bind(form).bind(dep).bind(invite).fetch_optional(&mut *tx).await?;

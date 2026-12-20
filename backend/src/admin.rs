@@ -139,6 +139,22 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
     // JSON null, is an explicit approval decision, not client-side authority.
     let explicit_term = v.get("expires_on").is_some();
     let until = crate::accounts::requested_term(if explicit_term { &v } else { &form })?;
+    let policy=form["email_policy"].as_str().unwrap_or("self").to_owned();
+    let mut corrected=form.clone();
+    corrected["expires_on"]=json!(until);
+    if let Some(profile)=v.get("profile") {
+        let fields=profile.as_object().ok_or_else(||Error::bad("申请资料无效"))?;
+        for (key,value) in fields {
+            if !matches!(key.as_str(),"real_name"|"email"|"student_level"|"student_number"|"enrollment_year"|"lab_id"|"reason") {
+                return Err(Error::bad("申请资料包含未知字段"));
+            }
+            corrected[key.as_str()]=value.clone();
+        }
+        if scope.lab().is_some() && corrected["lab_id"].as_i64()!=scope.lab() {return Err(Error::forbidden());}
+        corrected=crate::accounts::snapshot(&mut tx,&corrected,owned).await?;
+    }
+    let changed_address=corrected["email"]!=form["email"];
+    let form=corrected;
     let automatic = k == "new" && editor::enabled();
     let defaults = json!({"changes":{}});
     if automatic {
@@ -148,9 +164,11 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
         let mut approved = form.clone();
         approved["expires_on"] = json!(until);
         let new_id = new_member(&mut tx, &approved, txt(&v, "username", 64)?, pw.unwrap(), automatic.then_some(&defaults)).await?;
-        sqlx::query("UPDATE users SET department_id=$1 WHERE id=$2")
+        sqlx::query("UPDATE users SET department_id=$1,email_verified=$3,require_verified_email=$4 WHERE id=$2")
             .bind(owned)
             .bind(new_id)
+            .bind(policy=="approval" || (policy=="before" && !changed_address))
+            .bind(policy=="required" || (policy=="before" && changed_address))
             .execute(&mut *tx)
             .await?;
         new_id
@@ -173,12 +191,17 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
                 "续期日须晚于原到期日，且账号未被管理员停用",
             ));
         }
+        if changed_address {
+            sqlx::query("UPDATE users SET email=lower($2),email_verified=false WHERE id=$1 AND lower(email) IS DISTINCT FROM lower($2)")
+                .bind(uid).bind(form["email"].as_str()).execute(&mut *tx).await?;
+            sqlx::query("DELETE FROM sessions WHERE user_id=$1").bind(uid).execute(&mut *tx).await?;
+        }
         let (sn, ey) = crate::accounts::student_meta(&form)?;
         sqlx::query("UPDATE users SET real_name=$1,lab_id=$2,student_level=$3,expires_on=$4,student_number=$6,enrollment_year=$7 WHERE id=$5").bind(form["real_name"].as_str()).bind(form["lab_id"].as_i64()).bind(form["student_level"].as_str()).bind(until).bind(uid).bind(sn).bind(ey).execute(&mut *tx).await?;
         uid
     };
     replace_user_grants(&mut tx, scope, false, uid, &v).await?;
-    sqlx::query("UPDATE applications SET owner_id=$1,status='approved',decided_at=now(),decided_by=$2,decision_term=$4 WHERE id=$3").bind(uid).bind(who).bind(id).bind(json!({"expires_on":until})).execute(&mut *tx).await?;
+    sqlx::query("UPDATE applications SET owner_id=$1,status='approved',decided_at=now(),decided_by=$2,decision_term=$4,approved_profile=$5 WHERE id=$3").bind(uid).bind(who).bind(id).bind(json!({"expires_on":until})).bind(&form).execute(&mut *tx).await?;
     audit(&mut tx, Some(who), "application.approved", id).await?;
     if automatic {
         editor::create(&mut tx, uid, &defaults, secret(&v, "password")?).await?;
@@ -245,6 +268,7 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(mut v): J) -> 
     let mut tx = s.pool.begin().await?;
     crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
+    if scope.department().is_some() && v.get("email_verified").is_some() {return Err(Error::forbidden());}
     let role = v["role"].as_str().unwrap_or("member");
     let state = v["state"].as_str().unwrap_or("active");
     if !["admin", "department_admin", "lab_admin", "member"].contains(&role)
@@ -284,12 +308,13 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(mut v): J) -> 
         sqlx::query("SELECT pg_advisory_xact_lock(73452029)").execute(&mut *tx).await?;
     }
     let id = new_member(&mut tx, &v, txt(&v, "username", 64)?, pw.clone(),directory).await?;
-    sqlx::query("UPDATE users SET role=$1,state=$2,department_id=$4,shell=$5 WHERE id=$3")
+    sqlx::query("UPDATE users SET role=$1,state=$2,department_id=$4,shell=$5,email_verified=$6 WHERE id=$3")
         .bind(role)
         .bind(state)
         .bind(id)
         .bind(department)
         .bind(shell)
+        .bind(v["email_verified"].as_bool().unwrap_or(false))
         .execute(&mut *tx)
         .await?;
     replace_user_grants(&mut tx, scope, false, id, &v).await?;
@@ -433,6 +458,19 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
         ),
     };
     sqlx::query("UPDATE users SET student_number=CASE WHEN $1 THEN $2 ELSE student_number END,enrollment_year=CASE WHEN $3 THEN $4 ELSE enrollment_year END,lab_id=CASE WHEN $5 THEN $6 ELSE lab_id END,student_level=CASE WHEN $7 THEN $8 ELSE student_level END WHERE id=$9").bind(v.get("student_number").is_some()).bind(sn).bind(v.get("enrollment_year").is_some()).bind(ey).bind(v.get("lab_id").is_some()).bind(lab).bind(v.get("student_level").is_some()).bind(lvl).bind(id).execute(&mut *tx).await?;
+    if let Some(verified)=v.get("email_verified") {
+        if scope.department().is_some() {return Err(Error::forbidden());}
+        let verified=verified.as_bool().ok_or_else(||Error::bad("邮箱验证状态无效"))?;
+        let result=sqlx::query("UPDATE users SET email_verified=$2 WHERE id=$1 AND (NOT $2 OR email IS NOT NULL)")
+            .bind(id).bind(verified).execute(&mut *tx).await?;
+        if result.rows_affected()!=1 {return Err(Error::bad("请先设置邮箱"));}
+        #[cfg(feature="services")]
+        {
+            sqlx::query("DELETE FROM service_tokens WHERE user_id=$1").bind(id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE service_application_emails SET digest=NULL WHERE application_id IN (SELECT id FROM applications WHERE owner_id=$1)").bind(id).execute(&mut *tx).await?;
+        }
+        audit(&mut tx,Some(who),if verified {"user.email_verified"}else{"user.email_unverified"},id).await?;
+    }
     if promote {
         let changed = sqlx::query(
             "UPDATE users u SET role='lab_admin' FROM labs l
@@ -766,6 +804,10 @@ pub async fn patch_settings(State(s): State<App>, h: HeaderMap, Json(v): J) -> R
         if value.as_str().map(str::trim) != Some(current.as_str()) {
             return Err(Error::conflict("请在身份服务设置中修改 Samba 域 SID 前缀"));
         }
+    }
+    if let Some(value) = v.get("invite_email_policy") {
+        let policy=value.as_str().filter(|p|matches!(*p,"approval"|"before"|"self"|"required")).ok_or_else(||Error::bad("请选择邮箱验证方式"))?;
+        sqlx::query("UPDATE settings SET invite_email_policy=$1 WHERE id=1").bind(policy).execute(&mut *tx).await?;
     }
     if let Some(value) = v.get("samba_rid_base") {
         let base = value.as_i64().filter(|n| (1000..=294967294).contains(n) && n % 2 == 0)

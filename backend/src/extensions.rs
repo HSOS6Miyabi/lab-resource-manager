@@ -7,7 +7,10 @@ use axum::{
 };
 #[cfg(feature = "services")]
 async fn session_extension(State(s): State<App>, mut req: Request, next: Next) -> Response {
-    if let Ok((id, role)) = actor(&s, req.headers()).await {
+    let account = if req.uri().path().ends_with("/me/email") {
+        session_actor(&s, req.headers()).await.map(|(id,role,_)|(id,role))
+    } else { actor(&s,req.headers()).await };
+    if let Ok((id, role)) = account {
         req.extensions_mut().insert(lab_services::api::Actor {
             user_id: id,
             is_admin: role == "admin",

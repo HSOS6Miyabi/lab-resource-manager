@@ -68,6 +68,8 @@ LEFT JOIN (VALUES
   ('department.deleted','删除部门','部门',NULL),
   ('lab.created','创建课题组','课题组',NULL),
   ('lab.updated','编辑课题组','课题组',NULL),
+  ('user.email_verified','确认邮箱已验证','账号',NULL),
+  ('user.email_unverified','取消邮箱验证','账号',NULL),
   ('lab.deleted','删除课题组','课题组',NULL),
   ('settings.home_updated','修改默认主目录','系统设置','主目录模板'),
   ('settings.shell_updated','修改默认登录终端','系统设置','登录 Shell'),

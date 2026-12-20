@@ -76,6 +76,7 @@ pub enum Template<'a> {
         expires_on: &'a str,
         url: &'a str,
     },
+    InviteCode { code: &'a str },
     VerifyEmail {
         url: &'a str,
     },
@@ -164,6 +165,13 @@ fn render<'a>(p: &NotificationPrefs, t: Template<'a>) -> Result<Content<'a>> {
             "如仍需使用，请在面板提交延期申请。",
             vec![("当前到期日", expires_on)],
             Some(("申请延期", url)),
+        ),
+        InviteCode { code } => (
+            true,
+            "申请账号，请验证邮箱",
+            "请在申请页面填写验证码，10 分钟内有效。如非本人操作，请忽略此邮件。",
+            vec![("验证码", code)],
+            None,
         ),
         VerifyEmail { url } => (
             p.email_verification,

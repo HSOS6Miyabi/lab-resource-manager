@@ -19,7 +19,7 @@ import {
   picks,
   levels,
 } from "./ui.js";
-import { histItem } from "./pages.js";
+import { histItem, requestFields } from "./pages.js";
 import { appsPage } from "./apps-console.js";
 import {
   groupDepartments,
@@ -86,7 +86,7 @@ export async function adminPage(p, u, tab = "general") {
         : "查看分配给本部门的服务器。可在成员或用户组管理中授予访问权限。",
       labs: "维护申请表里的课题组选项。",
       departments: "维护组织部门。部门不同于课题组和授权用户组。",
-      invitations: "初次申请仅通过邀请链接。请复制链接，再自行发给申请人。",
+      invitations: "链接在有效期内不限使用次数。撤销后立即删除链接，已提交的申请不受影响。",
       applications: "核对信息、审批申请和延期。",
       audit: "追踪谁在什么时间做了哪些更改。",
     };
@@ -109,29 +109,6 @@ export async function adminPage(p, u, tab = "general") {
               button("edit-" + k, "＋ 新增" + nms[k], "primary")
             : "",
       )) +
-      (k === "users"
-        ? '<section class="card user-invite"><h2 class="card-head">邀请新用户</h2>' +
-          form(
-            "invite-copy",
-            (isGlobalAdmin(u)
-              ? field("invite_department", "受邀部门", {
-                  type: "select",
-                  required: true,
-                  value: u.preferred_department_id ?? "",
-                  options: [
-                    ["", "请选择部门"],
-                    ...(scope?.items || []).map((d) => [d.id, d.name]),
-                  ],
-                })
-              : '<div class="field"><label>受邀部门</label><p class="note">' +
-                  esc(u.department_name || "本部门") +
-                  "</p></div>") + invitationBuilder(isGlobalAdmin(u) ? "" : u.department_id, false, isLabAdmin(u) ? u.lab_id : ""),
-            "复制申请链接",
-            "",
-            '<a class="ghost" href="#/admin/invitations">管理已发链接</a>',
-          ) +
-          '</section>'
-        : "") +
       '<div class="card">' +
       displayGrid(k, scope, !isGlobalAdmin(u), isLabAdmin(u), k === "users" ? await allItems("/admin/labs") : []) +
       "</div>"
@@ -180,7 +157,7 @@ export function modal(title, body) {
   focus?.focus();
   return d;
 }
-export async function reviewDialog(n) {
+export async function reviewDialog(n, actor) {
   const current = beginDialogIntent();
   const [apps, df] = await Promise.all([
     Promise.resolve({
@@ -192,11 +169,14 @@ export async function reviewDialog(n) {
   const h = flatten(arr(apps).find((i) => String(i.id) === String(n)) || {});
   if (h.status !== "pending") throw Error("申请已处理，请刷新列表。");
   const renewal = h.kind === "renewal";
+  const labs = h.department_id ? await allItems("/admin/labs?filter.department_id=" + id(h.department_id)) : [];
+  if (!current()) return;
+  const fixed = isLabAdmin(actor) || !h.department_id;
   return modal(
     renewal ? "审批延期" : "审批账号申请",
-    '<div class="note">' +
+    '<details class="note"><summary>查看原始申请</summary>' +
       histItem(h) +
-      "</div>" +
+      "</details>" +
       form(
         "approve",
         '<input type="hidden" name="id" value="' +
@@ -227,7 +207,9 @@ export async function reviewDialog(n) {
                 dataid(n),
               ) +
               "</div>") +
-          termControl(h.expires_on, { approval: true }) +
+          '<fieldset class="approval-profile"><legend>申请资料</legend>' +
+          (fixed && h.lab_id ? hide("lab_id", h.lab_id) + '<p>课题组：' + esc(h.lab_name) + '</p>' : '') +
+          requestFields(labs, h, fixed, true) + '</fieldset>' +
           (!renewal
             ? "<fieldset><legend>直接授权资源</legend>" +
               grantPicker("resource_ids", [], h.department_id) +
@@ -319,6 +301,9 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         type: "email",
         value: v.email,
       }) +
+      (isGlobalAdmin(actor) ? field("email_verified", "邮箱验证状态", {
+        type:"select", value:String(!!v.email_verified), options:[["false","未验证"],["true","已验证"]],
+      }) : "") +
       "</div>" +
       (isGlobalAdmin(actor)
         ? '<div class="cols">' +
@@ -517,6 +502,10 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       l = d.querySelector("[name=lab_id]");
     const f = r.form;
     bindUserForm(f,directory);
+    f.elements.email.addEventListener("input", () => {
+      f.elements.email_verified.value = String(!!v.email_verified &&
+        f.elements.email.value.trim().toLowerCase() === (v.email || "").toLowerCase());
+    });
     f.dataset.originalDept = String(v.department_id ?? "");
     f.dataset.originalLab = String(v.lab_id ?? "");
     const sync = () => {
@@ -678,6 +667,16 @@ async function settingsPage(tab) {
       const s = await api("/admin/settings");
       c = form(
         "general",
+        field("invite_email_policy", "受邀用户邮箱验证", {
+          type: "select", value: s.invite_email_policy || "self",
+          options: [
+            ["approval","审批通过后直接视为已验证"],
+            ["before","先验证邮箱，再填写申请资料"],
+            ["self","用户自行验证，可跳过"],
+            ["required","用户自行验证，验证后才能使用系统"],
+          ],
+          help:"适用于新提交的邀请申请。使用邮件验证前请先配置 SMTP。",
+        }) +
         field("default_shell", "全局默认 Shell", {
           required: true,
           value: s.default_shell,

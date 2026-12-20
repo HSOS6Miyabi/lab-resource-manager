@@ -165,7 +165,17 @@ CREATE TRIGGER audit_department BEFORE INSERT ON audit FOR EACH ROW EXECUTE FUNC
 CREATE TABLE IF NOT EXISTS invitations(id BIGSERIAL PRIMARY KEY,digest BYTEA UNIQUE NOT NULL,department_id BIGINT NOT NULL REFERENCES departments(id),created_by BIGINT NOT NULL REFERENCES users(id),created_at TIMESTAMPTZ NOT NULL DEFAULT now(),expires_at TIMESTAMPTZ NOT NULL,revoked_at TIMESTAMPTZ,uses INTEGER NOT NULL DEFAULT 0 CHECK(uses>=0));
 CREATE INDEX IF NOT EXISTS invitations_department ON invitations(department_id,id);
 CREATE OR REPLACE VIEW public_invitations AS SELECT i.id,i.department_id,d.name department_name,i.created_at,i.created_by,i.expires_at,i.revoked_at,i.uses,CASE WHEN i.revoked_at IS NOT NULL THEN 'revoked' WHEN i.expires_at<=now() THEN 'expired' ELSE 'active' END status FROM invitations i JOIN departments d ON d.id=i.department_id;
-ALTER TABLE applications ADD COLUMN IF NOT EXISTS invitation_id BIGINT REFERENCES invitations(id);
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS invitation_id BIGINT;
+ALTER TABLE applications DROP CONSTRAINT IF EXISTS applications_invitation_id_fkey;
+ALTER TABLE invitations ADD COLUMN IF NOT EXISTS sealed_link BYTEA;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS invite_email_policy TEXT NOT NULL DEFAULT 'self'
+ CHECK (invite_email_policy IN ('self','approval','before','required'));
+CREATE TABLE IF NOT EXISTS invitation_email_checks(
+ invitation_id bigint NOT NULL REFERENCES invitations(id) ON DELETE CASCADE,
+ address text NOT NULL, challenge bytea NOT NULL, attempts integer NOT NULL DEFAULT 0,
+ sent_at timestamptz NOT NULL DEFAULT now(), proof bytea, valid_until timestamptz NOT NULL,
+ PRIMARY KEY(invitation_id,address)
+);
 CREATE OR REPLACE FUNCTION pin_application_department() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN IF OLD.department_id IS DISTINCT FROM NEW.department_id OR OLD.invitation_id IS DISTINCT FROM NEW.invitation_id THEN RAISE EXCEPTION 'immutable application scope' USING ERRCODE='23514'; END IF;RETURN NEW;END$$;
 DROP TRIGGER IF EXISTS immutable_application_department ON applications;
 CREATE TRIGGER immutable_application_department BEFORE UPDATE OF department_id,invitation_id ON applications FOR EACH ROW EXECUTE FUNCTION pin_application_department();
@@ -252,3 +262,6 @@ CREATE OR REPLACE VIEW effective_grants AS
  SELECT ug.user_id,ug.resource_id FROM user_grants ug JOIN users u ON u.id=ug.user_id
  WHERE ug.origin_department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) AND resource_in_department(ug.resource_id,ug.origin_department_id)
  UNION SELECT ga.user_id,ga.resource_id FROM group_resource_access ga;
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS require_verified_email boolean NOT NULL DEFAULT false;
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS approved_profile jsonb;

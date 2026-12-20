@@ -397,7 +397,27 @@ pub async fn applications(State(s): State<App>, h: HeaderMap, Query(p): Query<Pa
     let scope=management_scope(&s,&h).await?;
     scoped_page(&s,Dataset::Apps,scope.department(),scope.lab().map(|l|(scope.actor(),l)),p).await
 }
-scoped!(invitations, Invitations);
+pub async fn invitations(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>,
+    axum::Extension(site): axum::Extension<crate::sites::Site>) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let Json(mut page) = scoped_page(&s,Dataset::Invitations,scope.department(),scope.lab().map(|l|(scope.actor(),l)),p).await?;
+    #[cfg(feature="services")]
+    if let Some(items) = page["items"].as_array_mut() {
+        let ids: Vec<i64> = items.iter().filter_map(|r|r["id"].as_i64()).collect();
+        let links:Vec<(i64,Vec<u8>)> = sqlx::query_as("SELECT id,sealed_link FROM invitations WHERE id=ANY($1) AND sealed_link IS NOT NULL AND revoked_at IS NULL")
+            .bind(ids).fetch_all(&s.pool).await?;
+        let links:HashMap<_,_>=links.into_iter().collect();
+        for item in items {
+            let Some(id)=item["id"].as_i64() else {continue};
+            if let Some(data)=links.get(&id) {
+                let link=s.svc.open_invitation(id,data).map_err(|_|Error::internal())?;
+                item["url"]=json!(format!("{}#apply={}",site.root_url(),link["token"].as_str().ok_or_else(Error::internal)?));
+                item["suggestions"]=link["suggestions"].clone();
+            }
+        }
+    }
+    Ok(Json(page))
+}
 scoped!(users, Users);
 adm!(departments, Departments);
 scoped!(groups, Groups);

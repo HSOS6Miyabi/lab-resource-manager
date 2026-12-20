@@ -629,3 +629,9 @@ button.lab-switch {
   justify-content: flex-end;
   background: #087b80;
 }
+
+.notice + form[data-f="apply"], .notice + .notice { margin-block-start: 1rem; }
+form[data-f="apply"] > .cols, .approval-profile .cols { gap: 1rem; }
+.approval-profile { min-width: 0; grid-column: 1 / -1; display: grid; gap: 1rem; }
+.approval-profile .cols { grid-template-columns: repeat(auto-fit,minmax(min(100%,17rem),1fr)); }
+lab-data-grid input.invite-url { display: block; width: clamp(14rem,28vw,36rem); margin-block-start: .4rem; padding: .4rem .55rem; font-size: .87rem; user-select: all; }

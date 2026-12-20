@@ -1,3 +1,5 @@
+import { appendPrefill } from "./invitation-prefill.js";
+import { invitationUrl } from "./app-location.js";
 import { actorLabel, actionLabel, targetLabel } from "./audit.js";
 import { pageSize, pager, updatePager } from "./pagination.js";
 import { personCell } from "./person-cell.js";
@@ -80,7 +82,11 @@ const defs = {
     path: "/admin/invitations",
     cols: [
       al.id,
-      col("department_name", "所属部门"),
+      col("department_name", "所属部门", {
+        fmt: (v,o) => esc(v) + (o.url ? '<input class="invite-url" data-invite-link readonly aria-label="邀请链接" value="' +
+          esc(appendPrefill(invitationUrl(o.url), o.suggestions || {}).href) + '">' : ""),
+      }),
+      col("uses","已使用次数",{numeric:true}),
       col("created_at", "创建时间", { fmt: dateFmt }),
       col("expires_at", "有效期至", { fmt: dateFmt }),
       col("status", "状态", {
@@ -241,9 +247,8 @@ function rowActions(k, o, readonly, labAdmin) {
       button("app-record", "编辑应用", "secondary", at)
     );
   if (k === "invitations")
-    return o.status === "active"
-      ? button("invite-revoke", "撤销邀请", "danger", at)
-      : "";
+    return (o.url ? button("copy-invitation", "复制链接", "secondary", at) : "") +
+      button("invite-revoke", o.status === "active" ? "撤销邀请" : "删除", "danger", at);
   if (k === "departments")
     return (
       button("edit-departments", "编辑", "secondary", at) +

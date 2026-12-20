@@ -76,7 +76,8 @@ setInterval(
   60000,
 ).unref();
 async function session(req) {
-  return (await portal(req, "/me"))?.id;
+  const user = await portal(req, "/me");
+  return user?.verification_required ? undefined : user?.id;
 }
 function build(clients) {
   const saml = federation(

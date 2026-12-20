@@ -65,7 +65,7 @@ export const navs = [
 
 export function shell(u, path, body) {
   const visibleRoutes = adminRoutes.filter(
-    ([p]) => p !== "admin/invitations" && canVisitAdmin(u, p),
+    ([p]) => canVisitAdmin(u, p),
   );
   const nav = (ls) =>
     ls
@@ -114,7 +114,7 @@ export function shell(u, path, body) {
   );
 }
 const authShell = portalAuthShell;
-export function requestFields(labs, v = {}, labExempt = false) {
+export function requestFields(labs, v = {}, labExempt = false, approval = false, verified = false) {
   return (
     '<div class="cols">' +
     field("real_name", "真实姓名", {
@@ -126,7 +126,7 @@ export function requestFields(labs, v = {}, labExempt = false) {
       type: "email",
       required: true,
       value: v.email,
-      attrs: 'autocomplete="email" maxlength="254"',
+      attrs: 'autocomplete="email" maxlength="254"' + (verified ? " readonly" : ""),
     }) +
     (labExempt
       ? ""
@@ -159,7 +159,7 @@ export function requestFields(labs, v = {}, labExempt = false) {
       placeholder: "四位年份",
     }) +
     "</div>" +
-    termControl(v.expires_on) +
+    termControl(v.expires_on, { approval }) +
     field("reason", "申请理由", {
       required: true,
       type: "textarea",
@@ -169,7 +169,7 @@ export function requestFields(labs, v = {}, labExempt = false) {
     })
   );
 }
-export async function authPage(path, token, suggestions = {}) {
+export async function authPage(path, token, suggestions = {}, verification = {}) {
   if (path === "setup")
     return authShell(
       heading(
@@ -216,6 +216,13 @@ export async function authPage(path, token, suggestions = {}) {
         return closed("此链接已失效、已撤销或不可用。请联系管理员获取新链接。");
       return closed("暂时无法验证邀请。请稍后重新打开管理员发给你的链接。");
     }
+    if (entry.email_policy === "before" && !verification.proof) {
+      const sent = !!verification.email;
+      return authShell(heading("MEMBERSHIP", "验证邮箱", "验证后即可填写账号申请资料。") +
+        form("invite-verify", field("email","邮箱",{type:"email",required:true,value:verification.email || "", attrs:sent?"readonly":'autocomplete="email"'}) +
+          (sent ? field("code","邮箱验证码",{required:true,attrs:'inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8"',help:"请输入邮件中的 8 位验证码，10 分钟内有效。"}) : ""),
+          sent?"验证并继续":"发送验证码", "", sent?button("invite-retry","更换邮箱或重新发送","ghost"):""));
+    }
     const labs = entry.labs || [];
     const fixedLab = labs.find((lab) => lab.id === entry.lab_id);
     return authShell(
@@ -226,7 +233,7 @@ export async function authPage(path, token, suggestions = {}) {
         (fixedLab ? '<p class="notice">受邀课题组：' + esc(fixedLab.name) + "</p>" : "") +
         (!labs.length
           ? '<p class="notice">暂无可选课题组，请联系发出邀请的管理员。</p>'
-          : form("apply", requestFields(labs, allowedPrefill(suggestions, labs), !!fixedLab), "提交申请")) +
+          : form("apply", requestFields(labs, {...allowedPrefill(suggestions, labs),email:verification.proof ? verification.email : ""}, !!fixedLab, false, !!verification.proof), "提交申请")) +
         '<div class="auth-foot">' +
         link("login", "返回登录", "ghost") +
         "</div>",

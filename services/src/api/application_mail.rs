@@ -7,7 +7,7 @@ pub(super) async fn request(s: &ServiceState, id: i64) -> crate::Result<()> {
         return Ok(());
     }
     let mut tx = s.pool.begin().await.map_err(db)?;
-    let addr:Option<String>=sqlx::query_scalar("SELECT lower(trim(snapshot->>'email')) FROM applications WHERE id=$1 AND kind='new' AND status='pending'").bind(id).fetch_optional(&mut *tx).await.map_err(db)?.flatten();
+    let addr:Option<String>=sqlx::query_scalar("SELECT lower(trim(snapshot->>'email')) FROM applications WHERE id=$1 AND kind='new' AND status='pending' AND coalesce(snapshot->>'email_policy','self') IN ('self','required')").bind(id).fetch_optional(&mut *tx).await.map_err(db)?.flatten();
     let Some(addr) = addr else { return Ok(()) };
     if addr.parse::<lettre::Address>().is_err() {
         return Ok(());

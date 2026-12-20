@@ -161,6 +161,7 @@ function mountPage(markup) {
 let passkeyPage;
 function finishLogin() {
   const flow = q.get("flow");
+  if (user?.verification_required) return render();
   if (path === "login" && /^[a-f0-9-]{36}$/.test(flow)) {
     location.replace("/realms/lab/resume/" + flow);
     return;
@@ -202,6 +203,12 @@ async function render() {
       go(user ? managerLanding(user) : "login");
       return;
     }
+    if (user?.verification_required && path !== "verify-email") {
+      mountPage(authShell(heading("MEMBERSHIP","请先验证邮箱","完成邮箱验证后即可使用资源中心。") +
+        form("change-email",field("new_email","邮箱",{type:"email",required:true,value:user.email || ""}),"发送验证邮件","",button("logout","退出登录","ghost")) +
+        button("check-verification","我已验证，继续登录","secondary")));
+      return;
+    }
     if (path === "login" && user) {
       try {
         user = currentUser(await api("/me"));
@@ -225,6 +232,7 @@ async function render() {
         path,
         presentedLink?.route === path ? presentedLink.token : null,
         presentedLink?.route === "apply" ? presentedLink.suggestions : {},
+        presentedLink?.verification,
       );
     } else if (path.startsWith("admin/")) {
       if (!canVisitAdmin(user, path)) {
@@ -552,6 +560,21 @@ document.addEventListener("click", async (e) => {
   }
   b.disabled = true;
   try {
+    if (a === "invite-retry") {
+      if (presentedLink) delete presentedLink.verification;
+      return render();
+    }
+    if (a === "check-verification") {
+      user = currentUser(await api("/me"));
+      if (user.verification_required) return flash("邮箱尚未验证，请打开邮件中的链接。");
+      return finishLogin();
+    }
+    if (a === "copy-invitation") {
+      const input = b.closest("tr").querySelector("[data-invite-link]");
+      try { await navigator.clipboard.writeText(input.value); flash("邀请链接已复制"); }
+      catch { input.focus(); input.select(); flash("已选中链接，请手动复制"); }
+      return;
+    }
     if (a === "reload") return render();
     if (a === "toggle-lab") {
       const grid = b.closest("lab-data-grid");
@@ -687,7 +710,7 @@ document.addEventListener("click", async (e) => {
           "</div>",
       );
       wireDownloads(seq);
-    } else if (a === "review") await reviewDialog(i);
+    } else if (a === "review") await reviewDialog(i,user);
     else if (a === "reject") rejectDialog(i);
     else if (a.startsWith("edit-")) {
       if (a === "edit-resources" && !isGlobalAdmin(user)) return;
@@ -848,7 +871,7 @@ document.addEventListener("click", async (e) => {
 });
 async function issueInvitation(data, autoCopy, suggestions = {}, current = beginDialogIntent()) {
   if (!current()) return;
-  const v = await api("/admin/invitations", { method: "POST", body: data });
+  const v = await api("/admin/invitations", { method: "POST", body: {...data,suggestions} });
   if (!current()) return;
   let u;
   try {
@@ -869,7 +892,7 @@ async function issueInvitation(data, autoCopy, suggestions = {}, current = begin
   if (!current()) return;
   modal(
     "邀请已生成",
-    "<p>复制后请只发送给受邀人。本页面不会再次显示该链接。</p>" +
+    "<p>复制后请只发送给受邀人。可在邀请链接页再次复制。</p>" +
       (v.expires_at
         ? "<p>有效期至：" +
           esc(new Date(v.expires_at).toLocaleString("zh-CN")) +
@@ -948,12 +971,21 @@ document.addEventListener("submit", async (e) => {
       finishLogin();
       return;
     }
+    if (a === "invite-verify") {
+      const link=presentedLink;
+      if (link?.route !== "apply") throw Error("请重新打开邀请链接");
+      const result=await post("/public/invitations/email",{token:link.token,...o});
+      if (presentedLink!==link) return;
+      link.verification={email:result.email || o.email,proof:result.proof};
+      return render();
+    }
     if (a === "apply" || a === "renew") {
       Object.assign(o, readTerm(f));
       if (a === "apply") {
         if (presentedLink?.route !== "apply")
           throw Error("请打开管理员发给你的邀请链接。");
         o.invite_token = presentedLink.token;
+        o.email_proof = presentedLink.verification?.proof;
       }
       o.lab_id = a === "renew" && !f.elements.namedItem("lab_id") ? null : Number(o.lab_id);
       if (o.enrollment_year) o.enrollment_year = Number(o.enrollment_year);
@@ -1051,7 +1083,12 @@ document.addEventListener("submit", async (e) => {
                 group_ids: checkedList(f, "group_ids"),
                 resource_ids: checkedList(f, "resource_ids"),
               };
-      if (a === "approve") Object.assign(data, readTerm(f, true));
+      if (a === "approve") {
+        Object.assign(data, readTerm(f, true));
+        data.profile={real_name:o.real_name,email:o.email,lab_id:o.lab_id ? Number(o.lab_id) : null,
+          student_level:o.student_level,student_number:o.student_number || null,
+          enrollment_year:o.enrollment_year ? Number(o.enrollment_year) : null,reason:o.reason};
+      }
       const result = await post(
         "/admin/applications/" + id(o.id) + "/" + a,
         data,
@@ -1083,6 +1120,10 @@ document.addEventListener("submit", async (e) => {
         delete o.expires_on;
         Object.assign(o, readTerm(f, !!n));
         if (isGlobalAdmin(user) && !userChanges(f,o,n)) return;
+        if ("email_verified" in o) {
+          if (n && !("email" in o) && f.elements.email_verified.selectedOptions[0].defaultSelected) delete o.email_verified;
+          else o.email_verified = o.email_verified === "true";
+        }
       }
       if (k === "groups") {
         delete o.department_ids;
@@ -1240,6 +1281,7 @@ document.addEventListener("submit", async (e) => {
     }
     if (a === "general") {
       await patch("/admin/settings", {
+        invite_email_policy: o.invite_email_policy,
         default_shell: o.default_shell,
         samba_rid_base: Number(o.samba_rid_base),
         linux_home_template: o.linux_home_template?.trim() || null,
