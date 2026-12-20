@@ -40,7 +40,7 @@ where
     loop {
         timer.tick().await;
         if tick().await.is_err() {
-            eprintln!("{failure}");
+            crate::diagnostics::warn(failure);
         }
     }
 }

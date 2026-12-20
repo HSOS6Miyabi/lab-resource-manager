@@ -34,6 +34,9 @@ COPY sso ./sso
 COPY identity ./identity
 COPY ldap-ha ./ldap-ha
 ENV CARGO_TARGET_DIR=/out
+RUN rustc --edition=2021 -O --test backend/src/diagnostics.rs -o /tmp/lab-diagnostic-check \
+ && /tmp/lab-diagnostic-check --test-threads=1 \
+ && rm /tmp/lab-diagnostic-check
 RUN cargo build --manifest-path backend/Cargo.toml --release --locked --bin lab-resource-manager \
  && cargo build --manifest-path identity/Cargo.toml --release --locked --bin lab-identity --bin lab-host-policy --bin lab-ldif-preflight \
  && cargo build --manifest-path ldap-ha/Cargo.toml --release --locked --bin lab-ldap-ha

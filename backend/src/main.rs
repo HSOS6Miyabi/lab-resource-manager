@@ -5,6 +5,7 @@ mod admin;
 mod core;
 mod client;
 mod directory;
+mod diagnostics;
 mod directory_editor;
 mod extensions;
 mod groups;
@@ -104,6 +105,7 @@ async fn request_guard(req: Request, next: Next, origin: Option<&str>) -> Respon
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    crate::diagnostics::start();
     let url = env::var("DATABASE_URL")?;
     let pool = PgPoolOptions::new()
         .min_connections(1)

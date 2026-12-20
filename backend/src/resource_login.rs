@@ -202,7 +202,7 @@ pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, 
             tokio::time::timeout(Duration::from_secs(2), operation).await,
             Ok(Ok(()))
         ) {
-            eprintln!("Resource login check log write failed");
+            crate::diagnostics::warn("Resource login check log write failed");
         }
     });
 }
@@ -507,7 +507,7 @@ pub fn start(pool: sqlx::PgPool) {
                     Ok(Ok(0)) => break,
                     Ok(Ok(_)) => {}
                     _ => {
-                        eprintln!("Resource login retention deferred");
+                        crate::diagnostics::warn("Resource login retention deferred");
                         break;
                     }
                 }
