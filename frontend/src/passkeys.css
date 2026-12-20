@@ -12,9 +12,25 @@
 .passkeys-panel :is(input,select) { width:100%; min-width:0; }
 .passkeys-panel :is(button,select,input) { min-height:44px; }
 .passkeys-list { list-style:none; padding:0; margin:0; display:grid; gap:8px; }
-.passkeys-row, .passkeys-editor { padding:12px; border:1px solid var(--line); border-radius:10px; }
+.passkeys-row { padding:12px; border:1px solid var(--line); border-radius:10px; }
 .passkeys-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:start; }
 .passkeys-row p { margin-block:4px 0; }
-.passkeys-editor form { display:grid; gap:9px; }
+.passkeys-panel .passkeys-actions { align-items:center; justify-content:space-between; gap:12px; }
+.passkeys-actions select { width:auto; max-width:100%; font-size:14px; }
+.passkeys-panel .passkeys-actions select[hidden],
+.passkeys-panel.passkeys-adding :is(.passkeys-actions,.passkeys-empty) { display:none; }
+.passkeys-editor { min-width:0; border-top:1px solid var(--line); padding-top:18px; }
+.passkeys-editor form { display:grid; gap:16px; max-width:34rem; }
+.passkeys-editor :is(h3,p,.field) { margin:0; }
+.passkeys-editor h3 { font-size:1.05rem; line-height:1.5; }
+.passkeys-editor label.field { gap:6px; font-size:14px; font-weight:600; }
+.passkeys-editor .field :is(input,small) { font-weight:400; }
+.passkeys-editor .field input { font-size:16px; }
+.passkeys-editor .field small { line-height:1.5; }
+.passkeys-editor .passkeys-row-actions { gap:10px; }
+@media (max-width:520px) {
+  .passkeys-panel .passkeys-actions > :is(button,select) { width:100%; }
+  .passkeys-editor .passkeys-row-actions button { flex:1; }
+}
 .passkeys-editor[hidden], .passkeys-editor label[hidden] { display:none; }
 @media (max-width:520px) { .passkeys-row { grid-template-columns:minmax(0,1fr); } }

@@ -126,8 +126,8 @@ export function wireLoginPasskeys(form, signal, onAuthenticated) {
 export function profilePasskeys() {
   return '<div class="passkeys-panel" data-passkeys>' +
     '<div class="passkeys-actions"><button class="primary" type="button" data-passkey-add>添加通行密钥</button>' +
-    '<label>最近使用顺序<select data-passkey-order><option value="desc">最近使用优先</option>' +
-    '<option value="asc">最早使用优先</option></select></label></div>' +
+    '<select data-passkey-order aria-label="按使用时间排序" hidden><option value="desc">最近使用优先</option>' +
+    '<option value="asc">最早使用优先</option></select></div>' +
     '<p class="muted" role="status" data-passkey-status aria-atomic="true">正在读取通行密钥…</p>' +
     '<div class="passkeys-editor" data-passkey-editor hidden></div>' +
     '<ul class="passkeys-list" data-passkey-list aria-label="已登记的通行密钥"></ul></div>';
@@ -144,7 +144,7 @@ function showTime(value, missing = "未记录") {
   return Number.isNaN(date.getTime()) ? missing : time.format(date);
 }
 function labeledInput(text, input) {
-  const label = element("label", text);
+  const label = element("label", text, "field");
   label.append(input);
   return label;
 }
@@ -163,6 +163,7 @@ export function wireProfilePasskeys(root, signal) {
   function updateActions() {
     add.disabled = pending || !supported;
     order.disabled = pending;
+    order.hidden = records.length < 2;
     editor.querySelectorAll("button").forEach((b) => { b.disabled = pending; });
     list.querySelectorAll("button").forEach((b) => { b.disabled = pending; });
   }
@@ -191,6 +192,7 @@ export function wireProfilePasskeys(root, signal) {
       if (signal.aborted || current !== version) return;
       if (!Array.isArray(result.passkeys)) throw new Error();
       records = result.passkeys;
+      list.classList.toggle("passkeys-empty", !records.length);
       suggestedName = validSuggestion(result.suggested_name);
       if (!pending && suggestedName) active?.fillSuggested?.(suggestedName);
       list.replaceChildren(...records.map(row));
@@ -207,12 +209,14 @@ export function wireProfilePasskeys(root, signal) {
     const prev = active;
     editor.replaceChildren();
     editor.hidden = true;
+    root.classList.remove("passkeys-adding");
     active = null;
     if (restore && prev?.trigger.isConnected) prev.trigger.focus();
   }
   function edit(kind, item, trigger) {
     if (signal.aborted || pending || (kind === "add" && !supported)) return;
     const changes = { trigger };
+    root.classList.toggle("passkeys-adding", kind === "add");
     active = changes;
     editor.hidden = false;
     const title = kind === "add" ? "添加通行密钥" : kind === "rename" ? "修改通行密钥名称" : "删除通行密钥";
@@ -238,10 +242,10 @@ export function wireProfilePasskeys(root, signal) {
       const label = labeledInput("名称", name);
       box.append(label);
       if (kind === "add") {
-        const help = element("p", "留空时将按当前设备和浏览器命名。", "muted");
+        const help = element("small", "留空时使用设备和浏览器名称。", "muted");
         help.id = "passkeys-name-help";
         name.setAttribute("aria-describedby", help.id);
-        box.append(help);
+        label.append(help);
       }
     } else {
       box.append(element("p", "要删除「" + item.name + "」吗？删除后这把通行密钥将无法用于此账号。"));
@@ -249,15 +253,18 @@ export function wireProfilePasskeys(root, signal) {
     const pw = element("input");
     pw.type = "password";
     pw.autocomplete = "current-password";
-    const pwLabel = labeledInput("验证当前密码", pw);
+    const pwLabel = labeledInput("当前密码", pw);
     const note = element("p", "", "muted");
     note.setAttribute("role", "status");
     note.setAttribute("aria-atomic", "true");
+    pw.addEventListener("input", () => {
+      if (!pending && !lastKey) message(note);
+    });
     function requirePassword(reason) {
       pwLabel.hidden = false;
       pw.disabled = false;
       pw.required = true;
-      message(note, reason, true);
+      message(note, reason, Boolean(pw.value));
       pw.focus();
     }
     const lastKey = kind === "delete" && records.length === 1;
@@ -318,7 +325,7 @@ export function wireProfilePasskeys(root, signal) {
         if (!signal.aborted) {
           pending = false;
           updateActions();
-          if (!active) (add.disabled ? order : add).focus();
+          if (!active) (add.disabled ? (order.hidden ? list.querySelector("button") : order) : add)?.focus();
         }
       }
     });
