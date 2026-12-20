@@ -1,20 +1,26 @@
-use lab_services::api::{blob_gc_tick, mail_maintenance_tick, ServiceState};
+use lab_services::api::{blob_gc_next_due_ms, blob_gc_one, mail_maintenance_tick, ServiceState};
 use std::{future::Future, time::Duration};
 use tokio::{task::JoinSet, time::MissedTickBehavior};
 
-pub(super) fn start(state: &ServiceState) -> JoinSet<()> {
+pub(super) fn start(state: &ServiceState, blob_wake: Option<tokio::sync::watch::Receiver<u64>>) -> JoinSet<()> {
     let mail = state.clone();
     let blobs = state.clone();
     let period = Duration::from_secs(60);
+    let blob_clock = state.clone();
     spawn_lanes(
         periodic(period, "Periodic mail maintenance deferred", move || {
             let state = mail.clone();
             async move { mail_maintenance_tick(&state).await }
         }),
-        periodic(period, "Periodic blob cleanup deferred", move || {
-            let state = blobs.clone();
-            async move { blob_gc_tick(&state).await }
-        }),
+        async move {
+            if let Some(wake) = blob_wake {
+                crate::sync_wake::run_worker(
+                    wake, "blob cleanup", 16,
+                    move || { let state = blobs.clone(); async move { blob_gc_one(&state).await } },
+                    move || { let state = blob_clock.clone(); async move { blob_gc_next_due_ms(&state).await } },
+                ).await;
+            }
+        },
     )
 }
 
@@ -40,7 +46,7 @@ where
     loop {
         timer.tick().await;
         if tick().await.is_err() {
-            eprintln!("{failure}");
+            crate::diagnostics::warn(failure);
         }
     }
 }

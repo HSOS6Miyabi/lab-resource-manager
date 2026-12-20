@@ -39,7 +39,7 @@ pub fn start(pool: PgPool) {
                     Ok(Ok(n)) if n == BATCH_SIZE as u64 => {}
                     Ok(Ok(_)) => break,
                     _ => {
-                        eprintln!("Periodic session expiry cleanup deferred");
+                        crate::diagnostics::warn("Periodic session expiry cleanup deferred");
                         break;
                     }
                 }

@@ -1,0 +1,29 @@
+export function localLogTime(value, endOfMinute = false) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d))?$/.exec(value);
+  if (!m) throw Error("请输入有效的日期和时间。");
+  const [y, mo, d, h, min, sec] = m.slice(1).map((x) => Number(x || "0"));
+  const date = new Date(value.length === 16 ? value + ":00" : value);
+  if (
+    y < 1 ||
+    !Number.isFinite(+date) ||
+    date.getFullYear() !== y ||
+    date.getMonth() + 1 !== mo ||
+    date.getDate() !== d ||
+    date.getHours() !== h ||
+    date.getMinutes() !== min ||
+    date.getSeconds() !== sec
+  ) {
+    throw Error("请输入有效的本地日期和时间。");
+  }
+  if (endOfMinute && value.length === 16) date.setTime(date.getTime() + 59999);
+  return date.toISOString();
+}
+
+export function checkLogTimeOrder(params) {
+  if (params.has("filter.from") && params.has("filter.to") &&
+      Date.parse(params.get("filter.from")) > Date.parse(params.get("filter.to"))) {
+    throw Error("起始时间不能晚于截止时间。");
+  }
+}
+
+export const logWindowHint = "未指定范围时显示最近 7 天。只填截止时间时，从该时间往前查 7 天。";

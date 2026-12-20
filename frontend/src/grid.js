@@ -1,4 +1,5 @@
 import { ipCell, clientCell } from "./log-origin.js";
+import { checkLogTimeOrder, localLogTime, logWindowHint } from "./log-time.js";
 import { appendPrefill } from "./invitation-prefill.js";
 import { invitationUrl } from "./app-location.js";
 import { actorLabel, actionLabel, targetLabel } from "./audit.js";
@@ -453,6 +454,7 @@ export class DataGrid extends HTMLElement {
       '<button class="secondary refresh-grid" type="button" title="刷新" aria-label="刷新当前列表">' +
       icon("refresh", 17) + '</button></div>' +
       '<p class="grid-count muted" role="status" aria-live="polite">正在加载…</p></div>' +
+      (this.dataset.kind === "audit" ? '<p class="muted log-window-hint">' + esc(logWindowHint) + '</p>' : "") +
       '<div class="filters" hidden><div class="filter-fields">' + filters +
       '</div></div><div class="grid-error form-error" role="alert" hidden></div><div class="table-wrap" tabindex="0" aria-label="可横向滚动的' +
       esc(d.name) +
@@ -573,17 +575,18 @@ export class DataGrid extends HTMLElement {
     if (this.search) url.set("q", this.search);
     if (this.departmentScope && this.department)
       url.set("filter.department_id", this.department);
-    for (const [k, v] of Object.entries(this.filters))
-      if (v) url.set("filter." + k, this.dataset.kind==="audit" && ["from","to"].includes(k)
-          ? new Date(new Date(v).getTime()+(k==="to" && v.length===16 ? 59999 : 0)).toISOString() : v);
-    for (const [k, v] of Object.entries(this.def.fixedFilters || {}))
-      url.set("filter." + k, v);
     this.setAttribute("aria-busy", "true");
     const nav = this.querySelector(".grid-pager");
     nav.inert = true;
     const warn = this.querySelector(".grid-error");
     warn.hidden = true;
     try {
+      for (const [k, v] of Object.entries(this.filters))
+        if (v) url.set("filter." + k, this.dataset.kind === "audit" && ["from", "to"].includes(k)
+          ? localLogTime(v, k === "to") : v);
+      for (const [k, v] of Object.entries(this.def.fixedFilters || {}))
+        url.set("filter." + k, v);
+      if (this.dataset.kind === "audit") checkLogTimeOrder(url);
       const d = await api(this.def.path + "?" + url);
       if (token !== this.generation || !this.isConnected) return;
       let rows = arr(d).map((o) => ({ ...o.snapshot, ...o }));
