@@ -5,6 +5,13 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
+FROM node:24-trixie-slim AS provider
+WORKDIR /opt/provider
+COPY sso/provider/package*.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY sso/provider/*.js ./
+RUN node --test *.test.js
+
 FROM rust:1.100.1-trixie AS native
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev \
@@ -35,6 +42,9 @@ COPY --from=native /out/release/lab-resource-manager /out/release/lab-identity /
 COPY --from=native /out/release/lab-host-policy /usr/local/share/lab/lab-host-policy
 COPY --from=native /out/release/libpam_lab_https.so /usr/local/share/lab/pam_lab_https.so
 COPY --from=native /out/release/libpam_lab_https.so /usr/local/share/lab/libnss_lab.so.2
+COPY --from=provider /usr/local/bin/node /usr/local/bin/node
+COPY --from=provider /opt/provider /opt/provider
+RUN node --version
 COPY --from=frontend /src/dist/ /usr/share/nginx/html/
 COPY --chmod=0644 deploy/directory_editor.py /usr/local/lib/directory_editor.py
 RUN python3 -IB -c "import runpy; runpy.run_path('/usr/local/lib/directory_editor.py')" \
