@@ -1,0 +1,20 @@
+
+.passkey-signin { display:grid; gap:5px; margin:0 0 12px; min-width:0; }
+.passkey-signin button { justify-self:start; min-height:44px; max-width:100%; }
+.passkey-signin :is(p,[role=status]) { overflow-wrap:anywhere; }
+.passkey-signin [role=status]:empty, .passkeys-panel [role=status]:empty { display:none; }
+.passkeys-panel { display:grid; gap:12px; min-width:0; }
+.passkeys-panel :is(h3,p,strong) { overflow-wrap:anywhere; }
+.passkeys-panel .passkeys-actions, .passkeys-row-actions {
+  display:flex; flex-wrap:wrap; align-items:end; gap:8px;
+}
+.passkeys-panel label { display:grid; gap:5px; min-width:0; }
+.passkeys-panel :is(input,select) { width:100%; min-width:0; }
+.passkeys-panel :is(button,select,input) { min-height:44px; }
+.passkeys-list { list-style:none; padding:0; margin:0; display:grid; gap:8px; }
+.passkeys-row, .passkeys-editor { padding:12px; border:1px solid var(--line); border-radius:10px; }
+.passkeys-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:start; }
+.passkeys-row p { margin-block:4px 0; }
+.passkeys-editor form { display:grid; gap:9px; }
+.passkeys-editor[hidden], .passkeys-editor label[hidden] { display:none; }
+@media (max-width:520px) { .passkeys-row { grid-template-columns:minmax(0,1fr); } }

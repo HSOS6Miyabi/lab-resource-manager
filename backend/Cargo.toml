@@ -19,6 +19,8 @@ pinyin = "0.10"
 subtle = "2"
 tower-http = { version="0.6",features=["limit","timeout","compression-gzip","compression-br"] }
 zeroize="1"
+# Ceremony state is serialized only into the server database, never sent to the browser.
+webauthn-rs={version="=0.6.3",default-features=false,features=["danger-allow-state-serialisation"]}
 ssh-key = {version="0.6", default-features=false, features=["std","ecdsa"]}
 reqwest={version="0.12",default-features=false, features=["rustls-tls","json","stream"]}
 lab-services={path="../services",optional=true}

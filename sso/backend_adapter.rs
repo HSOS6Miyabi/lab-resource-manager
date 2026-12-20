@@ -1,16 +1,23 @@
 //! Axum adapter included by the control plane; never exposes provider client secrets to browsers.
-#[path = "broker_adapter.rs"]
-mod managed;
-#[path = "client_admin.rs"]
-mod client_admin;
-use crate::{core::*, sites::Site};
+#[path = "legacy_migration.rs"]
+mod legacy_migration;
+#[path = "legacy_application.rs"]
+mod legacy_application;
+pub use legacy_migration::bootstrap as bootstrap_legacy_migration;
+use crate::{
+    admin::{check_resource_token_confirmation, resource_token_no_store},
+    core::*,
+    sites::Site,
+};
 use axum::{
+    body::Bytes,
     extract::{ConnectInfo, Path, Query, State},
     http::{header, HeaderMap},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
     Extension, Json, Router,
 };
+use reqwest::Url;
 use serde::Deserialize;
 use serde_json::json;
 use std::net::SocketAddr;
@@ -32,6 +39,28 @@ const CALLBACK_PATH: &str = "api/v1/auth/oidc/callback";
 fn callback_url(site: &Site) -> String {
     format!("{}{}", site.root_url(), CALLBACK_PATH)
 }
+// Compare only exact portal-owned entries at each configured deployment origin.
+// A provider hosted at a different path on the same origin is still external.
+fn is_portal_oidc_target(target: &Url, sites: &[Site]) -> bool {
+    let origin = target.origin().ascii_serialization();
+    let path = target.path().trim_end_matches('/');
+    sites.iter().any(|site| {
+        if origin != site.origin {
+            return false;
+        }
+        matches!(
+            path.strip_prefix(site.base_path.as_str()),
+            Some(
+                "" | "/index.html"
+                    | "/login"
+                    | "/api/v1/auth/login"
+                    | "/api/v1/auth/oidc/status"
+                    | "/api/v1/auth/oidc/start"
+                    | "/api/v1/auth/oidc/callback"
+            )
+        )
+    })
+}
 fn cookie(site: &Site) -> String {
     let name = match (site.secure(), site.base_path.is_empty()) {
         (true, true) => "__Host-lab_oidc",
@@ -49,28 +78,47 @@ fn mkcookie(site: &Site, v: &str, age: u64) -> String {
         if site.secure() { "; Secure" } else { "" }
     )
 }
-async fn config(s: &App, site: &Site) -> Result<(lab_sso::Config, i64), Error> {
-    let (issuer,client_id,cipher,generation):(String,String,Vec<u8>,i64)=sqlx::query_as("SELECT issuer,client_id,client_secret_cipher,generation FROM oidc_provider WHERE id=1 AND enabled AND client_secret_cipher IS NOT NULL").fetch_optional(&s.pool).await?.ok_or_else(unconfigured)?;
-    let secret = s
-        .svc
-        .open_sso_secret(&cipher)
-        .map_err(|_| Error::internal())?;
-    Ok((
-        lab_sso::Config {
-            issuer,
-            client_id,
-            client_secret: secret.to_string(),
-            redirect_uri: callback_url(site),
-            dev_loopback: !site.secure(),
-        },
-        generation,
-    ))
+// Local validation only: the login page never performs provider discovery.
+async fn login_provider(s: &App, site: &Site) -> Result<Option<(lab_sso::Config, i64, String)>, Error> {
+    let row: Option<(String, String, Vec<u8>, i64)> = sqlx::query_as(
+        "SELECT issuer,client_id,client_secret_cipher,generation FROM oidc_provider
+          WHERE id=1 AND enabled AND client_secret_cipher IS NOT NULL",
+    )
+    .fetch_optional(&s.pool)
+    .await?;
+    let Some((issuer, client_id, cipher, generation)) = row else {
+        return Ok(None);
+    };
+    let Ok(target) = Url::parse(&issuer) else {
+        return Ok(None);
+    };
+    if is_portal_oidc_target(&target, s.sites.all()) {
+        return Ok(None);
+    }
+    let Some(host) = target.host_str().map(str::to_owned) else {
+        return Ok(None);
+    };
+    let Ok(secret) = s.svc.open_sso_secret(&cipher) else {
+        return Ok(None);
+    };
+    let cfg = lab_sso::Config {
+        issuer,
+        client_id,
+        client_secret: secret.to_string(),
+        redirect_uri: callback_url(site),
+        dev_loopback: !site.secure(),
+    };
+    Ok(cfg.check().ok().map(|()| (cfg, generation, host)))
 }
-async fn status(State(s): State<App>) -> R {
-    let v: bool = sqlx::query_scalar("SELECT enabled FROM oidc_provider WHERE id=1")
-        .fetch_one(&s.pool)
-        .await?;
-    Ok(Json(json!({"enabled":v})))
+async fn config(s: &App, site: &Site) -> Result<(lab_sso::Config, i64), Error> {
+    login_provider(s, site)
+        .await?
+        .map(|(cfg, generation, _)| (cfg, generation))
+        .ok_or_else(unconfigured)
+}
+async fn status(State(s): State<App>, Extension(site): Extension<Site>) -> R {
+    let host = login_provider(&s, &site).await?.map(|(_, _, host)| host);
+    Ok(Json(json!({"enabled":host.is_some(),"provider_host":host})))
 }
 async fn start(
     State(s): State<App>,
@@ -80,6 +128,10 @@ async fn start(
     throttle(&s, format!("oidc-start:{}", ip.ip()), 60, 60)?;
     let (cfg, gen) = config(&s, &site).await?;
     let flow = lab_sso::start(&cfg).await.map_err(provider_err)?;
+    let target = Url::parse(&flow.location).map_err(|_| provider_err(lab_sso::Failure::Provider))?;
+    if is_portal_oidc_target(&target, s.sites.all()) {
+        return Err(Error::new(502, "oidc_provider", "身份服务的授权地址指向本门户"));
+    }
     let b = token();
     let mut tx = s.pool.begin().await?;
     sqlx::query("DELETE FROM oidc_login_flow WHERE expires_at<=now()")
@@ -127,11 +179,12 @@ async fn callback(
         .await
         .map_err(provider_err)?;
     let mut tx = s.pool.begin().await?;
-    let id:i64=sqlx::query_scalar("SELECT u.id FROM oidc_subject_link l JOIN users u ON u.id=l.user_id JOIN oidc_provider p ON p.id=1 AND p.enabled AND p.issuer=l.issuer WHERE l.issuer=$1 AND l.subject=$2 AND p.generation=$3 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) FOR SHARE OF u,l,p").bind(&verified.issuer).bind(&verified.subject).bind(gen).fetch_optional(&mut *tx).await?.ok_or_else(Error::forbidden)?;
+    let (id,observed_at):(i64,chrono::DateTime<chrono::Utc>)=sqlx::query_as("SELECT u.id,statement_timestamp() FROM oidc_subject_link l JOIN users u ON u.id=l.user_id JOIN oidc_provider p ON p.id=1 AND p.enabled AND p.issuer=l.issuer WHERE l.issuer=$1 AND l.subject=$2 AND p.generation=$3 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) FOR SHARE OF u,l,p").bind(&verified.issuer).bind(&verified.subject).bind(gen).fetch_optional(&mut *tx).await?.ok_or_else(Error::forbidden)?;
     let t = token();
     sqlx::query("INSERT INTO sessions(token_digest,user_id,expires_at,site_key) VALUES($1,$2,now()+interval '12 hours',$3)").bind(digest(&t)).bind(id).bind(site.key()).execute(&mut *tx).await?;
     audit(&mut tx, Some(id), "sso.login", id).await?;
     tx.commit().await?;
+    legacy_migration::record_proof(&s.pool,&verified.issuer,gen,0,&verified.subject,id,observed_at).await;
     let mut r = Redirect::to(&site.root_url()).into_response();
     r.headers_mut()
         .insert("referrer-policy", "no-referrer".parse().unwrap());
@@ -182,6 +235,9 @@ async fn set_cfg(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
         return Err(Error::bad("更换身份提供方或客户端后，请重新填写密钥"));
     }
     if enabled {
+        if Url::parse(issuer).is_ok_and(|target| is_portal_oidc_target(&target, s.sites.all())) {
+            return Err(Error::bad("不能将本门户的登录地址设为外部身份服务"));
+        }
         for site in s.sites.all() {
             lab_sso::Config {
                 issuer: issuer.into(),
@@ -245,17 +301,37 @@ async fn del_link(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R 
     Ok(ok())
 }
 /// An application is trusted to check its own signed assertion/token, then to query only *its own* grant.
-async fn app_token(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
-    let a = administrator(&s, &h).await?;
-    let token = token();
-    let mut tx = s.pool.begin().await?;
-    let n=sqlx::query("INSERT INTO sso_app_gate(resource_id,token_hash) SELECT id,$2 FROM resources WHERE id=$1 AND active AND kind='application' ON CONFLICT(resource_id) DO UPDATE SET token_hash=excluded.token_hash").bind(id).bind(digest(&token)).execute(&mut *tx).await?.rows_affected();
-    if n == 0 {
-        return Err(Error::missing());
+async fn app_token(
+    State(s): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Result<Response, Error> {
+    let scope = management_scope(&s, &h).await?;
+    if scope.department().is_some() {
+        return Err(Error::forbidden());
     }
-    audit(&mut tx, Some(a), "sso.app.gate.rotated", id).await?;
+    let who = scope.actor();
+    let mut tx = s.pool.begin().await?;
+    crate::management::check_actor(&mut tx, scope).await?;
+    let name: String = sqlx::query_scalar(
+        "SELECT name FROM resources WHERE id=$1 AND active AND kind='application' FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(Error::missing)?;
+    let version: Option<String> =
+        sqlx::query_scalar("SELECT xmin::text FROM sso_app_gate WHERE resource_id=$1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    check_resource_token_confirmation(&body, &name, version.as_deref())?;
+    let token = token();
+    sqlx::query("INSERT INTO sso_app_gate(resource_id,token_hash) VALUES($1,$2) ON CONFLICT(resource_id) DO UPDATE SET token_hash=excluded.token_hash").bind(id).bind(digest(&token)).execute(&mut *tx).await?;
+    audit(&mut tx, Some(who), "sso.app.gate.rotated", id).await?;
     tx.commit().await?;
-    Ok(Json(json!({"token":token,"resource_id":id})))
+    Ok(resource_token_no_store(json!({"token":token,"resource_id":id})))
 }
 async fn app_check(
     State(s): State<App>,
@@ -275,69 +351,44 @@ async fn app_check(
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 255)
         .ok_or_else(Error::forbidden)?;
-    let decision:Option<(i64,Option<i64>,bool)>=sqlx::query_as(
+    let decision:Option<(i64,Option<i64>,bool,Option<i64>,chrono::DateTime<chrono::Utc>)>=sqlx::query_as(
         "SELECT r.id,l.user_id,EXISTS(SELECT 1 FROM effective_grants g JOIN users u ON u.id=g.user_id
            WHERE g.resource_id=r.id AND u.id=l.user_id AND u.state='active'
-            AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date))
+            AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date)),
+         (SELECT generation FROM oidc_provider p WHERE p.id=1 AND p.enabled AND p.issuer=$2),statement_timestamp()
          FROM sso_app_gate k JOIN resources r ON r.id=k.resource_id AND r.kind='application' AND r.active
          LEFT JOIN oidc_subject_link l ON l.issuer=$2 AND l.subject=$3
            AND EXISTS(SELECT 1 FROM oidc_provider p WHERE p.id=1 AND p.enabled AND p.issuer=l.issuer)
          WHERE k.token_hash=$1")
         .bind(digest(t)).bind(issuer).bind(sub).fetch_optional(&s.pool).await?;
-    let Some((resource,user,granted))=decision else {return Err(Error::forbidden());};
+    let Some((resource,user,granted,generation,observed_at))=decision else {return Err(Error::forbidden());};
     crate::resource_login::record_check(&s,crate::resource_login::CheckKind::SsoGate,user,resource,granted);
     if !granted {
         return Err(Error::forbidden());
     }
+    if let (Some(user),Some(generation))=(user,generation) {
+        legacy_migration::record_proof(&s.pool,issuer,generation,resource,sub,user,observed_at).await;
+    }
     Ok(Json(json!({"allowed":true})))
 }
 /// Receipts from this database, not a live assertion by the application or IdP.
-async fn integration_status(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+async fn integration_status(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> Result<Response, Error> {
     administrator(&s, &h).await?;
-    let mut status: serde_json::Value = sqlx::query_scalar(
+    let status: serde_json::Value = sqlx::query_scalar(
         "SELECT jsonb_build_object(
-          'gate_issued',EXISTS(SELECT 1 FROM sso_app_gate g WHERE g.resource_id=r.id),
+          'gate_issued',g.resource_id IS NOT NULL,
+          'name',r.name,'active',r.active,'version',g.xmin::text,
           'imported_client',(
             SELECT jsonb_build_object('protocol',c.protocol,'client_id',c.client_id,
                    'callback_url',c.callback_url,'secret_verified',c.secret_verified,
                    'verified_at',c.verified_at,'issuer',c.issuer,'imported',c.imported)
             FROM sso_imported_client c JOIN oidc_provider p ON p.id=1 AND p.issuer=c.issuer
-            WHERE c.resource_id=r.id),
-          'registration_receipts',COALESCE((
-            SELECT jsonb_agg(jsonb_build_object('protocol',b.protocol,'registered',b.registered) ORDER BY b.protocol)
-            FROM sso_broker_registration b JOIN oidc_provider p ON p.id=1 AND p.issuer=b.issuer
-            WHERE b.resource_id=r.id),'[]'::jsonb))
-         FROM resources r WHERE r.id=$1 AND r.kind='application'",
+            WHERE c.resource_id=r.id AND c.imported
+              AND NOT EXISTS(SELECT 1 FROM sso_legacy_migration m WHERE m.source_issuer=c.issuer)),
+          'registration_receipts','[]'::jsonb,'client_management',false)
+         FROM resources r LEFT JOIN sso_app_gate g ON g.resource_id=r.id WHERE r.id=$1 AND r.kind='application'",
     ).bind(id).fetch_optional(&s.pool).await?.ok_or_else(Error::missing)?;
-    status["client_management"] = json!(std::env::var_os("LAB_CLIENT_ISSUER").is_some());
-    Ok(Json(status))
-}
-async fn export_client(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
-    let a = administrator(&s, &h).await?;
-    let mut tx = s.pool.begin().await?;
-    let name: String = sqlx::query_scalar(
-        "SELECT name FROM resources WHERE id=$1 AND active AND kind='application' FOR SHARE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(Error::missing)?;
-    let reg = lab_sso::broker::registration(
-        id,
-        &name,
-        txt(&v, "protocol", 16)?,
-        txt(&v, "callback_url", 2048)?,
-        v["entity_id"].as_str(),
-        v["sp_certificate"].as_str(),
-        &token(),
-        !s.secure,
-    )
-    .map_err(|_| {
-        Error::bad("SSO 注册信息无效；请填写精确 HTTPS 回调，SAML 还需实体标识和签名证书")
-    })?;
-    audit(&mut tx, Some(a), "sso.app.registration.exported", id).await?;
-    tx.commit().await?;
-    Ok(Json(reg))
+    Ok(resource_token_no_store(status))
 }
 /// Reverse proxies may gate ordinary same-origin browser requests by sending the portal cookie
 /// and a private resource-scoped server credential. Never forward that credential to upstream.
@@ -379,21 +430,68 @@ pub fn routes() -> Router<App> {
             get(callback).layer(axum::middleware::map_response(callback_privacy)),
         )
         .route("/admin/sso/config", get(get_cfg).put(set_cfg))
-        .route(
-            "/admin/sso/broker",
-            get(managed::settings).put(managed::save_settings),
-        )
-        .route("/admin/sso/apps/{id}/client", get(client_admin::read).put(client_admin::save).post(client_admin::create))
-        .route("/admin/sso/apps/{id}/client/secret", post(client_admin::copy))
+        .merge(legacy_migration::routes())
+        .merge(legacy_application::routes())
         .route("/admin/sso/apps/{id}/status", get(integration_status))
-        .route("/admin/sso/apps/{id}/register", post(managed::register))
         .route(
             "/admin/sso/links",
             get(crate::listing::list_sso_links).post(add_link),
         )
         .route("/admin/sso/links/{id}", axum::routing::delete(del_link))
         .route("/admin/sso/apps/{id}/gate-token", post(app_token))
-        .route("/admin/sso/apps/{id}/client-export", post(export_client))
         .route("/sso/grants/check", post(app_check))
         .route("/sso/gateway/authorize", get(gateway_check))
+}
+
+#[cfg(test)]
+mod portal_oidc_target_tests {
+    use super::*;
+    use crate::sites::Sites;
+
+    #[test]
+    fn rejects_portal_entries_across_the_active_site_allowlist() {
+        let sites = Sites::config(
+            "https://portal.example.invalid",
+            "/",
+            r#"[{"origin":"https://portal.example.invalid","base_path":"/lab"},
+                 {"origin":"https://another.example.invalid","base_path":"/team/lab"}]"#,
+            true,
+        )
+        .unwrap();
+        for location in [
+            "https://portal.example.invalid",
+            "https://portal.example.invalid/#/login",
+            "https://portal.example.invalid:443/index.html",
+            "https://portal.example.invalid/api/v1/auth/login",
+            "https://portal.example.invalid/lab/",
+            "https://portal.example.invalid/lab/login",
+            "https://portal.example.invalid/lab/api/v1/auth/oidc/start?check=example",
+            "https://another.example.invalid/team/lab/",
+            "https://another.example.invalid/team/lab/api/v1/auth/oidc/callback",
+        ] {
+            assert!(is_portal_oidc_target(&Url::parse(location).unwrap(), sites.all()));
+        }
+    }
+
+    #[test]
+    fn leaves_independent_same_origin_paths_and_other_origins_available() {
+        let sites = Sites::config(
+            "https://portal.example.invalid",
+            "/lab",
+            r#"[{"origin":"https://another.example.invalid","base_path":"/team"}]"#,
+            true,
+        )
+        .unwrap();
+        for location in [
+            "https://idp.example.invalid/",
+            "https://idp.example.invalid/login",
+            "https://portal.example.invalid/identity/realms/lab",
+            "https://portal.example.invalid/lab/identity/authorize",
+            "https://portal.example.invalid/lab-login",
+            "https://portal.example.invalid:8443/lab/",
+            "https://another.example.invalid/team-idp/login",
+        ] {
+            assert!(!is_portal_oidc_target(&Url::parse(location).unwrap(), sites.all()));
+        }
+    }
 }

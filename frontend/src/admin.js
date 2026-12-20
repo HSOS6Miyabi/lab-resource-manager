@@ -32,6 +32,7 @@ import { isGlobalAdmin, isLabAdmin } from "./roles.js";
 import { displayGrid, allItems } from "./grid.js";
 import { settingsForm, identityForm } from "./service-settings.js";
 import { createDialogIntent } from "./dialog-intent.js";
+import { clearResourceTokenSecret, refreshResourceToken, resourceTokenPanel } from "./resource-token-ui.js";
 
 const dialogIntent = createDialogIntent(() => location.hash);
 export const beginDialogIntent = dialogIntent.begin;
@@ -162,6 +163,7 @@ export async function adminPage(p, u, tab = "general") {
 export function modal(title, body) {
   invalidateDialogIntent();
   const d = document.querySelector("#modal");
+  clearResourceTokenSecret(d);
   d.innerHTML =
     '<div class="row dialog-head"><h2 id="dialog-title">' +
     esc(title) +
@@ -490,14 +492,8 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
             'data-id="' + esc(n) + '" data-type="' + esc(k) + '"',
           )
         : "") +
-      (n && k === "resources" && v.kind === "server"
-        ? '<hr class="divider">' +
-          button(
-            "host-token-confirm",
-            "生成主机接入令牌",
-            "secondary",
-            dataid(n),
-          )
+      (n && k === "resources" && v.kind === "server" && isGlobalAdmin(actor)
+        ? '<hr class="divider">' + resourceTokenPanel("host", n)
         : "") +
       (n &&
       k === "resources" &&
@@ -508,6 +504,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
           button("app-sso", "设置应用身份接入", "secondary", dataid(n))
         : ""),
   );
+  void refreshResourceToken(d.querySelector("[data-resource-token=host]"));
   if (k === "users" && isGlobalAdmin(actor)) {
     const r = d.querySelector("[name=role]"),
       s = d.querySelector("[name=department_id]"),

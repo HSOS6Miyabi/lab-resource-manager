@@ -87,6 +87,18 @@ async fn account(
 ) -> R {
     check(&s, addr, &h, q, false).await
 }
+
+// Keep the centrally managed member range aligned with the host PAM client.
+const MIN_MEMBER_UID: i64 = 1000;
+const MAX_POSIX_ID: i64 = u32::MAX as i64 - 1;
+
+fn valid_member_identity(username: &str, uid_number: i64, gid_number: i64) -> bool {
+    username != "root"
+        && crate::homes::valid_user(username)
+        && (MIN_MEMBER_UID..=MAX_POSIX_ID).contains(&uid_number)
+        && (1..=MAX_POSIX_ID).contains(&gid_number)
+}
+
 async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, auth: bool) -> R {
     throttle(s, format!("pam:peer:{}", addr.ip()), 300, 60)?;
     let t = h
@@ -98,10 +110,7 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
     let hd = digest(t);
     let rid:i64=sqlx::query_scalar("SELECT r.id FROM resources r JOIN host_keys k ON k.resource_id=r.id WHERE k.token_digest=$1 AND r.active AND r.kind='server'").bind(&hd).fetch_optional(&s.pool).await.map_err(|_|offline())?.ok_or_else(denied)?;
     throttle(s, format!("pam:host:{rid}"), 240, 60)?;
-    if !crate::homes::valid_user(&q.username)
-        || !(1..=4_294_967_294).contains(&q.uid_number)
-        || !(1..=4_294_967_294).contains(&q.gid_number)
-    {
+    if !valid_member_identity(&q.username, q.uid_number, q.gid_number) {
         return Err(denied());
     }
     throttle(
@@ -193,4 +202,37 @@ pub fn routes() -> Router<App> {
         .layer(DefaultBodyLimit::max(REQUEST_BODY_BYTES))
         .layer(middleware::from_fn(crate::host_guard))
         .layer(middleware::from_fn(host_request_limits))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_member_identity;
+
+    #[test]
+    fn admits_normal_members_and_inclusive_posix_limits() {
+        assert!(valid_member_identity("lab_member", 1000, 1));
+        assert!(valid_member_identity("student", 1200, 1300));
+        assert!(valid_member_identity("lab_member", 4_294_967_294, 4_294_967_294));
+    }
+
+    #[test]
+    fn rejects_reserved_and_out_of_range_uids() {
+        for uid in [i64::MIN, -1, 0, 1, 999, 4_294_967_295, i64::MAX] {
+            assert!(!valid_member_identity("lab_member", uid, 1200));
+        }
+    }
+
+    #[test]
+    fn rejects_reserved_and_out_of_range_gids() {
+        for gid in [i64::MIN, -1, 0, 4_294_967_295, i64::MAX] {
+            assert!(!valid_member_identity("lab_member", 1200, gid));
+        }
+    }
+
+    #[test]
+    fn rejects_root_and_malformed_names_even_with_member_numbers() {
+        for name in ["root", "", "../lab_member", "lab/member"] {
+            assert!(!valid_member_identity(name, 1200, 1200));
+        }
+    }
 }

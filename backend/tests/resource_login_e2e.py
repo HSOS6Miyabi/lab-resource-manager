@@ -121,7 +121,14 @@ def acceptance(root, bootstrap):
     host(REPORT,report_a,401,bearer="1"*64)
     check.Client(root).call("POST",REPORT,report_a,403,
                            {"Authorization":"Bearer "+t_a,"Origin":root})
-    rotated=admin.call("POST",f"/admin/resources/{server_a}/host-token",{})["token"]
+    host_token_path=f"/admin/resources/{server_a}/host-token"
+    before=admin.call("GET",host_token_path)
+    assert before["active"] and before["configured"] and before["version"]
+    assert admin.call("POST",host_token_path,{},409)["error"]["code"]=="resource_token_confirmation_required"
+    Client(root).call("GET","/host/grants",extra={"Authorization":"Bearer "+t_a})
+    rotation={"confirm_name":before["name"],"expected_version":before["version"]}
+    rotated=admin.call("POST",host_token_path,rotation)["token"]
+    assert admin.call("POST",host_token_path,rotation,409)["error"]["code"]=="resource_token_state_changed"
     host(REPORT,report_a,401)
     assert host(REPORT,report_a,bearer=rotated)["duplicate"]
     assert not host(REPORT,{**report(ub,ip="192.0.2.4"),"service":"sshd-lab"},bearer=rotated)["duplicate"]
@@ -135,6 +142,22 @@ def acceptance(root, bootstrap):
     headers={"Authorization":"Bearer "+app_token}
     Client(root).call("POST","/sso/grants/check",{"issuer":issuer,"subject":"opaque-subject"},extra=headers)
     Client(root).call("POST","/sso/grants/check",{"issuer":issuer,"subject":"no-link-to-store"},403,headers)
+
+    # Current same-site checks consume the effective gate immediately after rotation.
+    app_token_path=f"/admin/sso/apps/{app_a}/gate-token"
+    app_meta=admin.call("GET",f"/admin/sso/apps/{app_a}/status")
+    assert app_meta["active"] and app_meta["gate_issued"] and app_meta["version"]
+    assert {"token","token_hash"}.isdisjoint(app_meta)
+    assert admin.call("POST",app_token_path,{},409)["error"]["code"]=="resource_token_confirmation_required"
+    app_rotation={"confirm_name":app_meta["name"],"expected_version":app_meta["version"]}
+    rejected={**app_rotation,"confirm_name":app_meta["name"]+" "}
+    assert admin.call("POST",app_token_path,rejected,409)["error"]["code"]=="resource_token_confirmation_required"
+    alice.call("GET","/sso/gateway/authorize",code=204,extra=headers)
+    new_app=admin.call("POST",app_token_path,app_rotation)["token"]
+    assert admin.call("POST",app_token_path,app_rotation,409)["error"]["code"]=="resource_token_state_changed"
+    alice.call("GET","/sso/gateway/authorize",code=403,extra=headers)
+    alice.call("GET","/sso/gateway/authorize",code=204,extra={"Authorization":"Bearer "+new_app})
+    headers={"Authorization":"Bearer "+new_app}
 
     def get(client,path=ADMIN,**filters):
         return client.call("GET",path+("?" + urllib.parse.urlencode(filters) if filters else ""))
@@ -155,7 +178,7 @@ def acceptance(root, bootstrap):
     assert all(row["result"]=="success" for row in events)
     assert {r["user_id"] for r in rows if r["user_id"] is None}=={None}
     safe=json.dumps(rows)
-    for secret in [pw,t_a,t_b,app_token,"opaque-subject","no-link-to-store","this-raw-name-must-not-appear",canonical]:
+    for secret in [pw,t_a,t_b,app_token,new_app,"opaque-subject","no-link-to-store","this-raw-name-must-not-appear",canonical]:
         assert secret not in safe
     assert all({"event_id","user_department_id","user_lab_id","token","password"}.isdisjoint(row) for row in rows)
     print("PASS: real HTTPS host receipt, exact resource token+UID/GID, validated and deduped event, no credentials/unknown identity, PAM and application permission checks never labeled sessions.")

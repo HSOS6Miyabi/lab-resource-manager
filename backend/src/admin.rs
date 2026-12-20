@@ -4,8 +4,10 @@ use crate::{
     directory_editor as editor,
 };
 use axum::{
+    body::Bytes,
     extract::{Path, State},
-    http::HeaderMap,
+    http::{header, HeaderMap, HeaderValue},
+    response::{IntoResponse, Response},
     Json,
 };
 use chrono::NaiveDate;
@@ -83,16 +85,17 @@ async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String, directory: 
     let uid = match editor::number(attrs,"uidNumber")? {
         Some(n) if (10000..=2_000_000_000).contains(&n) && n!=65534 => n,
         Some(_) => return Err(Error::bad("UID 必须在 10000 到 2000000000 之间，且不能为 65534")),
-        None=>sqlx::query_scalar::<_,i64>("SELECT allocate_lab_identity()").fetch_one(&mut **tx).await?,
+        None => crate::posix_ids::allocate(tx, "uid").await?,
     };
     let gid = if directory.is_some() {
         let gid=editor::number(attrs,"gidNumber")?;
         sqlx::query_scalar::<_,i64>("SELECT gid_number FROM directory_groups WHERE provenance='imported' AND CASE WHEN $1::bigint IS NULL THEN name='users' ELSE gid_number=$1 END FOR SHARE")
             .bind(gid).fetch_optional(&mut **tx).await?.ok_or_else(||Error::bad("请选择已有的 LDAP 主组"))?
     } else {
+        let gid = crate::posix_ids::allocate(tx, "gid").await?;
         sqlx::query("INSERT INTO directory_groups(gid_number,name,provenance) VALUES($1,$2,'portal')")
-            .bind(uid).bind(format!("lab-u-{uid}")).execute(&mut **tx).await?;
-        uid
+            .bind(gid).bind(format!("lab-u-{gid}")).execute(&mut **tx).await?;
+        gid
     };
     let global: Option<String> =
         sqlx::query_scalar("SELECT linux_home_template FROM settings WHERE id=1")
@@ -719,7 +722,84 @@ pub async fn patch_settings(State(s): State<App>, h: HeaderMap, Json(v): J) -> R
     tx.commit().await?;
     Ok(ok())
 }
-pub async fn host_token(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
+// The current bearer remains digest-only. The row version is only an
+// optimistic concurrency tag to prevent stale confirmations from another tab.
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResourceTokenConfirmation {
+    confirm_name: Option<String>,
+    expected_version: Option<String>,
+}
+
+pub(crate) fn check_resource_token_confirmation(
+    body: &Bytes,
+    name: &str,
+    version: Option<&str>,
+) -> Result<(), Error> {
+    let input: ResourceTokenConfirmation = if body.len() > 4096 {
+        return Err(Error::new(400, "invalid_resource_token_request", "令牌请求格式无效"));
+    } else if body.iter().all(|b| b.is_ascii_whitespace()) {
+        ResourceTokenConfirmation::default()
+    } else {
+        serde_json::from_slice(body)
+            .map_err(|_| Error::new(400, "invalid_resource_token_request", "令牌请求格式无效"))?
+    };
+    let stale = || Error::new(
+        409,
+        "resource_token_state_changed",
+        "令牌状态已变化，请重新读取资源状态后再确认",
+    );
+    if let Some(current) = version {
+        if input.confirm_name.as_deref() != Some(name) {
+            return Err(Error::new(
+                409,
+                "resource_token_confirmation_required",
+                "更换令牌会中断旧凭据，请输入资源当前完整名称确认",
+            ));
+        }
+        if input.expected_version.as_deref() != Some(current) {
+            return Err(stale());
+        }
+    } else if input.confirm_name.is_some() || input.expected_version.is_some() {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+pub(crate) fn resource_token_no_store(payload: Value) -> Response {
+    let mut response = Json(payload).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+pub async fn host_token_status(
+    State(s): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Response, Error> {
+    administrator(&s, &h).await?;
+    let (name, active, version): (String, bool, Option<String>) = sqlx::query_as(
+        "SELECT r.name,r.active,k.xmin::text FROM resources r
+           LEFT JOIN host_keys k ON k.resource_id=r.id
+           WHERE r.id=$1 AND r.kind='server'",
+    )
+    .bind(id)
+    .fetch_optional(&s.pool)
+    .await?
+    .ok_or_else(Error::missing)?;
+    Ok(resource_token_no_store(json!({
+        "name":name,"active":active,"configured":version.is_some(),"version":version
+    })))
+}
+
+pub async fn host_token(
+    State(s): State<App>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Result<Response, Error> {
     let scope = management_scope(&s, &h).await?;
     if scope.department().is_some() {
         return Err(Error::forbidden());
@@ -728,15 +808,26 @@ pub async fn host_token(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>)
     let mut tx = s.pool.begin().await?;
     crate::management::check_actor(&mut tx, scope).await?;
     crate::management::target(&mut tx, scope, "resources", id).await?;
-    sqlx::query("SELECT 1 FROM resources WHERE id=$1 AND kind='server' AND active FOR UPDATE")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let name: String = sqlx::query_scalar(
+        "SELECT name FROM resources WHERE id=$1 AND kind='server' AND active FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(Error::missing)?;
+    // Read in a separate statement after the resource lock to see any rotation
+    // that committed while this request waited for the lock.
+    let version: Option<String> =
+        sqlx::query_scalar("SELECT xmin::text FROM host_keys WHERE resource_id=$1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    check_resource_token_confirmation(&body, &name, version.as_deref())?;
     let t = token();
-    sqlx::query("INSERT INTO host_keys VALUES($1,$2) ON CONFLICT(resource_id) DO UPDATE SET token_digest=EXCLUDED.token_digest").bind(id).bind(digest(&t)).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO host_keys(resource_id,token_digest) VALUES($1,$2) ON CONFLICT(resource_id) DO UPDATE SET token_digest=EXCLUDED.token_digest").bind(id).bind(digest(&t)).execute(&mut *tx).await?;
     audit(&mut tx, Some(who), "host.token_rotated", id).await?;
     tx.commit().await?;
-    Ok(Json(json!({"resource_id":id,"token":t})))
+    Ok(resource_token_no_store(json!({"resource_id":id,"token":t})))
 }
 pub async fn host_grants(State(s): State<App>, h: HeaderMap) -> R {
     let t = h

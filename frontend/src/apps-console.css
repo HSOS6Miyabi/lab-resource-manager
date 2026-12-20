@@ -182,34 +182,5 @@ dialog:has(form[data-f="entity"] input[name="kind"][value="application"])
   }
 }
 
-.app-setup, .app-setup > *, .client-fields > *, .client-value > .field {
-  min-width: 0;
-}
+.app-setup, .app-setup > * { min-width: 0; }
 .app-setup { grid-template-columns: minmax(0, 1fr); }
-.client-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
-  gap: 14px 18px;
-}
-.client-fields .field { margin: 0; }
-.client-value {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 8px;
-}
-.client-value.issuer { grid-column: 1 / -1; }
-.client-value button { padding-inline: 10px; font-size: 13px; }
-.client-fields input { min-width: 0; min-height: 44px; }
-.client-fields textarea { min-height: 76px; }
-.client-fields input[readonly] { color: var(--muted); }
-[data-client-editor] .form-actions { align-items: center; }
-[data-client-editor] [role="status"] { font-size: 14px; color: var(--accent-ink); }
-@media (min-width: 800px) {
-  .app-setup > form[data-f="app-sso-export"] {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 0 18px;
-  }
-  .app-setup > form .form-actions { grid-column: 1 / -1; }
-}

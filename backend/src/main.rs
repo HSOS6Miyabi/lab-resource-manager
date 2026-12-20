@@ -1,5 +1,6 @@
 mod accounts;
 mod session_cleanup;
+mod passkeys;
 mod admin;
 mod core;
 mod directory;
@@ -15,6 +16,7 @@ mod lab_admin;
 mod listing;
 mod management;
 mod pam;
+mod posix_ids;
 mod sites;
 mod samba_sid;
 mod resource_login;
@@ -111,10 +113,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::query("SELECT pg_advisory_xact_lock(12239472)")
         .execute(&mut *tx)
         .await?;
+    // Order startup schema locks after the existing administrative writer lock.
+    sqlx::query("SELECT pg_advisory_xact_lock(6810379)")
+        .execute(&mut *tx)
+        .await?;
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&mut *tx)
         .await?;
+    sqlx::raw_sql(include_str!("passkeys.sql"))
+        .execute(&mut *tx)
+        .await?;
     sqlx::raw_sql(include_str!("group_directory.sql"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::raw_sql(include_str!("posix_ids.sql"))
         .execute(&mut *tx)
         .await?;
     sqlx::raw_sql(include_str!("lab_admin.sql"))
@@ -127,6 +139,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     samba_sid::migrate(&mut tx).await?;
     sqlx::raw_sql(include_str!("resource_login.sql")).execute(&mut *tx).await?;
     tx.commit().await?;
+    #[cfg(feature = "sso")]
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(8),federation::bootstrap_legacy_migration(&pool)).await,
+        Ok(Ok(()))
+    ) {
+        eprintln!("Legacy provider migration requires administrator attention; existing configuration is unchanged");
+    }
     let secret = env::var("LAB_BOOTSTRAP_TOKEN_FILE")
         .ok()
         .map(std::fs::read_to_string)
@@ -265,7 +284,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/admin/resources/{id}",
             axum::routing::patch(admin::patch_resource).delete(admin::delete_resource),
         )
-        .route("/admin/resources/{id}/host-token", post(admin::host_token))
+        .route(
+            "/admin/resources/{id}/host-token",
+            get(admin::host_token_status).post(admin::host_token),
+        )
         .merge(pam::routes())
         .route(
             "/admin/departments",
@@ -302,10 +324,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/me/resource-login-logs",get(resource_login::mine))
         .route("/admin/resource-login-logs",get(resource_login::manage))
         .route("/admin/settings/resource-login-retention",get(resource_login::retention_get).put(resource_login::retention_put))
+        .route("/admin/settings/posix-id-cursors", get(posix_ids::get).put(posix_ids::put))
         .route("/me/options", get(admin::member_options))
         .route("/admin/directory/preflight", post(directory::preflight))
         .route("/admin/directory/apply", post(directory::apply))
         .fallback(|| async { Error::missing() });
+    let api = api.merge(passkeys::routes());
     #[cfg(feature = "sso")]
     let api = api.merge(federation::routes());
     let api = api.with_state(s.clone()).merge(extensions::routes(&s));
