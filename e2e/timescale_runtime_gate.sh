@@ -15,13 +15,17 @@ db() {
   [[ "$name" =~ ^(postgres|lab|lab_reject_plain)$ ]]
   docker exec -i "$postgres" sh -ec 'export PGPASSWORD="$(cat /run/secrets/pg_root_password)"; d="$1"; shift; exec psql -XqAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d "$d" "$@"' sh "$name" "$@"
 }
-test "$(db lab < "$root/backend/src/timescale_required.sql")" = t
+# Exercise the positive SQL as the same least-privilege login role the API
+# uses. It must not require access to protected server settings.
+test "$(db lab -c "SELECT NOT pg_has_role('lab_app','pg_read_all_settings','MEMBER')
+ AND NOT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname='lab_app')")" = t
+test "$( { printf '%s\n' 'SET ROLE lab_app;'; cat "$root/backend/src/timescale_required.sql"; } | db lab )" = t
 test "$(docker exec "$api" /bin/cat /opt/provider/timescale_required.sql | sha256sum | awk '{print $1}')" = \
      "$(sha256sum "$root/backend/src/timescale_required.sql" | awk '{print $1}')"
 db postgres -c 'CREATE DATABASE lab_reject_plain OWNER lab_app TEMPLATE template0'
-test "$(db lab_reject_plain < "$root/backend/src/timescale_required.sql")" = f
-# Non-owner role and actual built executable are identical to the successful
-# app; only the synthetic DB name changes. Guard must precede DDL/binding.
+test "$( { printf '%s\n' 'SET ROLE lab_app;'; cat "$root/backend/src/timescale_required.sql"; } | db lab_reject_plain )" = f
+# The same unprivileged role and built executable booted the working app;
+# only the synthetic DB name changes. Guard must precede DDL/binding.
 rc=0
 result="$(timeout 15s docker exec "$api" sh -ec '
   pw="$(cat /run/secrets/db_password)"
