@@ -36,6 +36,8 @@ CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
      SELECT 1 FROM effective_grants g WHERE g.resource_id=r.id AND g.user_id=u.id))
    AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date);
 GRANT SELECT ON provider_accounts TO lab_provider;
+GRANT SELECT(group_id,department_id) ON group_departments TO lab_provider;
+GRANT SELECT(resource_id,department_id) ON resource_departments TO lab_provider;
 GRANT SELECT,INSERT,UPDATE,DELETE ON provider_state TO lab_provider;
 GRANT SELECT,INSERT,UPDATE ON sso_provider_inventory TO lab_provider;
 CREATE TABLE IF NOT EXISTS provider_overrides (
