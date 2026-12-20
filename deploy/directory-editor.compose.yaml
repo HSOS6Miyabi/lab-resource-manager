@@ -5,6 +5,7 @@ services:
     volumes: [ldapi:/run/lab-ldapi]
   identity:
     environment:
+      LAB_IDENTITY_PASSWORD_CHANGE_MODE: "${LAB_DIRECTORY_CHANGE_MODE:-directory-managed-smb}"
       LAB_IDENTITY_TARGET_URI: "ldapi://%2Frun%2Flab-ldapi%2Fdirectory.sock"
     volumes: [ldapi:/run/lab-ldapi:ro]
   api:

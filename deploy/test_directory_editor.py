@@ -57,7 +57,14 @@ if __name__=='__main__':
     row=editor.execute(c,base,dict(req,op="read"))
     assert row["status"]["departmentNumber"]==["2025"] and row["status"]["employeeNumber"]==["2025001"]
     assert row["status"]["mail"]==["new@example.invalid"]
-    ldap.initialize("ldaps://directory.lab.internal:1389").simple_bind_s(row["dn"],password)
+    client=ldap.initialize("ldaps://directory.lab.internal:1389")
+    client.simple_bind_s(row["dn"],password)
+    replacement=secrets.token_urlsafe(30)
+    client.passwd_s(None,password,replacement)
+    client.simple_bind_s(row["dn"],replacement)
+    editor.execute(c,base,dict(req,op="password",revision=editor.execute(c,base,dict(req,op="read"))["revision"],password=password))
+    client.simple_bind_s(row["dn"],password)
+    row=editor.execute(c,base,dict(req,op="read"))
     editor.execute(c,base,dict(req,op="write",revision=row["revision"],changes={"loginShell":"/bin/sh"}))
     assert editor.execute(c,base,dict(req,op="read"))["fields"]["loginShell"]=="/bin/sh"
     editor.execute(c,base,dict(req,op="delete"))

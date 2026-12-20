@@ -147,4 +147,4 @@ class PosixIdCursors extends HTMLElement {
   }
   disconnectedCallback() { this.disconnect?.(); }
 }
-if (!customElements.get("lab-posix-id-cursors")) customElements.define("lab-posix-id-cursors", PosixIdCursors);
+if (typeof customElements !== "undefined" && !customElements.get("lab-posix-id-cursors")) customElements.define("lab-posix-id-cursors", PosixIdCursors);

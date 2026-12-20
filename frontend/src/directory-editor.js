@@ -18,6 +18,7 @@ export function renderFields({fields,shells=[],creating=false,groups=[],status={
     "<dt>"+esc(k)+"</dt><dd>"+v.map(x=>esc(x)).join("<br>")+"</dd>").join("");
   return sections.map(([title,labels]) => {
     const inputs = Object.entries(labels).filter(([k])=>Object.hasOwn(fields,k)).map(([k,label])=>{
+      if (k==="description" && !Object.hasOwn(fields,"uidNumber")) label="组说明";
       const value = fields[k];
       const opt = {value, attrs:'autocomplete="off" maxlength="1024"'};
       if (k==="sshPublicKey") return field(k,label,{value:value.join("\n"), type:"textarea",attrs:'spellcheck="false"'});
