@@ -79,5 +79,6 @@ PY
 
 # This supplemental check deliberately does not run on any publishing invocation.
 if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+  bash "$root/e2e/timescale_runtime_gate.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)" "$("${compose[@]}" ps -q api)"
   bash "$root/e2e/provider_continuity.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)" "$expected"
 fi
