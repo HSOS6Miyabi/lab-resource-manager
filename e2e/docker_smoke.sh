@@ -46,7 +46,20 @@ if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request 
     --mount "type=bind,src=$root/e2e/proof_mail_capture.cjs,dst=/proof_mail_capture.cjs,readonly" \
     --entrypoint /usr/local/bin/node "$LAB_IMAGE" /proof_mail_capture.cjs)"
   [[ "$capture" =~ ^[a-f0-9]{64}$ ]]
-  timeout 10s bash -c 'docker logs --follow "$1" 2>&1 | grep -qx -m1 synthetic_mail_ready' -- "$capture"
+  coproc LAB_PROOF_READY { exec docker logs --follow "$capture" 2>&1; }
+  ready_pid="${LAB_PROOF_READY_PID:-}"
+  ready_fd="${LAB_PROOF_READY[0]:-}"
+  ready_line=
+  if [[ -n "$ready_fd" ]]; then IFS= read -ru "$ready_fd" -t 10 ready_line || true; fi
+  if [[ "$ready_pid" =~ ^[0-9]+$ ]]; then
+    kill "$ready_pid" 2>/dev/null || true
+    wait "$ready_pid" 2>/dev/null || true
+  fi
+  if [[ "$ready_line" != synthetic_mail_ready ]]; then
+    printf '%s\n' 'Synthetic SMTP event listener did not become ready' >&2
+    docker logs --tail 12 "$capture" 2>&1 || true
+    exit 43
+  fi
 fi
 
 python3 - "$fixture/.secrets/bootstrap-token" "$PUBLIC_ORIGIN" "$capture" <<'PY'
