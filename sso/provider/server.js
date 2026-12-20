@@ -1,0 +1,202 @@
+import express from "express";
+import { Provider, interactionPolicy } from "oidc-provider";
+import { randomUUID } from "node:crypto";
+import { escape } from "./saml.js";
+
+export function server({
+  issuer,
+  clients,
+  jwk,
+  cookieKey,
+  adapter,
+  account,
+  session,
+  saml,
+  remember,
+}) {
+  const app = express();
+  const { pathname: base, origin } = new URL(issuer);
+  const oidc = "/protocol/openid-connect";
+  const policy = interactionPolicy.base();
+  policy
+    .get("login")
+    .checks.add(
+      new interactionPolicy.Check(
+        "portal",
+        "Portal login required",
+        (ctx) => !ctx.oidc.result?.login && !ctx.oidc.result?.consent,
+      ),
+    );
+  const provider = new Provider(issuer, {
+    adapter,
+    jwks: { keys: [jwk] },
+    cookies: { keys: [cookieKey] },
+    clients: clients
+      .filter((c) => c.protocol === "oidc")
+      .map((c) => ({
+        client_id: c.client_id,
+        client_secret: c.secret,
+        redirect_uris: c.callbacks || [c.callback_url],
+        token_endpoint_auth_method: c.method || "client_secret_basic",
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+      })),
+    routes: {
+      authorization: oidc + "/auth",
+      token: oidc + "/token",
+      jwks: oidc + "/certs",
+      userinfo: oidc + "/userinfo",
+      end_session: oidc + "/logout",
+      revocation: oidc + "/revoke",
+      introspection: oidc + "/token/introspect",
+    },
+    features: {
+      devInteractions: { enabled: false },
+      revocation: { enabled: true },
+      introspection: { enabled: true },
+    },
+    claims: {
+      openid: ["sub"],
+      profile: ["name", "preferred_username", "given_name", "family_name"],
+      email: ["email", "email_verified"],
+    },
+    interactions: { policy, url: (_, i) => base + "/interaction/" + i.uid },
+    async findAccount(ctx, sub, token) {
+      const client = token?.clientId || ctx.oidc.client?.clientId;
+      const u = await account(client, { sub });
+      if (!u) return;
+      return {
+        accountId: sub,
+        claims: async () => ({
+          sub,
+          preferred_username: u.username,
+          name: u.real_name,
+          given_name: u.username,
+          family_name: String(u.uid_number),
+          email: u.email,
+          email_verified: u.email_verified,
+        }),
+      };
+    },
+  });
+  provider.proxy = true;
+  app.disable("x-powered-by");
+  app.use((req, res, next) => {
+    if (req.headers.host !== new URL(issuer).host) return res.sendStatus(400);
+    req.headers["x-forwarded-host"] = req.headers.host;
+    req.headers["x-forwarded-proto"] = "https";
+    res.set({
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Frame-Options": "DENY",
+    });
+    next();
+  });
+  function login(res, path) {
+    return res
+      .type("html")
+      .send(
+        '<meta charset="utf-8"><p>请在新窗口登录资源中心，然后返回此页继续。</p><a target="_blank" rel="noopener" href="' +
+          origin +
+          '/#/login">登录资源中心</a>　<a href="' +
+          escape(path) +
+          '">继续登录应用</a>',
+      );
+  }
+  app.get(base + "/interaction/:uid", async (req, res) => {
+    const i = await provider.interactionDetails(req, res);
+    if (i.uid !== req.params.uid) return res.sendStatus(400);
+    const id = await session(req);
+    if (!id)
+      return login(res, base + "/interaction/" + encodeURIComponent(i.uid));
+    const clientId = i.params.client_id;
+    const u = await account(clientId, { id });
+    if (!u) return res.sendStatus(403);
+    let result;
+    if (i.prompt.name === "login") result = { login: { accountId: u.subject } };
+    else if (
+      i.prompt.name === "consent" &&
+      i.session?.accountId === u.subject
+    ) {
+      const grant = new provider.Grant({ clientId, accountId: u.subject });
+      grant.addOIDCScope(i.params.scope);
+      result = { consent: { grantId: await grant.save() } };
+    } else return res.sendStatus(403);
+    await provider.interactionFinished(req, res, result, {
+      mergeWithLastSubmission: i.prompt.name === "consent",
+    });
+  });
+  app.get(base + "/protocol/saml/descriptor", (_, res) =>
+    res.type("application/xml").send(saml.metadata),
+  );
+  app.all(
+    base + "/protocol/saml",
+    express.urlencoded({ extended: false, limit: "64kb" }),
+    async (req, res) => {
+      if (!["GET", "POST"].includes(req.method)) return res.sendStatus(405);
+      const input = req.method === "GET" ? req.query : req.body;
+      const relay = input.RelayState ?? "";
+      if (typeof relay !== "string" || relay.length > 2048)
+        return res.sendStatus(400);
+      const flow = await saml.parse(req);
+      const id = await session(req);
+      if (!id && req.method === "POST") {
+        return res
+          .type("html")
+          .send(
+            '<meta charset="utf-8"><a target="_blank" rel="noopener" href="' +
+              origin +
+              '/#/login">登录资源中心</a><form method="post"><input type="hidden" name="SAMLRequest" value="' +
+              escape(input.SAMLRequest) +
+              '"><input type="hidden" name="RelayState" value="' +
+              escape(relay) +
+              '"><button>继续登录应用</button></form>',
+          );
+      }
+      if (!id)
+        return login(
+          res,
+          base +
+            "/protocol/saml?" +
+            new URLSearchParams({
+              SAMLRequest: input.SAMLRequest,
+              RelayState: relay,
+            }),
+        );
+      const user = await account(flow.client.client_id, { id });
+      if (!user) return res.sendStatus(403);
+      if (!(await remember(flow.info.extract.request.id)))
+        return res.sendStatus(409);
+      const { context } = await saml.sign(flow, user);
+      const nonce = randomUUID();
+      const url = flow.client.callback_url;
+      res.set(
+        "Content-Security-Policy",
+        "default-src 'none'; form-action " +
+          new URL(url).origin +
+          "; script-src 'nonce-" +
+          nonce +
+          "'",
+      );
+      res
+        .type("html")
+        .send(
+          '<meta charset="utf-8"><form method="post" action="' +
+            escape(url) +
+            '"><input type="hidden" name="SAMLResponse" value="' +
+            escape(context) +
+            '"><input type="hidden" name="RelayState" value="' +
+            escape(relay) +
+            '"><button>继续登录</button></form><script nonce="' +
+            nonce +
+            '">document.forms[0].submit()</script>',
+        );
+    },
+  );
+  app.use(base, provider.callback());
+  app.use((err, req, res, next) => {
+    if (!res.headersSent) res.sendStatus(400);
+    else next(err);
+  });
+  return app;
+}
