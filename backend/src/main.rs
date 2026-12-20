@@ -152,6 +152,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     samba_sid::migrate(&mut tx).await?;
     sqlx::raw_sql(include_str!("resource_login.sql")).execute(&mut *tx).await?;
+    sqlx::raw_sql(include_str!("log_hypertables.sql")).execute(&mut *tx).await?;
     tx.commit().await?;
     #[cfg(feature = "sso")]
     if !matches!(
