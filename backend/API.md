@@ -8,7 +8,7 @@
 - 运行可配置 DATABASE_URL、BIND_ADDR、PUBLIC_ORIGIN、LAB_COOKIE_SECURE、LAB_BOOTSTRAP_TOKEN_FILE、LAB_MASTER_KEY_FILE（32 字节随机主密钥或 64 个十六进制字符）、LAB_STORAGE_ROOT。程序不打印密码或 session token。存储、SMTP、通知、Shell 为运行时网页设置；连接库的底层地址/密钥由部署环境引入。
 
 ## 申请
-- 仅接受有效邀请；在门户首页没有公开注册入口。`POST /applications` 提交 `invite_token` 及首申字段：real_name、email、lab_id、student_level (undergraduate / graduate)、expires_on（“预计使用时长”，必传：YYYY-MM-DD 或 JSON null 表示不限期；缺失、空串、过去日期均拒绝）、reason；student_number 可选保留原样的文本如 A00123、enrollment_year 可选四位整数。回复不公布是否存在他人申请；重复同邮箱未决申请不会重复提交。
+- 申请人使用有效邀请调用 `POST /applications`，提交 `invite_token`、`real_name`、`email`、`lab_id`、`student_level`、`expires_on` 和 `reason`。类别可选本科生（`undergraduate`）、研究生（`graduate`）、教师（`teacher`）、外包人员（`contractor`）或其他（`other`）。账号截止日期采用 YYYY-MM-DD 格式，不得早于当天。填入 JSON `null` 表示不限期。可选字段包括文本学号 `student_number` 和四位入学年份 `enrollment_year`。同一邮箱已有待审申请时，系统不重复创建申请，也不向提交人披露已有申请。
 - `POST /me/renewals` 同字段，必须已登录；关联会话用户；`GET /me/applications` 仅本人历史，快照记录提交当时申请和课题组名称。续期批准延长现有账号；不替换密码或新建账号；申请中邮箱若编辑保留在快照，不绕过个人邮箱验证覆盖现邮箱。
 - `GET /admin/applications` 管理员列表；`GET /admin/applications/:id/defaults` 对首次申请返回小写拼音 username/12 位密码（可编辑，包含四种字符）不写日志。 `POST /admin/applications/:id/approve` 新账号：username,password,resource_ids,group_ids，返回 id,user_id,status,mail_status；续期可空对象，可明确更改授权。未提供授权字段意味着保留，不等于空授权。两类审批均可显式传 expires_on（日期或 null）替代本次请求，省略则按申请值；提交本身不改变现有账号。两个日期间续期须延长；管理员亦可在用户编辑页直接调整期限。 `POST .../:id/reject` 接收 reason。
 - 申请快照有 PG 数据库更新保护；新批准记录另存 decision_term.expires_on，不覆盖申请原值；旧批准记录没有 decision_term 时实际期限取原申请值。审批和成员授权同一事务；首次密码经内存交给批准邮件服务；待邮箱确认时是否短期加密暂存见 services 交付说明，不写入用户表或日志。邮件状态与开通分开显示。
@@ -54,7 +54,7 @@
 - 本部门普通用户、申请、课题组、权限组、组成员和可发放资源授权可由部门管理员操作；其他部门按记录不存在或无权限处理。不能读全局审计、跨部门账号/申请/关联；本部门审计按事件发生时的部门归档。全局设置、部门定义、认证接入、资源定义和主机凭证均不给部门管理员。
 - 两类资源均由全局管理员创建、修改、删除、分配或撤回。使用 `department_ids:[...]` 表达零到多个部门；只分配给部门不等于成员个人已获授权。部门管理员可查看本部门资源池，并为本部门普通成员或权限组授权。共享资源不能由任何部门管理员改元数据。撤掉 A 部门的关联只撤销源自 A 的相应授权；B 的独立授权保持。重新给 A 分配资源不会复活旧授权。
 - 未分配部门的资源仅由全局管理员管理；可以直接授予无部门普通成员。新权限组至少选择一个部门，已有历史无部门组保留但不能扩权。跨部门组只有全局管理员可管理、分配；组员必须实际属于其中一个部门，所授权资源须同时分配给该组的每个部门。变更组或资源的部门时，立即撤销不再符合条件的组内授权和成员关系；其他独立授权保留，重新关联不会恢复已撤销授权。 新课题组也必须指定且仅指定一个部门；部门管理员省略 department_id 即由服务端绑定本部门，历史无部门课题组不参与新增分配。
-- 全局使用 `POST /admin/invitations {department_id:<所选部门>,valid_days?:1..90}`，部门管理员用 `POST /admin/invitations {}` 自动绑定本部门。返回一次性的**展示机会**，不是单次使用限制：`id,token,url,department_id,department_name,expires_at`。仅保存令牌 SHA-256；管理列表不含令牌或 URL，链接必须在撤销或到期前使用。默认 7 天；`DELETE /admin/invitations/:id {}` 可撤回。历史存在、已过期、已撤销与格式无效分别返回可操作错误；URL 使用 fragment，不将令牌写入网页访问路径。
+- 调用 `POST /admin/invitations` 生成可重复使用的邀请链接。全局管理员指定 `department_id`，部门管理员默认使用本部门。有效期默认为 7 天。传入正整数 `valid_days` 指定天数，或单独传入 `"permanent": true` 创建永久链接。响应包含 `id`、`token`、`url`、`department_id`、`department_name` 和 `expires_at`。永久链接的 `expires_at` 为 `null`。调用 `DELETE /admin/invitations/:id` 后链接立即失效。邀请有效期和申请的账号使用期限分别设置。
 - 未登录访问邀请链接后，前端 `POST /public/invitations/resolve {token}` 获取确定的部门和该部门有效课题组选项。申请必须带匹配的 `invite_token`，不允许提交部门参数、不能改选其他部门的课题组；没有链接的直接提交拒绝。登录成员续期是另一个入口，无需邀请，`GET /me/labs` 仅返回本部门启用的课题组；无部门成员可传 `lab_id: null` 提交延期，任何具体课题组 ID 都不允许。
 - 用户名全局唯一且大小写不冲突；不同部门的同名申请依次建议 `litiansuo`、`litiansuo2`、`litiansuo3`。并发抢占同一用户名只会有一个成功，其余返回 `409 username_taken`，不会告诉申请方已有账号属于谁。
 - `filter.department_id=<id|unassigned>` 可用于用户、组、课题组、资源等列表；对多部门资源和权限组表示集合包含；`filter.department_ids=1,2` 筛资源匹配全部、筛用户匹配任一实际部门；权限组的 `posix_gid` 支持排序及数字匹配；对用户的 unassigned 不会包括全局管理员或带显示偏好的全局管理员。Users/Groups/Labs/Applications/Invitations 可按 `department_name` 过滤与排序。没有可见范围的数据不会因为过滤条件变大而显示。

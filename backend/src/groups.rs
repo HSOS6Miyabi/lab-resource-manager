@@ -180,18 +180,19 @@ async fn replace_group(tx: &mut Tx<'_>, scope:ManagementScope, id: i64, dep: &[i
         let users = ids(v, "user_ids")?;
         let allowed:Vec<i64> = sqlx::query_scalar("SELECT u.id FROM users u WHERE u.id=ANY($1::bigint[])
             AND u.role<>'admin' AND u.state<>'deleted' AND ($4::bigint IS NULL OR (u.lab_id=$4 AND u.role='member'))
-            AND (u.department_id=ANY($2::bigint[]) OR (cardinality($2::bigint[])=0 AND u.department_id IS NULL
+            AND (u.department_id=ANY($2::bigint[]) OR ($4::bigint IS NULL AND u.department_id IS NULL
              AND EXISTS(SELECT 1 FROM group_members m WHERE m.group_id=$3 AND m.user_id=u.id))) FOR SHARE")
             .bind(&users).bind(dep).bind(id).bind(scope.lab()).fetch_all(&mut **tx).await?;
         if allowed.len() != users.len() {
             return Err(Error::forbidden());
         }
         sqlx::query("DELETE FROM group_members m USING users u WHERE m.group_id=$1 AND m.user_id=u.id
+            AND NOT (m.user_id=ANY($4::bigint[]))
             AND ($2::bigint IS NULL OR (u.lab_id=$2 AND u.department_id=$3 AND u.role='member'))")
-            .bind(id).bind(scope.lab()).bind(scope.department())
+            .bind(id).bind(scope.lab()).bind(scope.department()).bind(&users)
             .execute(&mut **tx)
             .await?;
-        sqlx::query("INSERT INTO group_members(group_id,user_id) SELECT $1,unnest($2::bigint[])")
+        sqlx::query("INSERT INTO group_members(group_id,user_id) SELECT $1,unnest($2::bigint[]) ON CONFLICT DO NOTHING")
             .bind(id)
             .bind(users)
             .execute(&mut **tx)

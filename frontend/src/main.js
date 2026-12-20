@@ -1200,12 +1200,14 @@ document.addEventListener("submit", async (e) => {
     if (a === "grants") {
       const k = o._type,
         n = o._id;
-      await put("/admin/" + k + "/" + id(n) + "/grants", {
-        resource_ids: checkedList(f, "resource_ids"),
-        ...(k === "users"
-          ? { group_ids: checkedList(f, "group_ids") }
-          : { user_ids: checkedList(f, "user_ids") }),
-      });
+      const changes = {};
+      for (const key of ["resource_ids", k === "users" ? "group_ids" : "user_ids"]) {
+        const picker = f.querySelector('lab-grant-picker[data-name="' + key + '"]');
+        const selected = checkedList(f, key).sort((a,b) => a-b);
+        const original = picker.dataset.ids.split(",").filter(Boolean).map(Number).sort((a,b) => a-b);
+        if (k === "users" || selected.join() !== original.join()) changes[key] = selected;
+      }
+      if (Object.keys(changes).length) await put("/admin/" + k + "/" + id(n) + "/grants", changes);
       if (!current()) return;
       flash("授权已保存");
       return render();
