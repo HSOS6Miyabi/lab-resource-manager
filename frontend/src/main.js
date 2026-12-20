@@ -153,6 +153,15 @@ function mountPage(markup) {
 }
 
 let passkeyPage;
+function finishLogin() {
+  const flow = q.get("flow");
+  if (path === "login" && /^[a-f0-9-]{36}$/.test(flow)) {
+    location.replace("/realms/lab/resume/" + flow);
+    return;
+  }
+  go(managerLanding(user));
+}
+
 async function render() {
   passkeyPage?.abort();
   passkeyPage = new AbortController();
@@ -196,7 +205,7 @@ async function render() {
       }
       if (now !== seq) return;
       if (user) {
-        go(managerLanding(user));
+        finishLogin();
         return;
       }
     }
@@ -266,7 +275,7 @@ async function render() {
       wireOidc(now);
       wireLoginPasskeys(app.querySelector('form[data-f="login"]'), passkeySignal, (result) => {
         user = currentUser(result);
-        go(managerLanding(user));
+        finishLogin();
       });
     }
   } catch (e) {
@@ -912,7 +921,7 @@ document.addEventListener("submit", async (e) => {
     }
     if (a === "login") {
       user = currentUser(await post("/auth/login", o));
-      go(managerLanding(user));
+      finishLogin();
       return;
     }
     if (a === "apply" || a === "renew") {

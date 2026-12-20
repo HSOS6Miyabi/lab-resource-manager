@@ -1,3 +1,4 @@
+import MemoryAdapter from "./node_modules/oidc-provider/lib/adapters/memory_adapter.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
@@ -33,6 +34,7 @@ test("OIDC discovery, code exchange, userinfo, replay and denial", async (t) => 
   const app = server({
     issuer,
     clients: [client],
+    adapter: MemoryAdapter,
     jwk,
     cookieKey: randomBytes(32).toString("hex"),
     account: async (c, identity) =>
@@ -131,6 +133,20 @@ test("OIDC discovery, code exchange, userinfo, replay and denial", async (t) => 
     }
     throw Error("Too many redirects");
   }
+  const start = await request(auth);
+  const prompt = await request(start.headers.get("location"));
+  const login = new URL(prompt.headers.get("location"), issuer);
+  assert.equal(login.origin, new URL(issuer).origin);
+  assert.match(login.hash, /^#\/login\?flow=[a-f0-9-]{36}$/);
+  const resume = issuer + "/resume/" + login.hash.split("=")[1];
+  const next = await request(resume, { headers: { "x-test-user": "allowed" } });
+  assert.equal(next.status, 303);
+  assert.equal(
+    next.headers.get("location"),
+    new URL(start.headers.get("location"), issuer).pathname,
+  );
+  assert.equal((await request(resume)).status, 410);
+  cookies.clear();
   const denied = await authorize("denied");
   assert.equal(denied.response.status, 403);
   cookies.clear();

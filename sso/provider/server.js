@@ -92,23 +92,65 @@ export function server({
     });
     next();
   });
-  function login(res, path) {
-    return res
-      .type("html")
-      .send(
-        '<meta charset="utf-8"><p>请在新窗口登录资源中心，然后返回此页继续。</p><a target="_blank" rel="noopener" href="' +
-          origin +
-          '/#/login">登录资源中心</a>　<a href="' +
-          escape(path) +
-          '">继续登录应用</a>',
-      );
+  const pending = adapter && new adapter("PortalLogin");
+  async function login(res, payload) {
+    const uid = randomUUID(),
+      binding = randomUUID();
+    await pending.upsert(uid, { binding, ...payload }, 300);
+    res.cookie("lab_flow_" + uid, binding, {
+      secure: true,
+      httpOnly: true,
+      sameSite: "lax",
+      path: base + "/resume/" + uid,
+      maxAge: 300000,
+    });
+    res.redirect(303, origin + "/#/login?flow=" + uid);
   }
+  app.get(base + "/resume/:uid", async (req, res) => {
+    const uid = req.params.uid;
+    if (!/^[a-f0-9-]{36}$/.test(uid)) return res.sendStatus(400);
+    const flow = await pending.find(uid);
+    if (
+      !flow ||
+      flow.consumed ||
+      !req.headers.cookie
+        ?.split(/;\s*/)
+        .includes("lab_flow_" + uid + "=" + flow.binding)
+    )
+      return res
+        .status(410)
+        .type("text")
+        .send("登录请求已过期，请返回应用重新登录。");
+    const id = await session(req);
+    if (!id) return res.redirect(303, origin + "/#/login?flow=" + uid);
+    await pending.consume(uid);
+    res.clearCookie("lab_flow_" + uid, {
+      path: base + "/resume/" + uid,
+      secure: true,
+      httpOnly: true,
+      sameSite: "lax",
+    });
+    if (flow.interaction)
+      return res.redirect(
+        303,
+        base + "/interaction/" + encodeURIComponent(flow.interaction),
+      );
+    const entry = saml.providers.find(
+      (p) => p.client.client_id === flow.client,
+    );
+    if (!entry) return res.sendStatus(403);
+    return finishSaml(
+      res,
+      id,
+      { ...entry, info: { extract: { request: { id: flow.request } } } },
+      flow.relay,
+    );
+  });
   app.get(base + "/interaction/:uid", async (req, res) => {
     const i = await provider.interactionDetails(req, res);
     if (i.uid !== req.params.uid) return res.sendStatus(400);
     const id = await session(req);
-    if (!id)
-      return login(res, base + "/interaction/" + encodeURIComponent(i.uid));
+    if (!id) return login(res, { interaction: i.uid });
     const clientId = i.params.client_id;
     const u = await account(clientId, { id });
     if (!u) return res.sendStatus(403);
@@ -140,59 +182,45 @@ export function server({
         return res.sendStatus(400);
       const flow = await saml.parse(req);
       const id = await session(req);
-      if (!id && req.method === "POST") {
-        return res
-          .type("html")
-          .send(
-            '<meta charset="utf-8"><a target="_blank" rel="noopener" href="' +
-              origin +
-              '/#/login">登录资源中心</a><form method="post"><input type="hidden" name="SAMLRequest" value="' +
-              escape(input.SAMLRequest) +
-              '"><input type="hidden" name="RelayState" value="' +
-              escape(relay) +
-              '"><button>继续登录应用</button></form>',
-          );
-      }
       if (!id)
-        return login(
-          res,
-          base +
-            "/protocol/saml?" +
-            new URLSearchParams({
-              SAMLRequest: input.SAMLRequest,
-              RelayState: relay,
-            }),
-        );
-      const user = await account(flow.client.client_id, { id });
-      if (!user?.email) return res.sendStatus(403);
-      if (!(await remember(flow.info.extract.request.id)))
-        return res.sendStatus(409);
-      const { context } = await saml.sign(flow, user);
-      const nonce = randomUUID();
-      const url = flow.client.callback_url;
-      res.set(
-        "Content-Security-Policy",
-        "default-src 'none'; form-action " +
-          new URL(url).origin +
-          "; script-src 'nonce-" +
-          nonce +
-          "'",
-      );
-      res
-        .type("html")
-        .send(
-          '<meta charset="utf-8"><form method="post" action="' +
-            escape(url) +
-            '"><input type="hidden" name="SAMLResponse" value="' +
-            escape(context) +
-            '"><input type="hidden" name="RelayState" value="' +
-            escape(relay) +
-            '"><button>继续登录</button></form><script nonce="' +
-            nonce +
-            '">document.forms[0].submit()</script>',
-        );
+        return login(res, {
+          client: flow.client.client_id,
+          request: flow.info.extract.request.id,
+          relay,
+        });
+      return finishSaml(res, id, flow, relay);
     },
   );
+  async function finishSaml(res, id, flow, relay) {
+    const user = await account(flow.client.client_id, { id });
+    if (!user?.email) return res.sendStatus(403);
+    if (!(await remember(flow.info.extract.request.id)))
+      return res.sendStatus(409);
+    const { context } = await saml.sign(flow, user);
+    const nonce = randomUUID();
+    const url = flow.client.callback_url;
+    res.set(
+      "Content-Security-Policy",
+      "default-src 'none'; form-action " +
+        new URL(url).origin +
+        "; script-src 'nonce-" +
+        nonce +
+        "'",
+    );
+    res
+      .type("html")
+      .send(
+        '<meta charset="utf-8"><form method="post" action="' +
+          escape(url) +
+          '"><input type="hidden" name="SAMLResponse" value="' +
+          escape(context) +
+          '"><input type="hidden" name="RelayState" value="' +
+          escape(relay) +
+          '"><noscript><button>继续登录</button></noscript></form><script nonce="' +
+          nonce +
+          '">document.forms[0].submit()</script>',
+      );
+  }
   app.use(base, provider.callback());
   app.use((err, req, res, next) => {
     if (!res.headersSent) res.sendStatus(400);
