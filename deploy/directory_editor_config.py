@@ -23,9 +23,11 @@ access to dn.exact="uid=dsm-reader,cn=users,{base}" by dn.exact="{dn}" none by *
 access to dn.exact="cn=users,{base}" attrs=children by dn.exact="{dn}" =az by * break
 access to dn.one="cn=users,{base}" attrs=entry by dn.exact="{dn}" =azrscdx by * break
 access to dn.one="cn=users,{base}" attrs=userPassword by dn.exact="{dn}" =w by * break
-access to dn.one="cn=users,{base}" attrs=uidNumber,gidNumber,homeDirectory,loginShell,gecos,sambaSID,sambaPrimaryGroupSID,sambaHomePath,sshPublicKey,objectClass,displayName,sn,givenName,telephoneNumber,mobile,title,postalAddress,employeeNumber by dn.exact="{dn}" write by * break
+access to dn.one="cn=users,{base}" attrs=uidNumber,gidNumber,homeDirectory,loginShell,gecos,sambaSID,sambaPrimaryGroupSID,sambaHomePath,sshPublicKey,objectClass,displayName,sn,givenName,telephoneNumber,mobile,title,postalAddress,employeeNumber,mail,shadowExpire,sambaAcctFlags,departmentNumber,employeeType,description,homePhone,apple-birthday,sambaHomeDrive,sambaProfilePath,sambaLogonScript,shadowMin,shadowMax,shadowWarning,shadowInactive by dn.exact="{dn}" write by * break
+access to dn.one="cn=users,{base}" attrs=memberOf,apple-generateduid,authAuthority,sambaAcctFlags,sambaPwdLastSet,sambaPwdCanChange,sambaPwdMustChange,sambaLogonTime,sambaLogoffTime,sambaKickoffTime,shadowExpire,shadowLastChange,shadowFlag,pwdChangedTime,pwdAccountLockedTime,pwdPolicySubentry,createTimestamp,modifyTimestamp by dn.exact="{dn}" read by * break
 access to dn.one="ou=groups,{base}" attrs=gidNumber,sambaSID,sambaGroupType,description,displayName,objectClass by dn.exact="{dn}" write by * break
 access to dn.one="cn=groups,{base}" attrs=gidNumber,sambaSID,sambaGroupType,description,displayName,objectClass by dn.exact="{dn}" write by * break
+access to dn.one="cn=groups,{base}" attrs=member,memberUid by dn.exact="{dn}" read by * break
 access to dn.subtree="{base}" attrs=entry,objectClass,uid,cn,entryUUID,entryCSN,sambaSID,sambaPrimaryGroupSID,uidNumber,gidNumber by dn.exact="{dn}" read by * break
 access to * by dn.exact="{dn}" none by * break
 """

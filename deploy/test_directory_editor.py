@@ -50,6 +50,13 @@ if __name__=='__main__':
     assert row["fields"]["sambaSID"]=="S-1-5-21-12345-12345-12345-22100"
     assert row["fields"]["sambaPrimaryGroupSID"]=="S-1-5-21-12345-12345-12345-2002"
     assert row["fields"]["gidNumber"]=="10012"
+    assert row["status"]["apple-generateduid"] and row["status"]["shadowExpire"]==["-1"]
+    assert row["fields"]["shadowWarning"]=="7" and row["fields"]["gecos"]=="New Demo"
+    assert not any(k.lower().endswith("password") for k in row["status"])
+    editor.execute(c,base,dict(req,op="profile",profile={"departmentNumber":"2025","employeeNumber":"2025001","mail":"new@example.invalid"}))
+    row=editor.execute(c,base,dict(req,op="read"))
+    assert row["status"]["departmentNumber"]==["2025"] and row["status"]["employeeNumber"]==["2025001"]
+    assert row["status"]["mail"]==["new@example.invalid"]
     ldap.initialize("ldaps://directory.lab.internal:1389").simple_bind_s(row["dn"],password)
     editor.execute(c,base,dict(req,op="write",revision=row["revision"],changes={"loginShell":"/bin/sh"}))
     assert editor.execute(c,base,dict(req,op="read"))["fields"]["loginShell"]=="/bin/sh"

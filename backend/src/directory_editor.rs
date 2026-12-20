@@ -251,13 +251,67 @@ pub async fn lock_user(tx: &mut Tx<'_>, id: i64) -> Result<Value, Error> {
         .await?;
     target(tx, id, false).await
 }
+pub fn profile_changed(v: &Value) -> bool {
+    [
+        "real_name",
+        "email",
+        "student_number",
+        "enrollment_year",
+        "expires_on",
+        "state",
+        "shell",
+    ]
+    .iter()
+    .any(|k| v.get(*k).is_some())
+}
+async fn profile(tx: &mut Tx<'_>, id: i64, input: Option<&Value>) -> Result<Value, Error> {
+    let row: Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object('real_name',real_name,'email',email,'student_number',student_number,
+         'enrollment_year',enrollment_year::text,'expires_on',coalesce((expires_on-date '1970-01-01')::text,'-1'),
+         'state',state,'shell',effective_shell) FROM public_users WHERE id=$1"
+    ).bind(id).fetch_one(&mut **tx).await?;
+    let mut out = json!({});
+    for (src, dst) in [
+        ("real_name", "displayName"),
+        ("email", "mail"),
+        ("student_number", "employeeNumber"),
+        ("enrollment_year", "departmentNumber"),
+        ("expires_on", "shadowExpire"),
+        ("state", "state"),
+        ("shell", "loginShell"),
+    ] {
+        if input.map_or(true, |v| {
+            v.get(src).is_some() || (src == "expires_on" && v.get("state").is_some())
+        }) {
+            out[dst] = json!(row[src].as_str().unwrap_or(""));
+        }
+    }
+    if out.get("shadowExpire").is_some() && row["state"] == "disabled" {
+        out["shadowExpire"] = json!("1");
+    }
+    Ok(out)
+}
+pub async fn sync_profile(
+    tx: &mut Tx<'_>,
+    id: i64,
+    mut req: Value,
+    input: &Value,
+) -> Result<(), Error> {
+    if req["managed"] == true {
+        req["profile"] = profile(tx, id, Some(input)).await?;
+        req["op"] = json!("profile");
+        ldap(req).await?;
+    }
+    Ok(())
+}
 pub async fn update(
     tx: &mut Tx<'_>,
     id: i64,
     who: i64,
     mut req: Value,
-    v: &Value,
+    input: &Value,
 ) -> Result<(), Error> {
+    let v = &input["directory"];
     let rev = secret(v, "revision")?;
     let mut changes = v["changes"].clone();
     let fields = changes
@@ -279,6 +333,7 @@ pub async fn update(
         req["op"] = json!("write");
         req["changes"] = changes;
         req["revision"] = json!(rev);
+        req["profile"] = profile(tx, id, Some(input)).await?;
         ldap(req).await?;
     }
     Ok(())
@@ -330,10 +385,12 @@ pub async fn create(
     store_keys(tx, id, true, &mut changes).await?;
     sqlx::query("UPDATE users SET home_directory=$2,directory_managed=true,directory_state='provisioned',smb_state='initialized',password_hash=NULL WHERE id=$1")
         .bind(id).bind(changes["homeDirectory"].as_str()).execute(&mut **tx).await?;
-    let (domain, rid_base): (Option<String>, i64) = sqlx::query_as(
-        "SELECT samba_domain_sid,samba_rid_base FROM settings WHERE id=1 FOR SHARE"
-    ).fetch_one(&mut **tx).await?;
-    let created = ldap(json!({"op":"create","domain_sid":domain,"rid_base":rid_base,"kind":"user","name":name,"number":uid,"real_name":real,"email":email,"password":password,"changes":changes})).await?;
+    let (domain, rid_base): (Option<String>, i64) =
+        sqlx::query_as("SELECT samba_domain_sid,samba_rid_base FROM settings WHERE id=1 FOR SHARE")
+            .fetch_one(&mut **tx)
+            .await?;
+    let initial = profile(tx, id, None).await?;
+    let created = ldap(json!({"op":"create","profile":initial,"domain_sid":domain,"rid_base":rid_base,"kind":"user","name":name,"number":uid,"real_name":real,"email":email,"password":password,"changes":changes})).await?;
     if created["smb"] != "initialized" {
         return Err(unavailable());
     }

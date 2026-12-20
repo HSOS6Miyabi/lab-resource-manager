@@ -16,7 +16,10 @@ export async function userDirectory(n, user) {
       uidNumber:"", gidNumber:String(data.default_gid ?? ""), homeDirectory:"",
       loginShell:data.default_shell, gecos:"", sambaSID:"", sambaPrimaryGroupSID:"",
       sambaHomePath:"", displayName:"", sn:"", givenName:"", title:"",
-      employeeNumber:"", telephoneNumber:"", mobile:"", postalAddress:"", sshPublicKey:[],
+      employeeType:"", description:"", homePhone:"", "apple-birthday":"",
+      shadowMin:"0", shadowMax:"99999", shadowWarning:"7", shadowInactive:"0",
+      sambaHomeDrive:"", sambaProfilePath:"", sambaLogonScript:"",
+      telephoneNumber:"", mobile:"", postalAddress:"", sshPublicKey:[],
     } : {loginShell:data.default_shell,sshPublicKey:[]};
     return {creating:true, managed, fields, shells:data.shells || [], groups:groupList.items || []};
   } catch(error) {

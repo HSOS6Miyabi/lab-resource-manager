@@ -182,6 +182,9 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
     audit(&mut tx, Some(who), "application.approved", id).await?;
     if automatic {
         editor::create(&mut tx, uid, &defaults, secret(&v, "password")?).await?;
+    } else if k != "new" && editor::enabled() {
+        let req=editor::lock_user(&mut tx,uid).await?;
+        editor::sync_profile(&mut tx,uid,req,&json!({"real_name":true,"student_number":true,"enrollment_year":true,"expires_on":true})).await?;
     }
     tx.commit().await?;
     let directory_status = if automatic {
@@ -338,7 +341,7 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
     let mut tx = s.pool.begin().await?;
     crate::groups::graph_lock(&mut tx).await?;
     crate::management::check_actor(&mut tx, scope).await?;
-    let directory=if v.get("directory").is_some(){Some(editor::lock_user(&mut tx,id).await?)}else{None};
+    let directory=if v.get("directory").is_some() || (editor::enabled() && editor::profile_changed(&v)){Some(editor::lock_user(&mut tx,id).await?)}else{None};
     let owned = crate::management::target(&mut tx, scope, "users", id).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(993324)")
         .execute(&mut *tx)
@@ -423,7 +426,13 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
     replace_user_grants(&mut tx, scope, false, id, &v).await?;
     ensure_admin(&mut tx).await?;
     audit(&mut tx, Some(who), "user.updated", id).await?;
-    if let Some(req)=directory { editor::update(&mut tx,id,who,req,&v["directory"]).await?; }
+    if let Some(req)=directory {
+        if req["managed"]==true && v.get("directory").is_none() {
+            editor::sync_profile(&mut tx,id,req,&v).await?;
+        } else if v.get("directory").is_some() {
+            editor::update(&mut tx,id,who,req,&v).await?;
+        }
+    }
     tx.commit().await?;
     Ok(Json(user_json(&s, id).await?))
 }

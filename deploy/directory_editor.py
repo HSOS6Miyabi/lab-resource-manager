@@ -1,5 +1,5 @@
 """Restricted LDAPS operations for the portal's administrator endpoints."""
-import json, os, re, sys
+import json, os, re, sys, uuid, time
 from pathlib import Path
 import ldap
 from ldap.controls import AssertionControl
@@ -7,7 +7,15 @@ from ldap.filter import escape_filter_chars as escape
 
 USER = ("uidNumber", "gidNumber", "homeDirectory", "loginShell", "gecos", "sambaSID",
         "sambaPrimaryGroupSID", "sambaHomePath", "sshPublicKey", "displayName", "sn",
-        "givenName", "telephoneNumber", "mobile", "title", "postalAddress", "employeeNumber")
+        "givenName", "telephoneNumber", "mobile", "title", "postalAddress",
+        "employeeType", "description", "homePhone", "apple-birthday",
+        "sambaHomeDrive", "sambaProfilePath", "sambaLogonScript",
+        "shadowMin", "shadowMax", "shadowWarning", "shadowInactive")
+STATUS = ("employeeNumber", "departmentNumber", "uid", "cn", "mail", "entryUUID", "objectClass", "memberOf", "apple-generateduid",
+          "authAuthority", "sambaAcctFlags", "sambaPwdLastSet", "sambaPwdCanChange",
+          "sambaPwdMustChange", "sambaLogonTime", "sambaLogoffTime", "sambaKickoffTime",
+          "shadowExpire", "shadowLastChange", "shadowFlag", "pwdChangedTime",
+          "pwdAccountLockedTime", "pwdPolicySubentry", "createTimestamp", "modifyTimestamp")
 GROUP = ("gidNumber", "sambaSID", "sambaGroupType", "description", "displayName")
 REQUIRED = {"uidNumber", "gidNumber", "homeDirectory", "sn", "loginShell", "sambaSID", "sambaGroupType"}
 
@@ -81,6 +89,25 @@ def verify_initialization(dn, password, uri, changes):
     finally:
         user.unbind_s()
 
+def portal_changes(req, attrs):
+    profile = dict(req.get("profile", {}))
+    state = profile.pop("state", None)
+    if not profile.keys() <= {"displayName","mail","employeeNumber","departmentNumber","shadowExpire","loginShell"}:
+        raise ValueError()
+    if "displayName" in profile and first(attrs,"sn") == first(attrs,"displayName"):
+        profile["sn"] = profile["displayName"]
+    if state is not None:
+        flags = first(attrs,"sambaAcctFlags")
+        if flags and state in ("active","disabled"):
+            if not re.fullmatch(r"\[[A-Z ]+\]",flags):
+                raise Conflict()
+            bits = flags[1:-1].strip().replace("D","")
+            if state=="disabled":
+                bits = "D"+bits
+                profile["shadowExpire"]="1"
+            profile["sambaAcctFlags"]="["+bits.ljust(11)+"]"
+    return profile
+
 def execute(c, base, req):
     group = req["kind"] == "group"
     allowed = GROUP if group else USER
@@ -88,6 +115,7 @@ def execute(c, base, req):
     number = "gidNumber" if group else "uidNumber"
     filt = "(&(%s=%s)(%s=%s))" % (key,escape(req["name"]),number,int(req["number"]))
     fields = list(allowed) + ["objectClass","entryCSN","entryUUID",key]
+    fields = list(dict.fromkeys(fields + (["memberUid","member"] if group else list(STATUS))))
     scope = ldap.SCOPE_SUBTREE if group else ldap.SCOPE_ONELEVEL
     root = base if group else "cn=users,"+base
     if not group and req["name"].lower() in ("root", "dsm-reader"):
@@ -102,14 +130,23 @@ def execute(c, base, req):
         if changes.get("uidNumber")!=str(req["number"]) or not all(changes.get(k) for k in ("loginShell","uidNumber","gidNumber","homeDirectory","sn")):
             raise ValueError()
         dn="uid="+name+","+root
+        changes.setdefault("gecos",req["real_name"].replace(":", " "))
+        for k,v in dict(shadowMin="0",shadowMax="99999",shadowWarning="7",shadowInactive="0").items():
+            changes.setdefault(k,v)
         samba_identity(c,base,changes,req)
         mods=modifications(c,base,root,scope,group,allowed,{},changes)
-        entry={"objectClass":[b"inetOrgPerson",b"posixAccount",b"shadowAccount",b"sambaIdmapEntry"],
+        entry={"objectClass":[b"inetOrgPerson",b"posixAccount",b"shadowAccount",b"sambaIdmapEntry",b"apple-user"],
+               "apple-generateduid":[str(uuid.uuid4()).upper().encode()],
+               "authAuthority":[b";basic;"],"shadowExpire":[b"-1"],"shadowFlag":[b"0"],
+               "shadowLastChange":[str(int(time.time()//86400)).encode()],
                "sambaAcctFlags":[b"[U          ]"],"uid":[name.encode()],
                "cn":[req["real_name"].encode()],"mail":[req["email"].encode()]}
         for _,k,vals in mods:
             if vals:
                 entry.setdefault(k,[]).extend(vals)
+        for k,v in req.get("profile",{}).items():
+            if k in ("departmentNumber","employeeNumber","shadowExpire") and v:
+                entry[k]=[v.encode()]
         c.add_s(dn,list(entry.items()))
         try:
             c.passwd_s(dn,None,req["password"])
@@ -133,7 +170,14 @@ def execute(c, base, req):
         result={k:first(attrs,k) for k in allowed}
         if not group:
             result["sshPublicKey"]=values(attrs,"sshPublicKey")
-        return dict(name=req["name"],dn=dn,revision=rev,fields=result)
+        status = {k:values(attrs,k) for k in (("cn","memberUid","member","objectClass") if group else STATUS)}
+        for k in allowed:
+            if k!="sshPublicKey" and len(values(attrs,k))>1:
+                status[k]=values(attrs,k)
+                result.pop(k,None)
+        return dict(name=req["name"],dn=dn,revision=rev,fields=result,status=status)
+    if req["op"]=="profile" and not group:
+        req.update(op="write",revision=rev,changes={})
     if req.get("revision")!=rev:
         raise Conflict()
     if req["op"]=="password" and not group:
@@ -141,7 +185,14 @@ def execute(c, base, req):
         return {"ok":True}
     if req["op"]!="write":
         raise ValueError()
-    mods=modifications(c,base,root,scope,group,allowed,attrs,req["changes"])
+    changes = dict(req["changes"])
+    if not changes.keys() <= set(allowed):
+        raise ValueError()
+    if not group:
+        profile = portal_changes(req,attrs)
+        changes.update(profile)
+        allowed = (*allowed,*profile)
+    mods=modifications(c,base,root,scope,group,allowed,attrs,changes)
     if mods:
         c.modify_ext_s(dn,mods,serverctrls=[AssertionControl(True,"(entryCSN="+escape(rev)+")")])
     return {"ok":True}
@@ -160,6 +211,14 @@ def modifications(c,base,root,scope,group,allowed,attrs,changes):
         if not changes.get("sambaSID") or not changes.get("sambaGroupType"):
             raise ValueError()
         mods.append((ldap.MOD_ADD,"objectClass",[b"sambaGroupMapping"]))
+    if attrs and not group and changes.get("apple-birthday") and "apple-user" not in classes:
+        mods.append((ldap.MOD_ADD,"objectClass",[b"apple-user"]))
+    if not group and set(changes).intersection({"shadowMin","shadowMax","shadowWarning","shadowInactive"}):
+        limits = {k:changes.get(k, first(attrs,k)) for k in ("shadowMin","shadowMax","shadowWarning","shadowInactive")}
+        if any(v and (not isinstance(v,str) or not re.fullmatch(r"(?:-1|[0-9]{1,6})",v)) for v in limits.values()):
+            raise ValueError()
+        if limits["shadowMax"] not in ("","-1") and int(limits["shadowMin"] or 0)>int(limits["shadowMax"]):
+            raise ValueError()
     for k,v in changes.items():
         if k not in allowed:
             raise ValueError()
