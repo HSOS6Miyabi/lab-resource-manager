@@ -7,15 +7,31 @@ CREATE TABLE IF NOT EXISTS provider_state (
 CREATE INDEX IF NOT EXISTS provider_expiry ON provider_state(expires);
 CREATE INDEX IF NOT EXISTS provider_grant ON provider_state((body->>'grantId'));
 CREATE INDEX IF NOT EXISTS provider_uid ON provider_state((body->>'uid'));
+CREATE TABLE IF NOT EXISTS provider_admin_grants (
+  user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  resource_id bigint NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+  issuer text NOT NULL, client_id text NOT NULL, subject text NOT NULL,
+  bound_username text NOT NULL, confirmed_saml_email text,
+  granted_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY(user_id,resource_id)
+);
+REVOKE ALL ON provider_admin_grants FROM PUBLIC,lab_provider;
 CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
  SELECT DISTINCT c.resource_id,c.client_id,l.issuer,l.subject,u.id AS user_id,
-   u.username,u.real_name,CASE WHEN u.directory_contact_only THEN NULL ELSE u.email END AS email,u.email_verified,u.uid_number
+   u.username,u.real_name,
+   CASE WHEN NOT u.directory_contact_only THEN u.email
+        WHEN c.protocol='saml' AND a.confirmed_saml_email=u.email THEN u.email
+   END AS email,u.email_verified,u.uid_number
  FROM sso_imported_client c
  JOIN resources r ON r.id=c.resource_id AND r.active AND r.kind='application'
- JOIN effective_grants g ON g.resource_id=r.id
- JOIN users u ON u.id=g.user_id
- JOIN oidc_subject_link l ON l.user_id=u.id AND l.issuer=c.issuer
+ JOIN oidc_subject_link l ON l.issuer=c.issuer
+ JOIN users u ON u.id=l.user_id
+ LEFT JOIN provider_admin_grants a ON a.user_id=u.id AND a.resource_id=c.resource_id
+   AND a.client_id=c.client_id AND a.issuer=c.issuer AND a.subject=l.subject
+   AND a.bound_username=u.username AND u.role='admin'
  WHERE u.state='active'
+   AND (a.user_id IS NOT NULL OR EXISTS (
+     SELECT 1 FROM effective_grants g WHERE g.resource_id=r.id AND g.user_id=u.id))
    AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date);
 GRANT SELECT ON provider_accounts TO lab_provider;
 GRANT SELECT,INSERT,UPDATE,DELETE ON provider_state TO lab_provider;
