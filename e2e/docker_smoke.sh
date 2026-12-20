@@ -85,4 +85,6 @@ PY
 if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
   bash "$root/e2e/provider_continuity.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)" "$expected"
   bash "$root/e2e/audit_actions.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)"
+  "${compose[@]}" stop -t 15 api
+  bash "$root/e2e/audit_actions_perf.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)"
 fi
