@@ -165,26 +165,46 @@ jobs:
           fi
 
           view() { gh release view "$tag" --repo "$GITHUB_REPOSITORY" "$@"; }
-          if ! view --json isDraft >/dev/null; then
-            if existing="$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null)"; then
-              test "$existing" = "$GITHUB_SHA"
+          tag_ref() { gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag"; }
+          if ! ref_json="$(tag_ref 2>&1)"; then
+            if ! grep -Fq '(HTTP 404)' <<<"$ref_json"; then
+              printf '%s\n' "$ref_json" >&2
+              exit 1
             fi
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+          verify_tag() {
+            tag_ref | jq -e --arg sha "$GITHUB_SHA" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+          }
+          verify_tag
+          if ! view --json isDraft >/dev/null; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
               --title "Lab Resource Manager $tag" \
               --notes "Linux amd64 binaries from the tested image (Debian 13/glibc). Docker Compose remains the complete deployment. Source: $GITHUB_SHA. Docker image: kenvix/lab-resource-manager@$VERIFIED_IMAGE_DIGEST."
           fi
-          target=""
+          release_id=""
           for delay in 1 2 4 8; do
-            if target="$(view --json targetCommitish --jq .targetCommitish)" && [[ -n "$target" ]]; then break; fi
+            if release_id="$(view --json databaseId --jq .databaseId)" && [[ "$release_id" =~ ^[1-9][0-9]*$ ]]; then break; fi
             sleep "$delay"
           done
-          test "$target" = "$GITHUB_SHA"
+          [[ "$release_id" =~ ^[1-9][0-9]*$ ]]
           draft="$(view --json isDraft --jq .isDraft)"
-          existing_assets="$(view --json assets --jq '.assets[].name')"
           for name in "$archive1" "$archive2" SHA256SUMS; do
-            if ! grep -Fxq -- "$name" <<<"$existing_assets"; then
+            asset="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id/assets" | jq -c --arg name "$name" 'map(select(.name == $name)) | if length <= 1 then first // null else error("duplicate asset") end')"
+            if [[ "$asset" != null ]] && jq -e '.state == "starter" and .size == 0' <<<"$asset" >/dev/null; then
+              test "$draft" = true
+              test "$(view --json isDraft --jq .isDraft)" = true
+              asset_id="$(jq -er .id <<<"$asset")"
+              [[ "$asset_id" =~ ^[1-9][0-9]*$ ]]
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
+              asset=null
+            fi
+            if [[ "$asset" = null ]]; then
               test "$draft" = true
               gh release upload "$tag" "$name" --repo "$GITHUB_REPOSITORY"
+            else
+              jq -e '.state == "uploaded" and .size > 0' <<<"$asset" >/dev/null
             fi
           done
           test "$(view --json assets --jq '.assets[].name' | sort)" = "$wanted"
@@ -193,10 +213,11 @@ jobs:
           for name in "$archive1" "$archive2" SHA256SUMS; do
             cmp "$name" "$verified/$name"
           done
+          verify_tag
           if [[ "$draft" = true ]]; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           fi
           test "$(view --json isDraft --jq .isDraft)" = false
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          verify_tag
           printf 'Verified GitHub Release: %s\n' "$(view --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
