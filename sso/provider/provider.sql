@@ -36,4 +36,17 @@ CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
 GRANT SELECT ON provider_accounts TO lab_provider;
 GRANT SELECT,INSERT,UPDATE,DELETE ON provider_state TO lab_provider;
 GRANT SELECT,INSERT,UPDATE ON sso_provider_inventory TO lab_provider;
+CREATE TABLE IF NOT EXISTS provider_overrides (
+ resource_id bigint PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,
+ issuer text NOT NULL, revision integer NOT NULL, payload text NOT NULL
+);
+CREATE TABLE IF NOT EXISTS provider_changes (
+ changed_at timestamptz NOT NULL DEFAULT now(), actor_id bigint NOT NULL,
+ resource_id bigint NOT NULL, action text NOT NULL, revision integer NOT NULL
+);
+REVOKE ALL ON provider_overrides,provider_changes FROM PUBLIC;
+GRANT SELECT,INSERT,UPDATE ON provider_overrides TO lab_provider;
+GRANT INSERT ON provider_changes TO lab_provider;
+GRANT SELECT(resource_id,issuer,client_id), INSERT(resource_id,issuer,client_id,protocol,callback_url,secret_verified),
+ UPDATE(client_id,protocol,callback_url,secret_verified,verified_at) ON sso_imported_client TO lab_provider;
 COMMIT;
