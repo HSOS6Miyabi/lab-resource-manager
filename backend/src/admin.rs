@@ -472,7 +472,6 @@ pub async fn patch_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>,
         #[cfg(feature="services")]
         {
             sqlx::query("DELETE FROM service_tokens WHERE user_id=$1").bind(id).execute(&mut *tx).await?;
-            sqlx::query("UPDATE service_application_emails SET digest=NULL WHERE application_id IN (SELECT id FROM applications WHERE owner_id=$1)").bind(id).execute(&mut *tx).await?;
         }
         audit(&mut tx,Some(who),if verified {"user.email_verified"}else{"user.email_unverified"},id).await?;
     }

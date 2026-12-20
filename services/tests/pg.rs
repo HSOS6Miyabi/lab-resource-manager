@@ -251,7 +251,13 @@ async fn private_media_and_credential_mail() {
     initial_after_approval(&s, 88, 2, pw).await.unwrap();
     let msg = next(&mut rx).await;
     let t = token(&msg, "verify_email");
-    assert!(s.email_proof(&t).is_ok());
+    let initial_proof=s.email_proof(&t).expect("real initial email yields a valid signed proof");
+    assert_eq!(initial_proof.purpose, "initial");
+    assert_eq!(initial_proof.id, 2);
+    assert_eq!(initial_proof.previous_address.as_deref(), Some("member@example.invalid"));
+    assert!(initial_proof.invite_issued_at().is_none());
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM service_tokens WHERE user_id=2")
+        .fetch_one(&pg).await.unwrap(),0);
     assert!(!body(&msg).contains(pw));
     let row = sqlx::query("SELECT sealed,stage FROM service_events WHERE event_key='approval:88'")
         .fetch_one(&pg)
@@ -336,6 +342,14 @@ async fn private_media_and_credential_mail() {
     );
     let msg = next(&mut rx).await;
     let et = token(&msg, "verify_email");
+    let change_proof=s.email_proof(&et).expect("real account mail yields valid bound proof");
+    assert_eq!(change_proof.purpose,"account");
+    assert_eq!(change_proof.id,2);
+    assert_eq!(change_proof.address,"changed@example.invalid");
+    assert_eq!(change_proof.previous_address.as_deref(),Some("member@example.invalid"));
+    assert!(change_proof.invite_issued_at().is_none());
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM service_tokens WHERE user_id=2")
+        .fetch_one(&pg).await.unwrap(),0);
     assert_eq!(
         j(&r, "POST", "/auth/verify-email", None, json!({"token":et}))
             .await
@@ -373,6 +387,24 @@ async fn private_media_and_credential_mail() {
         .0,
         StatusCode::CONFLICT
     );
+    // Invitation delivery doesn't need/persist a token row. The auth endpoint
+    // must not consume a proof minted for the invite submission workflow.
+    s.send_verification("invite",197,"new-invite@example.invalid",0,None,
+        "http://127.0.0.1/#verify_email=").await.unwrap();
+    let invite = token(&next(&mut rx).await, "verify_email");
+    let proof=s.email_proof(&invite).expect("synthetic SMTP-delivered invite proof");
+    assert_eq!(proof.id,197);
+    assert_eq!(proof.purpose,"invite");
+    assert_eq!(proof.address,"new-invite@example.invalid");
+    assert!(proof.invite_issued_at().is_some());
+    assert!(proof.previous_address.is_none());
+    assert_ne!(j(&r,"POST","/auth/verify-email",None,json!({"token":invite})).await.0,StatusCode::OK);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM service_tokens WHERE purpose<>'reset'")
+        .fetch_one(&pg).await.unwrap(),0);
+    assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM information_schema.columns
+       WHERE table_schema='public' AND table_name='service_application_emails' AND column_name IN('digest','until'))")
+       .fetch_one(&pg).await.unwrap());
+
     // Real anonymous verification before approval: no account exists at challenge time.
     use lab_services::api::{notification_event, MailEvent};
     assert_eq!(
@@ -393,7 +425,11 @@ async fn private_media_and_credential_mail() {
         .unwrap();
     let pv = next(&mut rx).await;
     let tok = token(&pv, "verify_email");
-    assert!(s.email_proof(&tok).is_ok());
+    let application_proof=s.email_proof(&tok).expect("real application mail yields bound proof");
+    assert_eq!(application_proof.purpose,"application");
+    assert_eq!(application_proof.id,90);
+    assert!(application_proof.previous_address.is_none());
+    assert!(application_proof.invite_issued_at().is_none());
     assert_eq!(
         j(&r, "POST", "/auth/verify-email", None, json!({"token":tok}))
             .await
