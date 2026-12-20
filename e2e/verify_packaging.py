@@ -1,6 +1,6 @@
 """Offline checks of the committed deployment contract. Never labels this as a container boot."""
 from pathlib import Path
-import secrets, shutil, stat, subprocess, tempfile
+import re, secrets, shutil, stat, subprocess, tempfile
 import yaml
 HERE=Path(__file__).resolve().parent.parent
 D=HERE/"deploy"
@@ -34,7 +34,10 @@ for path,role in [(D/"identity.compose.yaml","identity"),(HERE/"ldap-ha"/"compos
     assert svc["entrypoint"], "shared image needs an explicit directory service role"
 packed=(D/"lab.Dockerfile").read_text()
 assert "FROM " in packed and "COPY" in packed
-assert s["postgres"]["image"].startswith("postgres:17-")
+# The app requires TimescaleDB. Match the pinned default while keeping Compose's
+# explicit LAB_TIMESCALE_IMAGE override contract for an administrator.
+assert re.fullmatch(r"\$\{LAB_TIMESCALE_IMAGE:-timescale/timescaledb:2\.29\.1-pg17@sha256:[0-9a-f]{64}\}", s["postgres"]["image"])
+assert "CREATE EXTENSION IF NOT EXISTS timescaledb;" in (D/"pg-init.sh").read_text()
 assert not s["postgres"].get("ports") and not s["api"].get("ports")
 assert doc["networks"]["data"]["internal"] is True and s["postgres"]["networks"]==["data"]
 assert s["web"]["ports"][0].startswith("127.0.0.1:") and s["api"]["read_only"] and s["web"]["read_only"]

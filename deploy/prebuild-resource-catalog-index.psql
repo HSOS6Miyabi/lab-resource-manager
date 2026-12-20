@@ -1,0 +1,9 @@
+\set ON_ERROR_STOP on
+-- Run deliberately against the approved application DB as the table owner.
+-- Keep autocommit; do not pass psql --single-transaction.
+SET search_path=public,pg_catalog;
+SET lock_timeout='2s';
+SET statement_timeout='45min';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS resources_kind_active_id
+    ON public.resources USING btree(kind,active,id DESC);
+\ir ../backend/src/resource_catalog_index.sql

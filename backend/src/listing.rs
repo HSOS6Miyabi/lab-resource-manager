@@ -126,8 +126,17 @@ impl Dataset {
 async fn page(s: &App, d: Dataset, uid: Option<i64>, p: Params) -> R {
     scoped_page(s,d,uid,None,p).await
 }
+fn filter_resource_department(q: &mut QueryBuilder<'_, Postgres>, department: i64) {
+    q.push(" AND EXISTS (SELECT 1 FROM resource_departments rd WHERE rd.resource_id=t.id AND rd.department_id=")
+        .push_bind(department)
+        .push(")");
+}
+
 async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)>,p:Params)->R {
     let (rel, base, fields) = d.spec();
+    // Search, sort and filter the same association visible to the scoped administrator.
+    let resource_department = if matches!(d, Dataset::Resources) { uid } else { None };
+    let displayed_department = resource_department.map(|id| format!("{id}::bigint"));
     let row=match d{Dataset::Resources if uid.is_some()=>format!("(to_jsonb(t)-\x27department_ids\x27)||jsonb_build_object(\x27department_ids\x27,ARRAY[{}::bigint],\x27can_edit\x27,false)",uid.unwrap()),Dataset::Resources=>"to_jsonb(t)||jsonb_build_object(\x27can_edit\x27,true)".into(),Dataset::MyResources=>"to_jsonb(t)-\x27department_ids\x27".into(),Dataset::Groups if lab_scope.is_some()=>format!("({base}) || jsonb_build_object('user_ids',ARRAY(SELECT gm.user_id FROM group_members gm JOIN users u ON u.id=gm.user_id WHERE gm.group_id=t.id AND u.role='member' AND u.state<>'deleted' AND u.department_id=t.department_id AND u.lab_id={} ORDER BY gm.user_id))",lab_scope.unwrap().1),Dataset::Apps|Dataset::MyApps=>format!("({base})||jsonb_build_object('department_name',t.snapshot->>'department_name')"),Dataset::Labs=>format!("({base})||jsonb_build_object('department_name',(SELECT name FROM departments dl WHERE dl.id=t.department_id))"),_=>base.to_owned()};
     let row = match (d, lab_scope) {
         (Dataset::Labs, Some((_, lab))) => format!(
@@ -176,6 +185,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
     let sort_key = match (d, sort) {
         (Dataset::Labs, "display_order") => "ROW(t.display_order,t.name,t.id)".to_owned(),
         (Dataset::Users, "lab_name") => "(SELECT ROW(l.display_order,l.name,l.id) FROM labs l WHERE l.id=t.lab_id)".to_owned(),
+        (Dataset::Resources, "department_id") => displayed_department.clone().unwrap_or_else(|| d.col(sort)),
         _ => d.col(sort),
     };
     q.push(sort_key)
@@ -228,9 +238,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
     }
     if matches!(d, Dataset::Resources) {
         if let Some(dept) = uid {
-            q.push(" AND ")
-                .push_bind(dept)
-                .push("=ANY(t.department_ids)");
+            filter_resource_department(&mut q, dept);
         }
     }
     match d {
@@ -242,7 +250,19 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
                 .push_bind(uid.ok_or_else(Error::unauth)?);
         }
         Dataset::MyResources => {
-            q.push(" AND t.active AND EXISTS(SELECT 1 FROM (SELECT user_id,resource_id FROM effective_grants UNION ALL SELECT user_id,resource_id FROM provider_catalog_grants) e WHERE e.resource_id=t.id AND e.user_id=").push_bind(uid.ok_or_else(Error::unauth)?).push(")");
+            let actor_id = uid.ok_or_else(Error::unauth)?;
+            // The provider catalog only adds explicit grants for global admins;
+            // other provider grants already require effective_grants (provider.sql).
+            // Read the role in this statement, not from a previously cached session.
+            q.push(" AND t.active AND EXISTS(SELECT 1 FROM (
+                SELECT user_id,resource_id FROM effective_grants
+                UNION ALL SELECT user_id,resource_id FROM provider_catalog_grants
+                WHERE EXISTS(SELECT 1 FROM users provider_actor WHERE provider_actor.id=")
+                .push_bind(actor_id)
+                .push(" AND provider_actor.role='admin')
+                ) e WHERE e.resource_id=t.id AND e.user_id=")
+                .push_bind(actor_id)
+                .push(")");
         }
         _ => {}
     }
@@ -292,8 +312,18 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
             if deps.len()>2000 {return Err(Error::bad("部门筛选项过多"));}
             if matches!(d,Dataset::Users) {
                 q.push(" AND t.role<>'admin' AND t.department_id=ANY(").push_bind(deps).push("::bigint[])");
+            } else if let Some(own) = resource_department {
+                if deps.iter().any(|&department| department != own) {
+                    q.push(" AND FALSE");
+                }
             } else {
-                q.push(" AND t.department_ids @> ").push_bind(deps).push("::bigint[]");
+                // Check the intersection via the existing department/resource index.
+                // DISTINCT preserves array containment semantics for repeated IDs.
+                q.push(" AND t.id IN (WITH wanted AS MATERIALIZED (SELECT DISTINCT unnest(")
+                    .push_bind(deps)
+                    .push("::bigint[]) AS department_id) SELECT rd.resource_id FROM wanted
+                           JOIN resource_departments rd USING(department_id)
+                           GROUP BY rd.resource_id HAVING count(*)=(SELECT count(*) FROM wanted))");
             }
             continue;
         }
@@ -309,6 +339,10 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
             continue;
         }
         if field == "department_id" && v == "unassigned" {
+            if resource_department.is_some() {
+                q.push(" AND FALSE");
+                continue;
+            }
             if matches!(d, Dataset::Resources | Dataset::MyResources | Dataset::Groups) {
                 q.push(" AND cardinality(t.department_ids)=0");
             } else if matches!(d, Dataset::Users) {
@@ -320,7 +354,17 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         }
         if field == "department_id" && matches!(d, Dataset::Resources | Dataset::MyResources | Dataset::Groups) {
             let z = v.parse::<i64>().map_err(|_| Error::bad("部门编号无效"))?;
-            q.push(" AND ").push_bind(z).push("=ANY(t.department_ids)");
+            if matches!(d, Dataset::Resources | Dataset::MyResources) {
+                if let Some(own) = resource_department {
+                    if z != own {
+                        q.push(" AND FALSE");
+                    }
+                } else {
+                    filter_resource_department(&mut q, z);
+                }
+            } else {
+                q.push(" AND ").push_bind(z).push("=ANY(t.department_ids)");
+            }
             continue;
         }
         let col = d.col(field);
@@ -393,8 +437,13 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
             if i > 0 {
                 q.push(" OR ");
             }
+            let col = if *field == "department_id" {
+                displayed_department.clone().unwrap_or_else(|| d.col(field))
+            } else {
+                d.col(field)
+            };
             q.push("strpos(lower(coalesce((")
-                .push(d.col(field))
+                .push(col)
                 .push(")::text,'')),lower(")
                 .push_bind(t.clone())
                 .push("))>0");

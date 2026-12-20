@@ -107,53 +107,145 @@ BEGIN
      occurred_at timestamptz NOT NULL,first_occurred_at timestamptz NOT NULL,
      occurrences bigint NOT NULL CHECK (occurrences>0)
    );
-   INSERT INTO pam_rollups SELECT * FROM pam_recomputed;
  END IF;
 END $$;
 CREATE INDEX IF NOT EXISTS pam_run_lookup ON pam_rollups(resource_id,user_id,occurred_at DESC);
 CREATE INDEX IF NOT EXISTS pam_run_recent ON pam_rollups(occurred_at DESC,id DESC);
 CREATE INDEX IF NOT EXISTS pam_run_user ON pam_rollups(user_id,occurred_at DESC,id DESC);
+-- The materialized summary depends on mutable authority. Revisions change in
+-- the authority transaction: kind 1 for a user, kind 2 for a resource.
+CREATE TABLE IF NOT EXISTS pam_scope_revisions (
+ scope_kind smallint NOT NULL CHECK(scope_kind IN (1,2)),
+ scope_id bigint NOT NULL,generation bigint NOT NULL CHECK(generation>0),
+ PRIMARY KEY(scope_kind,scope_id)
+);
+DO $$
+BEGIN
+ IF to_regclass('public.pam_rollup_pair_state') IS NULL THEN
+   CREATE TABLE pam_rollup_pair_state (
+     resource_id bigint NOT NULL,user_id bigint NOT NULL,
+     user_generation bigint NOT NULL,resource_generation bigint NOT NULL,
+     PRIMARY KEY(resource_id,user_id)
+   );
+   -- Never bless pre-existing f7 summaries: their authority may already be stale.
+   LOCK TABLE resource_login_events IN SHARE ROW EXCLUSIVE MODE;
+   TRUNCATE pam_rollups;
+   WITH rebuilt AS (INSERT INTO pam_rollups SELECT * FROM pam_recomputed RETURNING resource_id,user_id)
+   INSERT INTO pam_rollup_pair_state
+   SELECT DISTINCT b.resource_id,b.user_id,coalesce(u.generation,0),coalesce(r.generation,0)
+   FROM rebuilt b
+   LEFT JOIN pam_scope_revisions u ON u.scope_kind=1 AND u.scope_id=b.user_id
+   LEFT JOIN pam_scope_revisions r ON r.scope_kind=2 AND r.scope_id=b.resource_id;
+ END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS pam_pair_state_user ON pam_rollup_pair_state(user_id,user_generation,resource_id);
+
+CREATE OR REPLACE FUNCTION bump_pam_user_scope() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE principal bigint;
+BEGIN
+ IF TG_OP='DELETE' THEN principal:=OLD.id;
+ ELSE principal:=NEW.id; END IF;
+ -- An unused ID has no cached basis, unlike a restored historic identity.
+ IF TG_OP='INSERT' AND NOT EXISTS (SELECT 1 FROM pam_rollup_pair_state WHERE user_id=principal)
+    AND NOT EXISTS (SELECT 1 FROM pam_scope_revisions WHERE scope_kind=1 AND scope_id=principal) THEN
+   RETURN NULL;
+ END IF;
+ INSERT INTO pam_scope_revisions VALUES(1,principal,1)
+ ON CONFLICT(scope_kind,scope_id) DO UPDATE SET generation=pam_scope_revisions.generation+1;
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER bump_pam_user_boundary AFTER UPDATE ON users FOR EACH ROW
+ WHEN(OLD.resource_log_scope_since IS DISTINCT FROM NEW.resource_log_scope_since)
+ EXECUTE FUNCTION bump_pam_user_scope();
+CREATE OR REPLACE TRIGGER bump_pam_user_identity AFTER INSERT OR DELETE ON users FOR EACH ROW
+ EXECUTE FUNCTION bump_pam_user_scope();
+
+CREATE OR REPLACE FUNCTION bump_pam_association_scope() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE previous_host bigint; next_host bigint;
+BEGIN
+ IF TG_OP<>'INSERT' THEN previous_host:=OLD.resource_id; END IF;
+ IF TG_OP<>'DELETE' THEN next_host:=NEW.resource_id; END IF;
+ IF TG_OP='UPDATE' AND OLD.resource_id=NEW.resource_id AND OLD.department_id=NEW.department_id
+   AND OLD.resource_log_associated_since=NEW.resource_log_associated_since THEN RETURN NULL; END IF;
+ INSERT INTO pam_scope_revisions
+ SELECT 2,id,1 FROM (SELECT previous_host AS id UNION SELECT next_host) keys WHERE id IS NOT NULL ORDER BY id
+ ON CONFLICT(scope_kind,scope_id) DO UPDATE SET generation=pam_scope_revisions.generation+1;
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER bump_pam_association_boundary AFTER INSERT OR UPDATE OR DELETE ON resource_departments
+ FOR EACH ROW EXECUTE FUNCTION bump_pam_association_scope();
+
 CREATE OR REPLACE VIEW pam_activity AS
- SELECT id,occurred_at,first_occurred_at,occurrences FROM pam_rollups;
+ WITH stale AS MATERIALIZED (
+   SELECT p.resource_id,p.user_id FROM pam_scope_revisions v JOIN pam_rollup_pair_state p ON p.user_id=v.scope_id
+   WHERE v.scope_kind=1 AND p.user_generation<>v.generation
+   UNION
+   SELECT p.resource_id,p.user_id FROM pam_scope_revisions v JOIN pam_rollup_pair_state p ON p.resource_id=v.scope_id
+   WHERE v.scope_kind=2 AND p.resource_generation<>v.generation
+ )
+ SELECT p.id,p.occurred_at,p.first_occurred_at,p.occurrences,p.resource_id,p.user_id FROM pam_rollups p
+ WHERE NOT EXISTS(SELECT 1 FROM stale s WHERE s.resource_id=p.resource_id AND s.user_id=p.user_id)
+ UNION ALL
+ SELECT p.id,p.occurred_at,p.first_occurred_at,p.occurrences,s.resource_id,s.user_id
+ FROM stale s CROSS JOIN LATERAL (
+   -- Keep the pair predicate within the partitioned window. No stale pairs
+   -- means no execution of the exact branch.
+   SELECT * FROM pam_recomputed WHERE resource_id=s.resource_id AND user_id=s.user_id OFFSET 0
+ ) p;
 
 CREATE OR REPLACE FUNCTION rebuild_pam_pair(r bigint,u bigint) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
  PERFORM pg_advisory_xact_lock(73249,(r % 2147483647)::int);
  DELETE FROM pam_rollups WHERE resource_id=r AND user_id=u;
- INSERT INTO pam_rollups SELECT * FROM pam_recomputed WHERE resource_id=r AND user_id=u;
+ -- The summary and basis share one snapshot; a later change leaves it stale.
+ WITH exact AS MATERIALIZED (SELECT * FROM pam_recomputed WHERE resource_id=r AND user_id=u),
+      rebuilt AS (INSERT INTO pam_rollups SELECT * FROM exact)
+ INSERT INTO pam_rollup_pair_state
+ SELECT r,u,
+   coalesce((SELECT generation FROM pam_scope_revisions WHERE scope_kind=1 AND scope_id=u),0),
+   coalesce((SELECT generation FROM pam_scope_revisions WHERE scope_kind=2 AND scope_id=r),0)
+ WHERE EXISTS(SELECT 1 FROM exact)
+ ON CONFLICT(resource_id,user_id) DO UPDATE
+ SET user_generation=excluded.user_generation,resource_generation=excluded.resource_generation;
+ IF NOT FOUND THEN DELETE FROM pam_rollup_pair_state WHERE resource_id=r AND user_id=u; END IF;
 END $$;
 
-CREATE OR REPLACE FUNCTION maintain_pam_rollup() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION apply_single_pam_rollup(current_event resource_login_events,
+ previous_event resource_login_events,event_op text) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
  incoming pam_intervals%ROWTYPE;
  current_run pam_rollups%ROWTYPE;
- first_id bigint := NEW.id;
- run_start timestamptz := coalesce(NEW.first_occurred_at,NEW.occurred_at);
- run_end timestamptz := NEW.occurred_at;
- total bigint := NEW.occurrences;
+ first_id bigint := current_event.id;
+ run_start timestamptz := coalesce(current_event.first_occurred_at,current_event.occurred_at);
+ run_end timestamptz := current_event.occurred_at;
+ total bigint := current_event.occurrences;
 BEGIN
- IF TG_OP='UPDATE' THEN
-   IF OLD.source='pam' AND OLD.user_id IS NOT NULL AND
-     (NEW.source<>'pam' OR NEW.user_id IS DISTINCT FROM OLD.user_id OR NEW.resource_id<>OLD.resource_id) THEN
-     PERFORM rebuild_pam_pair(OLD.resource_id,OLD.user_id);
-   END IF;
+ IF current_event.source<>'pam' OR current_event.user_id IS NULL THEN RETURN; END IF;
+ PERFORM pg_advisory_xact_lock(73249,(current_event.resource_id % 2147483647)::int);
+ IF NOT EXISTS (
+   SELECT 1 FROM pam_rollup_pair_state b WHERE b.resource_id=current_event.resource_id AND b.user_id=current_event.user_id
+     AND b.user_generation=coalesce((SELECT generation FROM pam_scope_revisions WHERE scope_kind=1 AND scope_id=current_event.user_id),0)
+     AND b.resource_generation=coalesce((SELECT generation FROM pam_scope_revisions WHERE scope_kind=2 AND scope_id=current_event.resource_id),0)
+ ) THEN
+   PERFORM rebuild_pam_pair(current_event.resource_id,current_event.user_id);
+   RETURN;
  END IF;
- IF NEW.source<>'pam' OR NEW.user_id IS NULL THEN RETURN NULL; END IF;
- PERFORM pg_advisory_xact_lock(73249,(NEW.resource_id % 2147483647)::int);
- IF TG_OP='UPDATE' THEN
-   IF (to_jsonb(OLD)-ARRAY['occurrences','occurred_at','first_occurred_at']) IS DISTINCT FROM
-      (to_jsonb(NEW)-ARRAY['occurrences','occurred_at','first_occurred_at'])
-      OR run_start<>coalesce(OLD.first_occurred_at,OLD.occurred_at) OR run_end<OLD.occurred_at THEN
-     PERFORM rebuild_pam_pair(NEW.resource_id,NEW.user_id);
-     RETURN NULL;
+ -- Incremental writers do not change the basis. A racing authority update
+ -- therefore keeps this pair invalid until a real event rebuilds it.
+ IF event_op='UPDATE' THEN
+   IF (to_jsonb(previous_event)-ARRAY['occurrences','occurred_at','first_occurred_at']) IS DISTINCT FROM
+      (to_jsonb(current_event)-ARRAY['occurrences','occurred_at','first_occurred_at'])
+      OR run_start<>coalesce(previous_event.first_occurred_at,previous_event.occurred_at) OR run_end<previous_event.occurred_at THEN
+     PERFORM rebuild_pam_pair(current_event.resource_id,current_event.user_id);
+     RETURN;
    END IF;
-   total:=total-OLD.occurrences;
+   total:=total-previous_event.occurrences;
  END IF;
- SELECT * INTO STRICT incoming FROM pam_intervals WHERE id=NEW.id;
+ SELECT * INTO STRICT incoming FROM pam_intervals WHERE id=current_event.id;
  -- A delayed interval can join two previously separate runs.
  FOR current_run IN
    SELECT p.* FROM pam_rollups p JOIN pam_intervals anchor ON anchor.id=p.id
-   WHERE p.resource_id=NEW.resource_id AND p.user_id=NEW.user_id
+   WHERE p.resource_id=current_event.resource_id AND p.user_id=current_event.user_id
      AND p.occurred_at>=run_start-interval '5 minutes'
      AND p.first_occurred_at<=run_end+interval '5 minutes'
      AND anchor.series=incoming.series ORDER BY p.id
@@ -164,22 +256,73 @@ BEGIN
    total:=total+current_run.occurrences;
    IF current_run.id<>first_id THEN DELETE FROM pam_rollups WHERE id=current_run.id; END IF;
  END LOOP;
- INSERT INTO pam_rollups VALUES(first_id,NEW.resource_id,NEW.user_id,run_end,run_start,total)
+ INSERT INTO pam_rollups VALUES(first_id,current_event.resource_id,current_event.user_id,run_end,run_start,total)
  ON CONFLICT (id) DO UPDATE SET occurred_at=excluded.occurred_at,
     first_occurred_at=excluded.first_occurred_at,occurrences=excluded.occurrences;
+ RETURN;
+END $$;
+-- PostgreSQL queues AFTER row triggers until the raw statement has finished.
+-- Rebuilding from one such trigger can see the rest of a bulk statement, then
+-- a following row trigger would add an already-counted receipt a second time.
+-- Transition tables give one exact, deduplicated summary operation per pair.
+CREATE OR REPLACE FUNCTION maintain_pam_rollup_statement() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+ n integer;
+ current_event resource_login_events%ROWTYPE;
+ previous_event resource_login_events%ROWTYPE;
+ pair record;
+BEGIN
+ SELECT count(*) INTO n FROM (SELECT 1 FROM new_events LIMIT 2) sample;
+ IF n=0 THEN RETURN NULL; END IF;
+ IF n=1 THEN
+   SELECT * INTO STRICT current_event FROM new_events;
+   IF TG_OP='INSERT' THEN
+     PERFORM apply_single_pam_rollup(current_event,NULL::resource_login_events,'INSERT');
+     RETURN NULL;
+   END IF;
+   SELECT * INTO STRICT previous_event FROM old_events;
+   IF (previous_event.id,previous_event.resource_id,previous_event.user_id,previous_event.source)
+      IS NOT DISTINCT FROM
+      (current_event.id,current_event.resource_id,current_event.user_id,current_event.source) THEN
+     PERFORM apply_single_pam_rollup(current_event,previous_event,'UPDATE');
+     RETURN NULL;
+   END IF;
+ END IF;
+ -- Acquire existing advisory keys in the same numeric order for bulk changes.
+ IF TG_OP='INSERT' THEN
+   FOR pair IN SELECT * FROM (
+     SELECT DISTINCT resource_id,user_id FROM new_events WHERE source='pam' AND user_id IS NOT NULL
+   ) affected ORDER BY (resource_id % 2147483647)::int,resource_id,user_id
+   LOOP
+     PERFORM rebuild_pam_pair(pair.resource_id,pair.user_id);
+   END LOOP;
+ ELSE
+   FOR pair IN SELECT * FROM (
+     SELECT resource_id,user_id FROM new_events WHERE source='pam' AND user_id IS NOT NULL
+     UNION SELECT resource_id,user_id FROM old_events WHERE source='pam' AND user_id IS NOT NULL
+   ) affected ORDER BY (resource_id % 2147483647)::int,resource_id,user_id
+   LOOP
+     PERFORM rebuild_pam_pair(pair.resource_id,pair.user_id);
+   END LOOP;
+ END IF;
  RETURN NULL;
 END $$;
-CREATE OR REPLACE TRIGGER update_pam_rollup AFTER INSERT OR UPDATE ON resource_login_events
- FOR EACH ROW EXECUTE FUNCTION maintain_pam_rollup();
+DROP TRIGGER IF EXISTS update_pam_rollup ON resource_login_events;
+CREATE OR REPLACE TRIGGER insert_pam_rollup_statement AFTER INSERT ON resource_login_events
+ REFERENCING NEW TABLE AS new_events FOR EACH STATEMENT EXECUTE FUNCTION maintain_pam_rollup_statement();
+CREATE OR REPLACE TRIGGER update_pam_rollup_statement AFTER UPDATE ON resource_login_events
+ REFERENCING OLD TABLE AS old_events NEW TABLE AS new_events
+ FOR EACH STATEMENT EXECUTE FUNCTION maintain_pam_rollup_statement();
 
 CREATE OR REPLACE FUNCTION prune_pam_rollups() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE pair record;
 BEGIN
  IF TG_OP='TRUNCATE' THEN
-   TRUNCATE pam_rollups;
+   TRUNCATE pam_rollups,pam_rollup_pair_state;
  ELSE
-   FOR pair IN SELECT DISTINCT resource_id,user_id FROM removed
-      WHERE source='pam' AND user_id IS NOT NULL ORDER BY resource_id,user_id
+   FOR pair IN SELECT * FROM (
+     SELECT DISTINCT resource_id,user_id FROM removed WHERE source='pam' AND user_id IS NOT NULL
+   ) affected ORDER BY (resource_id % 2147483647)::int,resource_id,user_id
    LOOP
      PERFORM rebuild_pam_pair(pair.resource_id,pair.user_id);
    END LOOP;
@@ -216,7 +359,7 @@ CREATE OR REPLACE VIEW resource_history AS
  UNION ALL
  SELECT e.id,p.occurred_at,e.user_id,e.username,e.user_department_id,e.user_lab_id,e.resource_id,e.resource_name,e.resource_kind,
         e.source,e.kind,e.result,e.service,e.source_ip,p.occurrences,p.first_occurred_at,e.client
- FROM pam_activity p JOIN resource_login_events e ON e.id=p.id;
+ FROM pam_activity p JOIN resource_login_events e ON e.id=p.id AND e.user_id=p.user_id AND e.resource_id=p.resource_id;
 
 CREATE OR REPLACE FUNCTION audit_access_event() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

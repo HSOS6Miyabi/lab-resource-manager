@@ -2,7 +2,7 @@ name: lab-resource-manager
 services:
   # All ports except the same-origin web UI are private by default.
   postgres:
-    image: postgres:17-alpine
+    image: ${LAB_TIMESCALE_IMAGE:-timescale/timescaledb:2.29.1-pg17@sha256:981e3016a2810fec47515e3828ad70ae97b84f4c9ef63d032180b54f61566fd6}
     restart: unless-stopped
     environment:
       POSTGRES_DB: lab

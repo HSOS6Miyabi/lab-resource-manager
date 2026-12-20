@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS service_objects(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS service_avatar_unique ON service_objects(owner_user) WHERE owner_user IS NOT NULL;
 CREATE INDEX IF NOT EXISTS service_objects_resource ON service_objects(resource_id);
+CREATE INDEX IF NOT EXISTS service_objects_resource_page ON service_objects(resource_id,created_at,id)
+    WHERE resource_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS service_tokens (
  digest BYTEA PRIMARY KEY,user_id BIGINT NOT NULL REFERENCES users(id), purpose TEXT NOT NULL,
  address TEXT NOT NULL, prior_email TEXT NOT NULL, until TIMESTAMPTZ NOT NULL, made TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -40,3 +42,42 @@ ALTER TABLE service_objects ADD COLUMN IF NOT EXISTS avatar_jpeg bytea;
 ALTER TABLE service_objects ADD COLUMN IF NOT EXISTS photo_synced_at timestamptz;
 ALTER TABLE service_objects ADD COLUMN IF NOT EXISTS photo_retry timestamptz NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS pending_portraits ON service_objects(photo_retry) WHERE owner_user IS NOT NULL AND photo_synced_at IS NULL;
+CREATE INDEX IF NOT EXISTS pending_portrait_repairs ON service_objects(photo_retry)
+ WHERE owner_user IS NOT NULL AND avatar_jpeg IS NULL;
+
+-- Empty payloads are coalesced per transaction and emitted only after commit.
+CREATE OR REPLACE FUNCTION wake_directory_portraits_object() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.owner_user IS NULL OR (NEW.avatar_jpeg IS NOT NULL AND NEW.photo_synced_at IS NOT NULL) THEN
+   RETURN NEW;
+ END IF;
+ IF TG_OP = 'INSERT' THEN
+   PERFORM pg_notify('lab_directory_portraits', '');
+ ELSIF NEW.owner_user IS DISTINCT FROM OLD.owner_user
+    OR NEW.photo_retry IS DISTINCT FROM OLD.photo_retry
+    OR (NEW.avatar_jpeg IS NULL) IS DISTINCT FROM (OLD.avatar_jpeg IS NULL)
+    OR (NEW.photo_synced_at IS NULL) IS DISTINCT FROM (OLD.photo_synced_at IS NULL) THEN
+   -- Another replica must see advancing leases even if the current worker exits after its claim.
+   PERFORM pg_notify('lab_directory_portraits', '');
+ END IF;
+ RETURN NEW;
+END$$;
+CREATE OR REPLACE TRIGGER wake_directory_portraits_object
+AFTER INSERT OR UPDATE OF owner_user,avatar_jpeg,photo_synced_at,photo_retry ON service_objects
+FOR EACH ROW EXECUTE FUNCTION wake_directory_portraits_object();
+
+CREATE OR REPLACE FUNCTION wake_directory_portraits_user() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+ IF (NEW.state='active' AND (NEW.migrated OR NEW.directory_managed) AND NEW.uid_number>=1000) IS TRUE
+    AND (OLD.state='active' AND (OLD.migrated OR OLD.directory_managed) AND OLD.uid_number>=1000) IS NOT TRUE
+    AND EXISTS (SELECT 1 FROM service_objects o
+                WHERE o.owner_user=NEW.id AND o.avatar_jpeg IS NOT NULL AND o.photo_synced_at IS NULL) THEN
+   PERFORM pg_notify('lab_directory_portraits', '');
+ END IF;
+ RETURN NEW;
+END$$;
+CREATE OR REPLACE TRIGGER wake_directory_portraits_user
+AFTER UPDATE OF state,migrated,directory_managed,uid_number ON users
+FOR EACH ROW EXECUTE FUNCTION wake_directory_portraits_user();

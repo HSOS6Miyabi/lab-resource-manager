@@ -5,7 +5,9 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{future::Future, time::Duration};
+use std::future::Future;
+#[cfg(test)]
+use std::time::Duration;
 
 const MAX_MEMBERS: i32 = 1000;
 const MAX_REQUEST: usize = 65_536;
@@ -66,28 +68,40 @@ pub fn enabled() -> bool {
         && std::env::var_os("LAB_IDENTITY_TOKEN_FILE").is_some()
 }
 
-pub fn start(state: App) {
-    if !enabled() {
-        return;
-    }
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(5));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tick.tick().await;
-            for _ in 0..8 {
-                match reconcile_with(&state.pool, directory::group_sync).await {
-                    Ok(true) => continue,
-                    Ok(false) => break,
-                    Err(_) => {
-                        // No directory replies, credentials, or member lists in logs.
-                        eprintln!("Periodic LDAP group reconciliation deferred");
-                        break;
-                    }
-                }
-            }
-        }
-    });
+pub(crate) const WAKE_CHANNEL: &str = "lab_directory_groups";
+
+pub fn start(state: App, wake: tokio::sync::watch::Receiver<u64>) {
+    let work = state.pool.clone();
+    let deadlines = state.pool;
+    tokio::spawn(crate::sync_wake::run_worker(
+        wake,
+        "LDAP group",
+        8,
+        move || {
+            let work = work.clone();
+            async move { reconcile_with(&work, directory::group_sync).await }
+        },
+        move || {
+            let deadlines = deadlines.clone();
+            async move { next_due_ms(&deadlines).await }
+        },
+    ));
+}
+
+async fn next_due_ms(pool: &sqlx::PgPool) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "WITH due AS (SELECT min(at) AS at FROM (
+             SELECT next_try AS at FROM directory_group_jobs WHERE status<>'applied'
+             UNION ALL
+             SELECT expires_recheck_on::timestamp AT TIME ZONE 'UTC' AS at
+             FROM directory_group_jobs WHERE expires_recheck_on IS NOT NULL
+         ) candidates)
+         SELECT CASE WHEN at IS NULL THEN NULL ELSE
+             GREATEST(0, ceil(EXTRACT(epoch FROM (at-clock_timestamp()))*1000))::bigint
+         END FROM due",
+    )
+    .fetch_one(pool)
+    .await
 }
 
 /// Snapshot eligible LDAP-backed identities only. An unprovisioned portal
@@ -163,6 +177,19 @@ async fn reconcile_with<Fut>(
 where
     Fut: Future<Output = Result<Vec<u8>, Error>>,
 {
+    // An idle tick does not need an explicit transaction or row locks.
+    // The locked claim below still rechecks eligibility if a job is ready.
+    let has_work: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM directory_group_jobs
+         WHERE (status<>'applied' AND next_try<=now()) OR
+               (expires_recheck_on<=(now() AT TIME ZONE 'UTC')::date))",
+    )
+    .fetch_one(pool)
+    .await?;
+    if !has_work {
+        return Ok(false);
+    }
+
     // Phase 1: persist the exact desired digest before a call can reach LDAP.
     // A crash after LDAP commit but before acknowledgement cannot cause a
     // different snapshot to be retried under the same revision.
@@ -177,6 +204,7 @@ where
     .fetch_optional(&mut *tx)
     .await?;
     let Some((id, mut rev, prepared, expiry_due)) = job else {
+        tx.commit().await?;
         return Ok(false);
     };
     let (snapshot, next_expiry) = desired(&mut tx, id).await?;
@@ -221,6 +249,7 @@ where
     .fetch_optional(&mut *tx)
     .await?;
     if ready.is_none() {
+        tx.commit().await?;
         return Ok(true);
     }
     let wire = serde_json::to_vec(&Wire {
@@ -331,6 +360,45 @@ mod postgres_acceptance {
         .unwrap();
         assert!(sent);
         captured.into_inner().unwrap().expect("adapter invoked")
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a dedicated disposable TimescaleDB database named lab_idle_reconcile"]
+    async fn idle_reconcile_avoids_rollback() {
+        assert_eq!(std::env::var("LAB_E2E_EPHEMERAL").unwrap(), "1");
+        let url = std::env::var("DATABASE_URL").unwrap();
+        let checked = reqwest::Url::parse(&url).unwrap();
+        assert_eq!(checked.host_str(), Some("127.0.0.1"));
+        assert_eq!(checked.path(), "/lab_idle_reconcile");
+        let db = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1).connect(&url).await.unwrap();
+        sql(&db, "CREATE TABLE directory_group_jobs (
+              group_id bigint PRIMARY KEY, revision bigint NOT NULL, prepared_hash bytea,
+              status text NOT NULL, next_try timestamptz NOT NULL, expires_recheck_on date)").await;
+
+        async fn rollback_count(db: &PgPool) -> i64 {
+            sql(db, "SELECT pg_stat_force_next_flush()").await;
+            sqlx::query_scalar(
+                "SELECT xact_rollback FROM pg_stat_database WHERE datname=current_database()",
+            ).fetch_one(db).await.unwrap()
+        }
+
+        // Reproduce the previous SQLx drop behavior on a genuinely empty queue.
+        let before = rollback_count(&db).await;
+        for _ in 0..20 {
+            let mut tx = db.begin().await.unwrap();
+            let empty: Option<i64> = sqlx::query_scalar(
+                "SELECT group_id FROM directory_group_jobs LIMIT 1 FOR UPDATE SKIP LOCKED",
+            ).fetch_optional(&mut *tx).await.unwrap();
+            assert!(empty.is_none());
+        }
+        let after_old = rollback_count(&db).await;
+        assert_eq!(after_old - before, 20, "implicit rollback must be measurable");
+        for _ in 0..20 {
+            assert!(!reconcile_with(&db, |_| async { panic!("idle queue must not invoke LDAP") })
+                .await.unwrap());
+        }
+        assert_eq!(rollback_count(&db).await, after_old, "idle ticks are not failed transactions");
     }
 
     #[tokio::test]

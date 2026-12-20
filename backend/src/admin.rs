@@ -1033,7 +1033,7 @@ pub async fn delete_department(State(s): State<App>, h: HeaderMap, Path(id): Pat
         .bind(id)
         .fetch_one(&mut *tx)
         .await;
-    if matches!(&removed,Err(sqlx::Error::Database(err)) if err.is_foreign_key_violation()) {
+    if matches!(&removed,Err(sqlx::Error::Database(err)) if err.is_foreign_key_violation() || err.code().as_deref()==Some("23001")) {
         return Err(Error::conflict("部门内仍有成员或数据，不能直接删除"));
     }
     removed?;

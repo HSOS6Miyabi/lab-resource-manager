@@ -262,9 +262,15 @@ fn counts(identities:usize,clients:usize,linked:i64,replaced:usize,missing_users
 async fn status(State(s):State<App>,h:HeaderMap)->R {
     administrator(&s,&h).await?;
     let mut tx=migration_tx(&s.pool,false).await?;
+    let response = status_snapshot(&mut tx).await?;
+    tx.commit().await?;
+    Ok(response)
+}
+
+async fn status_snapshot(tx: &mut Tx<'_>) -> R {
     let sources:Vec<(String,Value,Option<Value>,Option<chrono::DateTime<chrono::Utc>>)>=sqlx::query_as(
         "SELECT source_issuer,baseline,source_receipt,applied_at FROM sso_legacy_migration ORDER BY source_issuer LIMIT 17")
-        .fetch_all(&mut *tx).await?;
+        .fetch_all(&mut **tx).await?;
     let zero=counts(0,0,0,0,0,0);
     if INVALID_LEGACY_MARKER.load(Ordering::Relaxed) {
         return Ok(Json(report("blocked",None,false,zero,vec!["legacy_source_marker_invalid"])));
@@ -276,7 +282,7 @@ async fn status(State(s):State<App>,h:HeaderMap)->R {
     if sources.len()!=1 { return Ok(Json(report("blocked",None,false,zero,vec!["multiple_legacy_sources"]))); }
     let (source,baseline,saved,when)=&sources[0];
     let public_source=realm_of(source).map(|_|source.as_str());
-    let current=local(&mut tx,source).await?;
+    let current=local(tx,source).await?;
     let old=match read_only_snapshot(&current) {
         Ok(value)=>value,
         Err(_)=>return Ok(Json(report("blocked",public_source,false,zero,vec!["legacy_inventory_unsupported"]))),
@@ -292,7 +298,7 @@ async fn status(State(s):State<App>,h:HeaderMap)->R {
     if baseline!=&current { return Ok(Json(report("blocked",public_source,false,none,vec!["legacy_inventory_changed"]))); }
     let applied=when.as_ref().ok_or_else(Error::internal)?;
     let (target,gen,enabled):(String,i64,bool)=sqlx::query_as("SELECT issuer,generation,enabled AND client_secret_cipher IS NOT NULL FROM oidc_provider WHERE id=1")
-        .fetch_one(&mut *tx).await?;
+        .fetch_one(&mut **tx).await?;
     if !enabled || target==*source {
         return Ok(Json(report("needs_replacement",public_source,true,none,vec!["replacement_provider_not_active"])));
     }
@@ -310,7 +316,7 @@ async fn status(State(s):State<App>,h:HeaderMap)->R {
                 (known.expires_on IS NULL OR known.expires_on >= (now() AT TIME ZONE 'UTC')::date)
             WHERE p.issuer=$2 AND generation=$3 AND resource_id=0 AND seen_at>=$4 AND
               (NOT EXISTS(SELECT 1 FROM u) OR EXISTS(SELECT 1 FROM mapped m WHERE m.user_id=p.user_id AND m.subject=p.subject)))")
-        .bind(source).bind(&target).bind(gen).bind(applied).fetch_one(&mut *tx).await?;
+        .bind(source).bind(&target).bind(gen).bind(applied).fetch_one(&mut **tx).await?;
     if linked!=required {blockers.push("replacement_identity_mapping_needed");}
     if !logged {blockers.push("replacement_login_not_verified");}
     // An ordinary gate check does not prove third-party SAML signature/ACS or
@@ -331,11 +337,10 @@ async fn status(State(s):State<App>,h:HeaderMap)->R {
                   (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)
              WHERE p.resource_id=a.resource_id AND p.issuer=$2 AND p.source_issuer=$5
                AND p.callback_url=a.callback_url AND p.generation=$3 AND p.verified_at>=$4)")
-        .bind(json!(required_apps)).bind(&target).bind(gen).bind(applied).bind(source).fetch_one(&mut *tx).await? as usize;
+        .bind(json!(required_apps)).bind(&target).bind(gen).bind(applied).bind(source).fetch_one(&mut **tx).await? as usize;
     if replaced!=receipt.clients.len() {blockers.push("replacement_application_checks_pending");}
     let state=if blockers.is_empty() {"removal_ready"}else{"needs_replacement"};
     let c=counts(receipt.identities,receipt.clients.len(),linked,replaced,receipt.unmatched_identities,receipt.unmatched_clients);
-    tx.commit().await?;
     Ok(Json(report(state,public_source,true,c,blockers)))
 }
 

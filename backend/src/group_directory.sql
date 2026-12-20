@@ -75,3 +75,21 @@ CREATE TRIGGER directory_group_member_account_changed
 INSERT INTO directory_group_jobs(group_id)
  SELECT id FROM resource_groups WHERE posix_gid IS NOT NULL
  ON CONFLICT(group_id) DO NOTHING;
+
+-- Empty payload, delivered only after the authoritative change commits.
+CREATE OR REPLACE FUNCTION wake_directory_group_job() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP='UPDATE' THEN
+  IF (OLD.status,OLD.next_try,OLD.expires_recheck_on)
+     IS NOT DISTINCT FROM (NEW.status,NEW.next_try,NEW.expires_recheck_on) THEN
+   RETURN NEW;
+  END IF;
+ END IF;
+ PERFORM pg_notify('lab_directory_groups','');
+ RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS directory_group_job_wake ON directory_group_jobs;
+CREATE TRIGGER directory_group_job_wake
+ AFTER INSERT OR UPDATE OF status,next_try,expires_recheck_on ON directory_group_jobs
+ FOR EACH ROW EXECUTE FUNCTION wake_directory_group_job();

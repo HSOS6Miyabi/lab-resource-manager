@@ -60,7 +60,7 @@ def run(root,bt):
 
  iv=dclient.call("POST","/admin/invitations",{});inv=iv["token"];assert iv["department_id"]==da
  assert p.call("POST","/public/invitations/resolve",{"token":inv})["department_name"]=="合成甲部门"
- missing=p.call("POST","/public/invitations/resolve",{"token":"a"*64},404);assert missing["error"]["code"]=="invite_invalid"
+ missing=p.call("POST","/public/invitations/resolve",{"token":"a"*64},410);assert missing["error"]["code"]=="invite_invalid"
  assert not any("token" in z or "digest" in z for z in dclient.call("GET","/admin/invitations")["items"])
  dclient.call("POST","/admin/invitations",{"department_id":db},403)
  foreign_inv=a.call("POST","/admin/invitations",{"department_id":db})
@@ -136,14 +136,18 @@ def run(root,bt):
  def fixture_sql(sql,success=True):
   # Connection secrets stay in the ephemeral process environment, never in argv or output.
   u=urllib.parse.urlsplit(os.environ["DATABASE_URL"]); env={**os.environ,"PGHOST":u.hostname,"PGPORT":str(u.port),"PGUSER":u.username,"PGDATABASE":u.path[1:],"PGPASSWORD":urllib.parse.unquote(u.password)}
-  result=subprocess.run([pgexec,"-X","-q","-v","ON_ERROR_STOP=1","-c",sql],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+  result=subprocess.run([pgexec,"-X","-q","-A","-t","-v","ON_ERROR_STOP=1","-c",sql],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
   assert (result.returncode==0)==success
- # Prove UID allocator skips existing LDAP groups (not only users), and profile queue
- # expresses pending rather than pretending a host received a change when no helper runs.
- fixture_sql("INSERT INTO directory_groups(gid_number,name) SELECT last_value+1,'fixture-imported-group' FROM lab_uid_numbers")
- made=a.call("POST","/admin/users",dict(username="benchmember",password="BenchPass!2468",real_name="合成同学",email="edu@example.test"))
- assert made["uid_number"]==made["gid_number"]
- fixture_sql(f"SELECT 1/(CASE WHEN EXISTS(SELECT 1 FROM directory_groups WHERE gid_number={made['uid_number']}-1 AND name='fixture-imported-group') THEN 1 ELSE 0 END)")
+  return result.stdout.decode().strip()
+ # The current allocator has independent UID and GID namespaces.
+ # Reserve the next GID with an imported group, then verify the independent cursors.
+ cursor="SELECT next_uid::text||':'||next_gid::text FROM read_lab_posix_cursors()"
+ want_uid,imported_gid=map(int,fixture_sql(cursor).split(":"))
+ fixture_sql(f"INSERT INTO directory_groups(gid_number,name) VALUES({imported_gid},'fixture-imported-group')")
+ still_uid,next_free_gid=map(int,fixture_sql(cursor).split(":"))
+ assert still_uid==want_uid and next_free_gid>imported_gid
+ made=a.call("POST","/admin/users",dict(username="benchmember",password="BenchPass!2468",real_name="Synthetic fixture member",email="edu@example.test"))
+ assert (made["uid_number"],made["gid_number"])==(want_uid,next_free_gid)
  a.call("PUT",f"/admin/users/{made['id']}/grants",{"resource_ids":[unc]})
  assert a.call("GET",f"/admin/users/{made['id']}")["resource_ids"]==[unc]
  fixture_sql("INSERT INTO users(username,real_name,uid_number,gid_number,migrated,directory_managed,directory_state) VALUES('ldapperson','LDAP fixture',900001,900001,true,true,'imported')")
