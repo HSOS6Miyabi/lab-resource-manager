@@ -1,4 +1,5 @@
 import { avatarControls } from "./avatar.js";
+import { profilePasskeys } from "./passkeys.js";
 import { esc, field, form, heading, icon } from "./ui.js";
 import { isGlobalAdmin, roleLabel } from "./roles.js";
 
@@ -7,6 +8,7 @@ const profileSections = [
   ["avatar", "头像", "user", "选择要显示的个人头像。"],
   ["email", "邮箱", "mail", "更换用于找回密码和接收通知的邮箱。"],
   ["password", "登录密码", "shield", "更新资源中心的登录密码。"],
+  ["passkeys", "通行密钥", "key", "管理用于登录资源中心的通行密钥。"],
   ["ssh", "SSH 公钥", "key", "管理你用于登录已授权服务器的 SSH 公钥。"],
 ];
 
@@ -145,6 +147,7 @@ export function profileSettings(u) {
       ${section("email", emailChange)}
     </div><div class="profile-stack">
       ${section("password", password)}
+      ${section("passkeys", profilePasskeys())}
       ${section("ssh", ssh)}
     </div></div></div>`
   );

@@ -230,6 +230,7 @@ export async function api(path, opt = {}) {
     !(opt.body instanceof FormData);
   const res = await fetch(apiUrl(path), {
     credentials: "same-origin",
+    signal: opt.signal,
     method: opt.method || "GET",
     headers: {
       Accept: "application/json",

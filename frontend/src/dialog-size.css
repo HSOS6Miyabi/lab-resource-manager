@@ -16,8 +16,7 @@ dialog#modal.expanded-dialog > .dialog-head {
   position:sticky; top:-24px; z-index:4; background:var(--card); padding-block:10px;
   border-bottom:1px solid var(--line); margin-bottom:14px;
 }
-dialog#modal > form:is([data-f="entity"],[data-f="approve"],[data-f="grants"],[data-f^="invite-"]) > .form-actions,
-dialog#modal [data-client-editor] > .form-actions {
+dialog#modal > form:is([data-f="entity"],[data-f="approve"],[data-f="grants"],[data-f^="invite-"]) > .form-actions {
   position:sticky; bottom:-24px; z-index:3; padding-block:10px; margin-top:0;
   background:var(--card); border-top:1px solid var(--line);
 }
@@ -27,12 +26,6 @@ dialog#modal form[data-f="grants"] .grid-pager :is(button,select,input) { min-he
 dialog#modal form[data-f="grants"] .grid-pager button { min-width:34px; }
 dialog.directory-panel .directory-body,dialog.directory-panel .directory-list { max-height:calc(100dvh - 195px); }
 dialog.directory-panel .directory-fields:has(textarea) { grid-template-columns:1fr; }
-@media (min-width:1150px) {
-  #modal .app-setup:has([data-client-editor]) { display:grid; grid-template-columns:minmax(0, 2fr) minmax(320px, 1fr); align-items:start; gap:16px 24px; }
-  #modal .app-setup:has([data-client-editor]) > [data-imported-client] { grid-column:1; grid-row:1 / span 6; }
-  #modal .app-setup:has([data-client-editor]) > :not([data-imported-client]) { grid-column:2; }
-  #modal .app-setup:has([data-client-editor]) > form[data-f="app-sso-export"] { grid-template-columns:minmax(0,1fr); }
-}
 dialog#modal.expanded-dialog[open], dialog.directory-panel.expanded-dialog[open] {
   width:calc(100vw - 16px); height:calc(100dvh - 16px);
   max-width:none; max-height:none; margin:auto; border-radius:12px;

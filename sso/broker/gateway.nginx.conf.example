@@ -5,6 +5,9 @@
 # API must trust this proxy's source address, not client-provided header values.
 location ^~ /lab/tools/analysis/ {                    # PROFILE
     auth_request /_lab_auth_analysis;
+    error_page 401 = @lab_analysis_sign_in;
+    error_page 403 = @lab_analysis_denied;
+    error_page 500 502 503 504 = @lab_analysis_unavailable;
     auth_request_set $verified_lab_user $upstream_http_x_lab_user;
     proxy_set_header X-Lab-User $verified_lab_user;
     proxy_set_header X-Forwarded-User "";
@@ -24,4 +27,28 @@ location = /_lab_auth_analysis {
     # proxy_set_header Authorization "Bearer ...";
     include /run/secrets/lab-analysis-gate.nginx;
     proxy_pass http://lab-api-internal/api/v1/sso/gateway/authorize;
+}
+
+# These named locations are not public endpoints. Do not add a return URL,
+# raw upstream error, resource name or any login/session material to the page.
+location @lab_analysis_sign_in {
+    default_type text/html;
+    charset utf-8;
+    add_header Cache-Control "no-store" always;
+    add_header Referrer-Policy "no-referrer" always;
+    return 401 '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>请先登录门户</title><h1>请先登录门户</h1><p>当前没有可用的门户会话。请从原门户登录，再从应用入口打开。</p><p>联系管理员时可提供错误代码：GATE_SIGN_IN_REQUIRED。</p></html>';
+}
+location @lab_analysis_denied {
+    default_type text/html;
+    charset utf-8;
+    add_header Cache-Control "no-store" always;
+    add_header Referrer-Policy "no-referrer" always;
+    return 403 '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>无法打开应用</title><h1>无法打开应用</h1><p>本次访问没有通过授权检查。请联系管理员核对账号授权和入口登记。</p><p>联系管理员时可提供错误代码：GATE_NOT_AUTHORIZED。</p></html>';
+}
+location @lab_analysis_unavailable {
+    default_type text/html;
+    charset utf-8;
+    add_header Cache-Control "no-store" always;
+    add_header Referrer-Policy "no-referrer" always;
+    return 503 '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>应用入口暂不可用</title><h1>应用入口暂不可用</h1><p>现在无法完成授权检查或连接应用。请稍后再试；若仍有问题，请管理员检查私有门禁、代理配置和上游服务状态。</p><p>联系管理员时可提供错误代码：GATE_UNAVAILABLE。</p></html>';
 }

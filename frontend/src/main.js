@@ -16,6 +16,7 @@ import { invitationBuilder, wireInviteBuilders, readSuggestions } from "./invita
 import "./grid.css";
 import "./portal-design.css";
 import "./profile-settings.css";
+import { wireLoginPasskeys, wireProfilePasskeys } from "./passkeys.js";
 import {
   api,
   arr,
@@ -146,7 +147,11 @@ function mountPage(markup) {
   else nav.querySelector("[aria-current=page]")?.scrollIntoView({ block: "nearest" });
 }
 
+let passkeyPage;
 async function render() {
+  passkeyPage?.abort();
+  passkeyPage = new AbortController();
+  const { signal: passkeySignal } = passkeyPage;
   let now = ++seq;
   cleanAvatar();
   close();
@@ -247,12 +252,17 @@ async function render() {
     document.querySelector("#main")?.focus({ preventScroll: true });
     if (path === "profile") {
       wireProfile(now);
+      wireProfilePasskeys(app.querySelector("[data-passkeys]"), passkeySignal);
       wireCapabilities(now);
     }
     if (path === "resources" || path === "apps") wireDownloads(now);
     if (path === "login") {
       wireCapabilities(now);
       wireOidc(now);
+      wireLoginPasskeys(app.querySelector('form[data-f="login"]'), passkeySignal, (result) => {
+        user = currentUser(result);
+        go(managerLanding(user));
+      });
     }
   } catch (e) {
     if (now !== seq) return;
@@ -275,15 +285,22 @@ window.addEventListener("hashchange", render);
 async function wireOidc(now) {
   try {
     const x = await api("/auth/oidc/status");
-    if (x.enabled && now === seq)
-      app
-        .querySelector(".auth-foot")
-        ?.insertAdjacentHTML(
-          "beforebegin",
-          '<a class="secondary" style="margin-top:12px;width:100%" href="' +
-            esc(apiUrl("/auth/oidc/start")) +
-            '">使用统一身份登录</a>',
-        );
+    if (
+      now !== seq ||
+      x.enabled !== true ||
+      typeof x.provider_host !== "string" ||
+      !x.provider_host
+    ) return;
+    const foot = app.querySelector(".auth-foot");
+    if (!foot) return;
+    const link = document.createElement("a");
+    link.className = "secondary";
+    link.style.marginTop = "12px";
+    link.style.width = "100%";
+    link.style.overflowWrap = "anywhere";
+    link.href = apiUrl("/auth/oidc/start");
+    link.textContent = "使用其他身份服务登录（" + x.provider_host + "）";
+    foot.before(link);
   } catch {}
 }
 async function wireCapabilities(now) {
@@ -867,7 +884,6 @@ document.addEventListener("submit", async (e) => {
   let o = val(f),
     a = f.dataset.f;
   const btn = e.submitter || f.querySelector("[type=submit]");
-  const intent = btn.dataset.intent;
   const alternatives = [...f.querySelectorAll('button[type="submit"]')].filter(
     (n) => n !== btn && !n.disabled,
   );
@@ -1167,16 +1183,6 @@ document.addEventListener("submit", async (e) => {
       flash("Samba SID 前缀已保存");
       return render();
     }
-    if (a === "broker-config") {
-      const fields = norm(o, "service_client_id", "service_client_secret");
-      if (!fields.service_client_secret) delete fields.service_client_secret;
-      await put("/admin/sso/broker", {
-        ...fields,
-        enabled: f.elements.enabled.checked,
-      });
-      flash("注册服务配置已保存");
-      return render();
-    }
     if (a === "oidc-config") {
       o.enabled = !!f.elements.enabled.checked;
       if (!o.client_secret) delete o.client_secret;
@@ -1253,58 +1259,6 @@ document.addEventListener("submit", async (e) => {
           attrs: 'readonly autocomplete="off"',
         }) +
           "<p>授权资源才能通过：应用服务端校验身份后，用此令牌提交权限检查。</p>",
-      );
-      return;
-    }
-    if (a === "app-sso-export") {
-      if (/PRIVATE KEY/.test(o.sp_certificate || ""))
-        throw Error("请使用公认证书，不接受私钥。");
-      if (intent === "managed") {
-        await post("/admin/sso/apps/" + id(o.id) + "/client",
-          norm(o, "protocol", "callback_url", "entity_id", "sp_certificate"));
-        if (current()) await openAppSetup(o.id, f, modal);
-        return;
-      }
-      const register = intent === "register";
-      const v = await post(
-        "/admin/sso/apps/" +
-          id(o.id) +
-          (register ? "/register" : "/client-export"),
-        norm(o, "protocol", "callback_url", "entity_id", "sp_certificate"),
-      );
-      if (!current()) return;
-      if (register) {
-        if (v.status !== "created" && v.status !== "already_registered")
-          throw Error("未能确认注册结果，请核对 Keycloak。");
-        const access = field("registered_client_id", "客户端 ID", {
-          value: v.client_id,
-          attrs: "readonly",
-        });
-        const secret = v.client_secret
-          ? field("registered_client_secret", "客户端密钥（仅此次显示）", {
-              value: v.client_secret,
-              attrs: 'readonly autocomplete="off" data-copy-value',
-            }) + button("copy-visible-value", "复制客户端密钥", "secondary")
-          : "";
-        modal(
-          v.status === "created" ? "已注册到 Keycloak" : "应用已注册",
-          "<p>成功注册客户端不代表应用已接入或获得资源权限。" +
-            (v.status === "already_registered" ? "已有配置未被覆盖。" : "") +
-            "</p>" +
-            access +
-            secret,
-        );
-        return;
-      }
-      modal(
-        "应用注册配置，仅此次显示",
-        "<p>将此 JSON 导入受信任的身份提供方。配置可能包含客户端密钥，请勿公开。</p>" +
-          field("app_registration", "注册配置 JSON", {
-            type: "textarea",
-            value: JSON.stringify(v, null, 2),
-            attrs: 'readonly spellcheck="false" data-copy-value',
-          }) +
-          button("copy-visible-value", "复制注册配置", "secondary"),
       );
       return;
     }

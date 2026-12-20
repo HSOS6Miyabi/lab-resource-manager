@@ -1,8 +1,4 @@
-"""App management via the actual navigation, PostgreSQL and SSO adapter. No API mocking."""
-import json
-import subprocess
-import tempfile
-from pathlib import Path
+"""App management, provider-independent help and access controls with real navigation and PostgreSQL."""
 from playwright.sync_api import expect
 
 def run_apps(i):
@@ -64,48 +60,28 @@ def run_apps(i):
     root.get_by_role('button',name='清除筛选').click()
     wait_grid()
     rid=int(row.get_by_role('button',name='接入配置').get_attribute('data-id'))
-    assert j(admin,'GET',f'/admin/sso/apps/{rid}/status')=={'registration_receipts':[],'gate_issued':False}
+    assert j(admin,'GET',f'/admin/sso/apps/{rid}/status')['gate_issued'] is False
     assert api(admin,'GET',f'/admin/sso/apps/{host}/status').status==404
     def setup(): row.get_by_role('button',name='接入配置').click(); expect(page.get_by_label('接入协议')).to_be_visible()
-    def export(proto,callback):
-        setup();page.get_by_label('接入协议').select_option(proto)
-        page.get_by_label('精确回调地址').fill(callback)
-        if proto=='saml':
-            page.get_by_label('SAML 实体标识').fill('https://notebook.example.test/metadata')
-            with tempfile.TemporaryDirectory() as t:
-                pub=Path(t)/'public.pem'
-                subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(Path(t)/'private.key'),'-out',str(pub),'-subj','/CN=Fixture SP','-days','1'],check=True,capture_output=True)
-                page.get_by_label('服务提供方签名公认证书').fill(pub.read_text())
-        # Only the input wizard, not exported secrets, in sharable screenshots.
+    setup()
+    for proto,title in [('oidc','配置应用登录'),('oauth2','配置 API 授权'),('saml','配置 SAML 单点登录'),('ldap','已有 LDAP 目录怎么接？')]:
+        page.get_by_label('接入协议').select_option(proto)
+        expect(page.get_by_role('heading',name=title)).to_be_visible()
+        expect(page.get_by_role('button',name='生成注册配置')).to_have_count(0)
+        expect(page.get_by_role('button',name='直接注册到 Keycloak')).to_have_count(0)
+        expect(page.locator('[data-client-editor]')).to_have_count(0)
         header=page.locator('#dialog-title').bounding_box()
-        dismiss=page.locator('dialog').get_by_role('button',name='关闭',exact=True).bounding_box()
-        assert abs(header['y']-dismiss['y'])<5,'Close must stay top-right, not on a separate row.'
-        primary=page.get_by_role('button',name='生成注册配置',exact=True)
-        primary.scroll_into_view_if_needed()
-        br=primary.bounding_box(); dr=page.get_by_role('dialog').bounding_box()
-        assert dr['y']<=br['y'] and br['y']+br['height']<=dr['y']+dr['height'], 'Cannot reveal the entire main action.'
+        close_box=page.locator('dialog[open]').get_by_role('button',name='关闭',exact=True).bounding_box()
+        assert abs(header['y']-close_box['y'])<5,'Close must remain top-right.'
         shot(proto+'-setup')
-        primary.click()
-        result=page.get_by_label('注册配置 JSON')
-        expect(result).to_be_visible()
-        doc=json.loads(result.input_value());assert doc['redirectUris']==[callback]
-        if proto=='saml':assert doc['protocol']=='saml' and doc['attributes']['saml.assertion.signature']=='true'
-        else:assert doc['protocol']=='openid-connect' and doc['attributes']['pkce.code.challenge.method']=='S256'
-        close()
-    export('oidc','https://notebook.example.test/auth/callback')
-    export('oauth2','https://notebook.example.test/api/callback')
-    export('saml','https://notebook.example.test/saml/acs')
-    setup();page.get_by_label('接入协议').select_option('ldap')
-    expect(page.get_by_role('heading',name='已有 LDAP 目录怎么接？')).to_be_visible()
-    expect(page.get_by_role('button',name='生成注册配置')).to_have_count(0)
-    expect(page.get_by_role('button',name='直接注册到 Keycloak')).to_have_count(0)
-    shot('ldap-federation');close()
+    expect(page.get_by_text('授权检查与令牌',exact=True)).to_be_hidden()
+    close()
     setup();page.get_by_text('授权检查与令牌',exact=True).click();page.get_by_role('button',name='生成或轮换权限检查令牌').click()
     expect(page.get_by_role('dialog')).to_contain_text('旧令牌立即失效')
     page.get_by_role('button',name='确认生成令牌').click();expect(page.get_by_label('权限检查令牌')).to_be_visible();close()
     setup();page.get_by_text('查看接入记录',exact=True).click()
     expect(page.locator('.app-progress')).to_contain_text('已签发')
-    expect(page.locator('.app-progress')).to_contain_text('暂无代建记录')
+    expect(page.locator('.app-progress')).to_contain_text('不表示应用已配置完成')
     shot('actual-receipts');close()
     row.get_by_role('button',name='编辑应用').click()
     page.get_by_label('简要说明').fill('记录实验数据与结果，支持导出。')
@@ -120,6 +96,6 @@ def run_apps(i):
         expect(dp.locator('a[href="#/admin/apps"]')).to_have_count(0)
         i['goto'](dp,'admin/apps');expect(dp.locator('h1')).to_have_text('申请审批')
         assert api(low,'GET',f'/admin/sso/apps/{rid}/status').status==403
-        assert api(low,'POST',f'/admin/sso/apps/{rid}/client-export',{'protocol':'oidc','callback_url':'https://notebook.example.test/auth/callback'}).status==403
+        assert api(low,'GET','/admin/sso/legacy-migration').status==403
         assert api(low,'PATCH',f'/admin/resources/{rid}',{'name':'不应修改'}).status==403
     finally:low.close()

@@ -1,5 +1,6 @@
 mod accounts;
 mod session_cleanup;
+mod passkeys;
 mod admin;
 mod core;
 mod directory;
@@ -114,6 +115,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&mut *tx)
         .await?;
+    sqlx::raw_sql(include_str!("passkeys.sql"))
+        .execute(&mut *tx)
+        .await?;
     sqlx::raw_sql(include_str!("group_directory.sql"))
         .execute(&mut *tx)
         .await?;
@@ -127,6 +131,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     samba_sid::migrate(&mut tx).await?;
     sqlx::raw_sql(include_str!("resource_login.sql")).execute(&mut *tx).await?;
     tx.commit().await?;
+    #[cfg(feature = "sso")]
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(8),federation::bootstrap_legacy_migration(&pool)).await,
+        Ok(Ok(()))
+    ) {
+        eprintln!("Legacy provider migration requires administrator attention; existing configuration is unchanged");
+    }
     let secret = env::var("LAB_BOOTSTRAP_TOKEN_FILE")
         .ok()
         .map(std::fs::read_to_string)
@@ -306,6 +317,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/admin/directory/preflight", post(directory::preflight))
         .route("/admin/directory/apply", post(directory::apply))
         .fallback(|| async { Error::missing() });
+    let api = api.merge(passkeys::routes());
     #[cfg(feature = "sso")]
     let api = api.merge(federation::routes());
     let api = api.with_state(s.clone()).merge(extensions::routes(&s));

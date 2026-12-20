@@ -74,6 +74,7 @@ http {
   default_type application/octet-stream;
   server_tokens off;
   access_log off;
+  log_format lab_sensitive_summary '\$request_id \$status \$request_time';
   absolute_redirect off;
   client_max_body_size 32m;
   client_body_temp_path "$tmp/lab-client-body";
@@ -114,6 +115,17 @@ SITE
   printf '%s\n' '    client_max_body_size 8k;' '    client_body_buffer_size 8k;' '    gzip off;'
   proxy "$strip" "$auth" '/api/v1/host/pam/' 46s
   printf '%s\n' '    }'
+  # Retain only per-request status and timing for the sensitive API endpoints.
+  for sensitive_path in /api/v1/auth/oidc/callback /api/v1/sso/legacy-application-check/start /api/v1/sso/legacy-application-check/finish; do
+    printf '    location = %s%s {\n' "$p" "$sensitive_path"
+    printf '%s\n' '    error_log /dev/null crit;' '    access_log /dev/stdout lab_sensitive_summary;'
+    if [ "$sensitive_path" != /api/v1/auth/oidc/callback ]; then
+      # Match the Rust body ceiling and avoid writing credentials to proxy temp files.
+      printf '%s\n' '    client_max_body_size 9000;' '    client_body_buffer_size 16k;' '    proxy_request_buffering off;'
+    fi
+    proxy "$strip" "$auth" "$sensitive_path"
+    printf '%s\n' '    }'
+  done
   # Allow backend S3 timeout/rollback to complete; normal API stays at 35s.
   # The admin probe performs PUT + GET + DELETE (45s budget each).
   for storage_route in storage_probe avatar download; do

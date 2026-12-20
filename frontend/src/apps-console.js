@@ -1,8 +1,7 @@
-import { api, button, esc, field, form, heading, id } from "./ui.js";
+import { api, button, esc, field, heading, id } from "./ui.js";
 import { allItems, displayGrid } from "./grid.js";
 import { apiUrl } from "./app-location.js";
 import "./apps-console.css";
-import { clientEditor } from "./client-editor.js";
 
 const protocols = [
   ["oidc", "OpenID Connect（OIDC）", "让用户登录应用"],
@@ -38,212 +37,83 @@ export async function appsPage(user) {
   );
 }
 
-function receipts(status) {
-  if (
-    !status ||
-    !Array.isArray(status.registration_receipts) ||
-    typeof status.gate_issued !== "boolean"
-  )
-    return "无法读取接入记录；请刷新后重试。";
-  const records = status.registration_receipts.flatMap((r) => {
-    const p = protocols.find(([code]) => code === r.protocol);
-    return p && typeof r.registered === "boolean"
-      ? [p[1] + (r.registered ? " 已代建" : " 代建待确认")]
-      : [];
-  });
-  if (status.imported_client) records.unshift(status.imported_client.imported === false ? "已注册到 Keycloak" : "已从群晖 SSO Server 导入");
-  return (
-    (records.length
-      ? records.join("；")
-      : "当前身份提供方暂无代建记录（手工导入不在此列）") +
-    "。权限检查令牌" +
-    (status.gate_issued ? "已签发" : "尚未签发") +
-    "。"
-  );
+function grantStatus(status) {
+  if (typeof status?.gate_issued !== "boolean")
+    return "无法读取令牌状态；请打开页面重试。";
+  return "权限检查令牌" + (status.gate_issued ? "已签发" : "尚未签发") +
+    "。这不表示应用已配置完成或能够登录。";
 }
 
-function setupGuide(protocol, broker) {
-  const base =
-    typeof broker?.issuer === "string" ? broker.issuer.replace(/\/$/, "") : "";
-  const issuer = base
-    ? '<div class="app-endpoint"><span>身份提供方（Issuer）</span><code>' +
-      esc(base) +
-      "</code></div>"
-    : "";
-  const endpoint = (label, path) =>
-    base
-      ? '<div class="app-endpoint"><span>' +
-        esc(label) +
-        "</span><code>" +
-        esc(base + path) +
-        "</code></div>"
-      : "";
-  const steps = (xs) =>
-    "<ol>" + xs.map((x) => "<li>" + x + "</li>").join("") + "</ol>";
-  const openidConfig = endpoint(
-    "OIDC 发现文档",
-    "/.well-known/openid-configuration",
-  );
+function setupGuide(protocol, settings) {
+  const issuer = settings?.enabled && typeof settings.issuer === "string"
+    ? '<div class="app-endpoint"><span>门户当前 OIDC 签发者（供参考）</span><code>' +
+      esc(settings.issuer) + "</code></div>" : "";
+  const steps = (heading, items) =>
+    "<h3>" + heading + "</h3><ol>" + items.map((x) => "<li>" + x + "</li>").join("") + "</ol>";
   if (protocol === "ldap")
-    return (
-      "<h3>已有 LDAP 目录怎么接？</h3>" +
-      steps([
-        "在 Keycloak 的「User federation」中添加 LDAP；使用受信任的 LDAPS 或 StartTLS，配置只读目录账号和用户搜索范围。",
-        "在身份提供方测试连接，用测试账号验证属性映射和登录。再让应用通过 OIDC 或 SAML 接入这个身份提供方。",
-        "这不是给旧应用的 LDAP 服务端点。只接受 LDAP bind 的应用不能在这里注册；门户不会下发通用绑定凭据。",
-      ])
-    );
+    return steps("已有 LDAP 目录怎么接？", [
+      "在所用身份提供方配置 LDAP 目录联邦。用受信 CA 校验 LDAPS 或 StartTLS，并限制目录账号和用户搜索范围。",
+      "用测试账号核对登录和属性映射；再按应用实际支持的 OIDC 或 SAML 手工接入。",
+      "门户不为第三方签发目录绑定账号；仅接受 LDAP bind 的应用不能在这里登记。",
+    ]);
   if (protocol === "saml")
-    return (
-      "<h3>配置 SAML 单点登录</h3>" +
-      steps([
-        "从应用的 SP 元数据复制精确的 ACS、Entity ID 和签名公认证书，仅填写公认证书。",
-        "将生成的客户端配置导入 Keycloak，或使用已启用的代建。在应用端导入并校验对应 realm 的 IdP 元数据与签名证书。",
-        "从应用发起登录，核对签名、有效期、受众和目标。使用签名断言中的 lab_subject 与应用权限检查对接。",
-      ]) +
-      endpoint(
-        "Keycloak 的 IdP 元数据（仅适用于 Keycloak realm）",
-        "/protocol/saml/descriptor",
-      )
-    );
+    return steps("配置 SAML 单点登录", [
+      "在支持 SAML 的外部身份提供方登记应用的精确 ACS、SP Entity ID 和签名公证书；不要提交私钥。",
+      "由应用从可信来源读取外部 IdP 元数据和公钥。门户不是 SAML 身份提供方，也不直接接受 SAML 登录。",
+      "从应用发起登录并验证签名、请求关联、受众、接收地址与时限。只使用从已验证断言取得、与门户已绑定的稳定身份做门禁检查；若与门户 OIDC 身份不同，需先明确映射。",
+    ]);
   if (protocol === "oauth2")
-    return (
-      "<h3>配置 API 授权</h3>" +
-      steps([
-        "填入客户端实际接收授权码的精确回调地址；使用授权码流程和 PKCE S256，不申请 openid scope。",
-        "将导出的配置导入 Keycloak，或使用代建。客户端密钥仅放在应用服务端，不能嵌入网页或移动端。",
-        "资源服务器通过受信任的令牌自省端点检查 active、受众和权限。纯 OAuth 不返回 ID token，也不能把 access token 当登录凭据。",
-      ]) +
-      issuer +
-      openidConfig
-    );
-  return (
-    "<h3>配置应用登录</h3>" +
-    steps([
-      "从应用的登录设置复制精确的回调地址（含路径），不要填门户自己的回调或通配符。",
-      "将客户端配置导入 Keycloak，或使用代建。在应用端填写 Issuer、客户端 ID 和密钥，使用带 openid scope 的授权码流程和 PKCE S256。",
-      "应用端验证 ID token 的签名、颁发方、受众、有效期与 nonce，再用已验证的 issuer 和 sub 检查资源权限。",
-    ]) +
-    issuer +
-    openidConfig
-  );
+    return steps("配置 API 授权", [
+      "到可信授权服务手工登记精确回调地址、应用凭据和权限。使用授权码与 S256 PKCE，不申请 openid scope。",
+      "资源服务端依据该提供方的可信端点验证令牌、受众和权限；客户端密钥不放浏览器。",
+      "纯 OAuth 2.0 不是登录协议。不要把 access token 当成 ID token 或未经验证的用户身份。",
+    ]);
+  return steps("配置应用登录", [
+    "在受信任的 OIDC 提供方手工登记应用。使用应用自己的精确回调地址，不使用门户回调或通配符。",
+    "在应用服务端配置该提供方的签发者、独立客户端 ID 和密钥；使用授权码、openid scope 和 S256 PKCE。",
+    "验证 ID token 的签名、签发者、受众、有效期与 nonce，然后使用已验证的 issuer 和 sub 检查本系统的应用权限。",
+  ]) + issuer;
 }
 
 export async function openAppSetup(resourceId, originButton, modal) {
   const row = originButton
     .closest("lab-data-grid")
     ?.rows?.find((v) => String(v.id) === String(resourceId));
-  let broker = null;
-  // The writable outputs still require backend-level, per-resource authorisation.
+  let settings = null;
   const d = modal(
     row?.name ? row.name + " · 接入配置" : "应用身份接入",
-    '<div class="app-setup"><section class="app-guide" data-imported-client hidden></section><details class="app-progress"><summary>查看接入记录</summary><p data-app-receipts>正在查询…</p>' +
-      "<p>可在应用端分别验证已授权和未授权账号的访问权限。</p></details>" +
-      form(
-        "app-sso-export",
-        '<input type="hidden" name="id" value="' +
-          esc(resourceId) +
-          '">' +
-          field("protocol", "接入协议", {
-            type: "select",
-            options: protocols.map(([code, label]) => [code, label]),
-          }) +
-          "<div data-app-inputs>" +
-          field("callback_url", "精确回调地址", {
-            type: "url",
-            required: true,
-            placeholder: "https://app.example.edu/auth/callback",
-          }) +
-          "<div data-app-saml hidden>" +
-          field("entity_id", "SAML 实体标识", {
-            placeholder: "https://app.example.edu/saml",
-          }) +
-          field("sp_certificate", "服务提供方签名公认证书（PEM）", {
-            type: "textarea",
-            help: "只填写 SP 公认证书，不要提供私钥。",
-          }) +
-          "</div></div>",
-        "生成注册配置",
-      ) +
+    '<div class="app-setup"><p class="muted">在外部身份提供方登记应用；本门户只管理资源授权，不创建或修改外部客户端。</p>' +
+      field("protocol", "接入协议", {
+        type: "select",
+        options: protocols.map(([code, label]) => [code, label]),
+      }) +
       '<section data-guide class="app-guide" aria-live="polite"></section>' +
+      '<details class="app-progress"><summary>查看接入记录</summary><p data-app-receipts>正在查询…</p>' +
+      "<p>请在应用端分别验证已授权、未授权、已撤权的账号。</p></details>" +
       '<details class="app-grant"><summary>授权检查与令牌</summary><p>先在用户或用户组管理中授予应用，再在应用服务端对受保护的请求进行检查。登录成功不等于获准使用。</p>' +
       '<div class="app-endpoint"><span>应用服务端请求（令牌只保存在服务端）</span><code>POST ' +
       esc(apiUrl("/sso/grants/check")) +
       "</code></div>" +
       "<p>携带仅限本应用的 Bearer 令牌，提交已验证身份的 issuer 和 subject。只有返回 200 且 allowed 为 true 才放行；拒绝或超时均不放行。</p>" +
-      button(
-        "app-gate-confirm",
-        "生成或轮换权限检查令牌",
-        "secondary",
-        'data-id="' + esc(resourceId) + '"',
-      ) +
+      button("app-gate-confirm", "生成或轮换权限检查令牌", "secondary",
+        'data-id="' + esc(resourceId) + '"') +
       "</details></div>",
   );
-  const f = d.querySelector("form"),
-    p = f.elements.protocol,
-    inputs = f.querySelector("[data-app-inputs]"),
-    saml = f.querySelector("[data-app-saml]"),
-    actions = f.querySelector(".form-actions"),
-    cb = f.elements.callback_url;
+  const p = d.querySelector('select[name="protocol"]');
+  const guide = d.querySelector("[data-guide]");
+  const grant = d.querySelector(".app-grant");
   const update = () => {
-    const ldap = p.value === "ldap",
-      isSaml = p.value === "saml";
-    inputs.hidden = actions.hidden = ldap;
-    cb.disabled = ldap;
-    cb.placeholder = isSaml
-      ? "https://app.example.edu/saml/acs"
-      : "https://app.example.edu/auth/callback";
-    cb.labels[0].firstChild.textContent = isSaml
-      ? "精确回调地址（SAML ACS）"
-      : "精确回调地址";
-    saml.hidden = !isSaml;
-    saml.querySelectorAll("input, textarea").forEach((el) => {
-      el.disabled = !isSaml;
-      el.required = isSaml;
-    });
-    d.querySelector("[data-guide]").innerHTML = setupGuide(p.value, broker);
-    d.querySelector(".app-grant").hidden = ldap;
-    for (const el of actions.querySelectorAll("button")) el.disabled = ldap;
+    guide.innerHTML = setupGuide(p.value, settings);
+    grant.hidden = p.value === "ldap";
   };
   p.addEventListener("change", update);
-  f.addEventListener("submit", (e) => {
-    if (p.value === "ldap") {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-  });
   update();
-  // A grid refresh may replace the clicked row while requests are in flight. Show the
-  // wizard immediately; update this particular form only if it is still open.
-  const [settings, status] = await Promise.all([
-    api("/admin/sso/broker").catch(() => null),
+  const [provider, status] = await Promise.all([
+    api("/admin/sso/config").catch(() => null),
     api("/admin/sso/apps/" + id(resourceId) + "/status").catch(() => null),
   ]);
-  if (!f.isConnected || !d.open) return;
-  broker = settings;
-  d.querySelector("[data-app-receipts]").textContent = receipts(status);
-  const client = status?.imported_client;
-  if (client) {
-    const info = d.querySelector("[data-imported-client]");
-    void clientEditor(info, resourceId, client, updated => {
-      cb.value = updated.callbacks[0];
-      if (updated.protocol === "saml") f.elements.entity_id.value = updated.client_id;
-    });
-    p.value = client.protocol;
-    cb.value = client.callback_url;
-    if (client.protocol === "saml") f.elements.entity_id.value = client.client_id;
-    const create = document.createElement("details");
-    create.innerHTML = "<summary>另建客户端配置</summary>";
-    f.before(create);
-    create.append(f, d.querySelector("[data-guide]"));
-  }
-  if (!client && status?.client_management && row?.active !== false)
-    actions.insertAdjacentHTML("beforeend",
-      '<button type="submit" class="secondary" data-intent="managed">创建并管理客户端</button>');
-  else if (broker?.enabled && !status?.client_management)
-    actions.insertAdjacentHTML(
-      "beforeend",
-      '<button type="submit" class="secondary" data-intent="register">直接注册到 Keycloak</button>',
-    );
+  if (!p.isConnected || !d.open) return;
+  settings = provider;
+  d.querySelector("[data-app-receipts]").textContent = grantStatus(status);
   update();
 }
