@@ -1,6 +1,7 @@
 import { actorLabel, actionLabel, targetLabel } from "./audit.js";
 import { pageSize, pager, updatePager } from "./pagination.js";
-import { api, arr, esc, button, badge, empty, icon } from "./ui.js";
+import { personCell } from "./person-cell.js";
+import { api, arr, esc, button, badge, empty, icon, levels } from "./ui.js";
 const col = (key, label, opt = {}) => ({ key, label, ...opt }),
   opts = (o) => Object.entries(o),
   lookup = (o, k) => o[k] || k;
@@ -45,15 +46,19 @@ const defs = {
   users: {
     path: "/admin/users",
     cols: [
-      al.real,
+      col("real_name", "真实姓名", {
+        fmt: (v, o) => personCell(v || o.username, null, o.id, o.has_avatar),
+      }),
       al.username,
-      al.role,
-      al.state,
-      col("effective_shell","登录 Shell"),
-      col("uid_number","UID",{numeric:true}),
-      col("gid_number","GID",{numeric:true}),
-      col("expires_on", "过期日期", { date: true }),
+      col("student_level", "学生类别", {
+        options: levels.filter(([key]) => key),
+        fmt: (v) => esc(levels.find(([key]) => key === v)?.[1] || "—"),
+      }),
       al.dept,
+      al.lab,
+      al.state,
+      col("uid_number","UID",{numeric:true}),
+      col("expires_on", "过期日期", { date: true }),
       al.num,
       al.year,
       al.email,
@@ -544,7 +549,7 @@ export class DataGrid extends HTMLElement {
                       (o[c.key] == null
                         ? c.key === "expires_on" && o[c.key] === null
                           ? "不限期"
-                          : ["groups","audit"].includes(this.dataset.kind) && c.fmt
+                          : (["groups","audit"].includes(this.dataset.kind) || c.key === "real_name") && c.fmt
                             ? c.fmt(o[c.key], o)
                             : "—"
                         : c.fmt

@@ -68,6 +68,12 @@ import { notificationKeys, wireStorage } from "./service-settings.js";
 import { canVisitAdmin, managerLanding, isGlobalAdmin, isLabAdmin } from "./roles.js";
 const app = document.getElementById("app"),
   dialog = document.getElementById("modal");
+document.addEventListener("load", (event) => {
+  if (event.target.matches?.(".user-name-cell img")) {
+    event.target.classList.add("loaded");
+  }
+}, true);
+
 let user = null,
   seq = 0,
   tab = "general",
@@ -235,6 +241,15 @@ async function render() {
     }
     if (now !== seq) return;
     mountPage(out);
+    const portraits = app.querySelectorAll(".profile-entry .monogram, [data-profile-avatar]");
+    if (portraits.length && user?.has_avatar !== false) {
+      const portrait = new Image();
+      portrait.alt = "";
+      portrait.onload = () => portraits.forEach((node) => {
+        if (node.isConnected) node.replaceChildren(portrait.cloneNode());
+      });
+      portrait.src = apiUrl("/me/avatar");
+    }
     document.title = (names[path] || "工作台") + " · 实验室资源中心";
     wireStorage(app);
     wireHomeTemplate(app);
@@ -248,6 +263,7 @@ async function render() {
         });
       },
       () => {
+        user.has_avatar = true;
         flash("头像已保存");
         render();
       },
@@ -336,16 +352,6 @@ async function wireCapabilities(now) {
 }
 async function wireProfile(now) {
   const fetched = Promise.allSettled([api("/me/options"), api("/me/ssh-keys")]);
-  const avatar = app.querySelector("[data-profile-avatar]");
-  if (avatar) {
-    const im = document.createElement("img");
-    im.width = im.height = 58;
-    im.alt = "当前头像";
-    im.onload = () => {
-      if (avatar.isConnected) avatar.append(im);
-    };
-    im.src = apiUrl("/me/avatar?v=" + Date.now());
-  }
   const [opt, keys] = await fetched;
   if (now !== seq) return;
   const old = app.querySelector("form[data-f=profile]");

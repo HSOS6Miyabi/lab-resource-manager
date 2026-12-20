@@ -251,3 +251,33 @@
 .profile-panel form + .notice {
   margin-block-start: 16px;
 }
+
+.user-name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.user-name-cell .monogram {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  background: var(--active);
+  color: var(--accent-ink);
+  font-size: 14px;
+}
+.user-name-cell .monogram, .profile-entry .monogram {
+  position: relative;
+  overflow: hidden;
+}
+.user-name-cell img, .profile-entry .monogram img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.user-name-cell img { opacity: 0; }
+.user-name-cell img.loaded { opacity: 1; }
+.user-name-cell small { display: block; color: var(--muted); font-weight: 400; margin-top: 2px; }

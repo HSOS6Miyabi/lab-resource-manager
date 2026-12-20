@@ -262,7 +262,11 @@ pub async fn administrator(s: &App, h: &HeaderMap) -> Result<i64, Error> {
 }
 pub async fn user_json(s: &App, id: i64) -> Result<Value, Error> {
     Ok(
-        sqlx::query_scalar("SELECT to_jsonb(p) FROM public_users p WHERE id=$1")
+        sqlx::query_scalar(if cfg!(feature = "services") {
+            "SELECT to_jsonb(p)||jsonb_build_object('has_avatar',EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=p.id)) FROM public_users p WHERE id=$1"
+        } else {
+            "SELECT to_jsonb(p) FROM public_users p WHERE id=$1"
+        })
             .bind(id)
             .fetch_one(&s.pool)
             .await?,

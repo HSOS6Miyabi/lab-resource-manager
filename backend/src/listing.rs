@@ -63,6 +63,7 @@ const UF: &[&str] = &[
     "uid_number",
     "gid_number",
     "effective_shell",
+    "lab_name",
     "department_id",
     "department_name",
 ];
@@ -74,9 +75,15 @@ impl Dataset {
  Self::Departments=>("departments","to_jsonb(t)",&["id","name","description","created_at"]),
  Self::Apps=>("applications","to_jsonb(t)",AF),Self::MyApps=>("applications","to_jsonb(t)-'decided_by'",AF),
 
- Self::Users=>("public_users","to_jsonb(t)",UF),Self::Groups=>("(SELECT g.*,i.gid_number AS directory_gid,coalesce(i.gid_number,g.posix_gid) AS effective_gid FROM public_resource_groups g LEFT JOIN directory_group_imports i ON i.group_id=g.id)","to_jsonb(t)||jsonb_build_object('user_ids',ARRAY(SELECT user_id FROM group_members m WHERE m.group_id=t.id ORDER BY user_id),'resource_ids',ARRAY(SELECT resource_id FROM group_grants g WHERE g.group_id=t.id ORDER BY resource_id))",&["id","name","description","department_id","department_name","posix_gid"]),
+ Self::Users=>("(SELECT u.*,l.name AS lab_name FROM public_users u LEFT JOIN labs l ON l.id=u.lab_id)",
+ #[cfg(feature = "services")]
+ "to_jsonb(t)||jsonb_build_object('has_avatar',EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=t.id))",
+ #[cfg(not(feature = "services"))]
+ "to_jsonb(t)",UF),Self::Groups=>("(SELECT g.*,i.gid_number AS directory_gid,coalesce(i.gid_number,g.posix_gid) AS effective_gid FROM public_resource_groups g LEFT JOIN directory_group_imports i ON i.group_id=g.id)","to_jsonb(t)||jsonb_build_object('user_ids',ARRAY(SELECT user_id FROM group_members m WHERE m.group_id=t.id ORDER BY user_id),'resource_ids',ARRAY(SELECT resource_id FROM group_grants g WHERE g.group_id=t.id ORDER BY resource_id))",&["id","name","description","department_id","department_name","posix_gid"]),
  Self::Resources|Self::MyResources=>("public_resources","to_jsonb(t)",RF),Self::Labs=>("labs","to_jsonb(t)",&["id","name","active","department_id","department_name"]),
- Self::Audit=>("audit","to_jsonb(t)",&["id","occurred_at","actor_id","action","target","department_id","actor_display","actor_name","actor_username","action_label","target_name","target_kind","department_name"])}
+ Self::Audit=>("audit",if cfg!(feature="services") {
+   "to_jsonb(t)||jsonb_build_object('actor_has_avatar', t.actor_username IS NOT NULL AND EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=t.actor_id))"
+ } else { "to_jsonb(t)" },&["id","occurred_at","actor_id","action","target","department_id","actor_display","actor_name","actor_username","action_label","target_name","target_kind","department_name"])}
     }
     // Only call this after the field was checked against spec's static whitelist.
     fn col(self, k: &str) -> String {
@@ -272,7 +279,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
             "description",
             "target",
             "effective_shell", "actor_display", "actor_name", "actor_username", "action_label", "target_name", "target_kind",
-            "department_name",
+            "department_name", "lab_name",
         ]
         .contains(&field)
         {

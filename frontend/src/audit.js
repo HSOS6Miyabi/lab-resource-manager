@@ -1,9 +1,9 @@
+import { personCell } from "./person-cell.js";
 import { esc } from "./ui.js";
 
 export function actorLabel(_, row) {
   const { actor_name: name, actor_username: account, actor_id: id } = row;
-  if (name && account && name !== account)
-    return esc(name) + ' <span class="audit-account">' + esc(account) + "</span>";
+  if (name || account) return personCell(name, account, id, row.actor_has_avatar);
   return esc(name || account || (id == null ? "未记录操作人" : "账号 #" + id));
 }
 export function actionLabel(_, row) {

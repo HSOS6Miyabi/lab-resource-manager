@@ -3,6 +3,11 @@
 mod account;
 mod application_mail;
 mod media;
+
+/// The caller must authorize access to the target user's profile.
+pub async fn authorized_avatar(s: &ServiceState, user_id: i64) -> Response {
+    media::avatar_for(s, user_id).await.into_response()
+}
 use crate::{
     BlobKey, Mailer, NotificationPrefs, ServiceError, SmtpConfig, StorageConfig, Store, Template,
     DEFAULT_MAX_BLOB, MAX_AVATAR_BYTES,

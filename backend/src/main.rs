@@ -329,6 +329,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/admin/directory/preflight", post(directory::preflight))
         .route("/admin/directory/apply", post(directory::apply))
         .fallback(|| async { Error::missing() });
+    #[cfg(feature = "services")]
+    let api = api.route("/admin/users/{id}/avatar", get(admin::user_avatar));
     let api = api.merge(passkeys::routes());
     #[cfg(feature = "sso")]
     let api = api.merge(federation::routes());

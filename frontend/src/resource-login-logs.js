@@ -1,3 +1,4 @@
+import { personCell } from "./person-cell.js";
 import { pageSize, pager, updatePager } from "./pagination.js";
 import { api, esc, field, form, heading, empty as emptyState, icon } from "./ui.js";
 
@@ -189,7 +190,7 @@ function searchControls(admin) {
     '<form class="login-log-filter-form"><div class="grid-tools">' +
     field("q", "搜索日志", {
       type: "search",
-      placeholder: admin ? "用户名或资源名称" : "资源名称",
+      placeholder: admin ? "姓名、用户名或资源名称" : "资源名称",
       attrs: 'maxlength="100" autocomplete="off"',
     }) +
     field("from", "起始时间", {
@@ -253,6 +254,8 @@ function timestamp(value) {
 
 function cell(key, row) {
   switch (key) {
+    case "username":
+      return row.user_id ? personCell(row.real_name, row.username, row.user_id, row.has_avatar) : esc(row.username || empty);
     case "occurred_at":
       return timestamp(row.occurred_at);
     case "resource_name":

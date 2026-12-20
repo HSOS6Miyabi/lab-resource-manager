@@ -297,6 +297,14 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(mut v): J) -> 
     if directory.is_none(){crate::directory::provision_if_configured(&s, id, &p, Some(&pw)).await;}
     Ok(Json(user_json(&s, id).await?))
 }
+#[cfg(feature = "services")]
+pub async fn user_avatar(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> Result<axum::response::Response, Error> {
+    if actor(&s, &h).await?.0 != id {
+        let _ = user_detail(State(s.clone()), h, Path(id)).await?;
+    }
+    Ok(lab_services::api::authorized_avatar(&s.svc, id).await)
+}
+
 pub async fn user_detail(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
     let scope = management_scope(&s, &h).await?;
     let j:Value=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('group_ids',ARRAY(SELECT m.group_id FROM group_members m JOIN resource_groups g ON g.id=m.group_id WHERE m.user_id=p.id AND ($2::bigint IS NULL OR g.department_id=$2)),'resource_ids',ARRAY(SELECT resource_id FROM user_grants WHERE user_id=p.id)) FROM public_users p WHERE p.id=$1 AND ($2::bigint IS NULL OR p.department_id=$2) AND ($3::bigint IS NULL OR (p.lab_id=$3 AND p.role='member' AND p.state<>'deleted' AND EXISTS(SELECT 1 FROM users admin JOIN labs l ON l.id=admin.lab_id AND l.department_id=admin.department_id AND l.active WHERE admin.id=$4 AND admin.role='lab_admin' AND admin.lab_id=$3 AND admin.department_id=$2 AND admin.state='active' AND (admin.expires_on IS NULL OR admin.expires_on>=(now() AT TIME ZONE 'UTC')::date))))").bind(id).bind(scope.department()).bind(scope.lab()).bind(scope.actor()).fetch_one(&s.pool).await?;

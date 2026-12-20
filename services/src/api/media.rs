@@ -208,8 +208,12 @@ pub(super) async fn avatar_get(
     x: Option<Extension<Actor>>,
 ) -> A<Response> {
     let a = actor(x)?;
+    avatar_for(&s, a.user_id).await
+}
+
+pub(super) async fn avatar_for(s: &ServiceState, id: i64) -> A<Response> {
     let row = sqlx::query("SELECT id,profile_id FROM service_objects WHERE owner_user=$1")
-        .bind(a.user_id)
+        .bind(id)
         .fetch_optional(&s.pool)
         .await?
         .ok_or_else(missing)?;

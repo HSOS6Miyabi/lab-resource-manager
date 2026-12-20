@@ -365,7 +365,9 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
         query
             .push(" AND (strpos(lower(coalesce(e.username,'')),lower(")
             .push_bind(value.clone())
-            .push("))>0 OR strpos(lower(e.resource_name),lower(")
+            .push("))>0 OR EXISTS(SELECT 1 FROM users person WHERE person.id=e.user_id AND strpos(lower(person.real_name),lower(")
+            .push_bind(value.clone())
+            .push("))>0) OR strpos(lower(e.resource_name),lower(")
             .push_bind(value.clone())
             .push("))>0)");
     }
@@ -374,6 +376,10 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
       .push(") SELECT jsonb_build_object('items',COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
             'id',e.id,'occurred_at',e.occurred_at,'user_id',e.user_id,'username',e.username,
+            'real_name',(SELECT person.real_name FROM users person WHERE person.id=e.user_id),
+            'has_avatar',").push(if cfg!(feature="services") {
+                "EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=e.user_id)"
+            } else { "false" }).push(",
             'resource_id',e.resource_id,'resource_name',e.resource_name,'resource_kind',e.resource_kind,
             'source',e.source,'kind',e.kind,'result',e.result,'service',e.service,'source_ip',host(e.source_ip))
              ORDER BY p.sort_key").push(order).push(",p.id DESC)
