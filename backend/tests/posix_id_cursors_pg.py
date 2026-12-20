@@ -10,7 +10,7 @@ import socket
 import subprocess
 import tempfile
 
-MAX = 4294967294
+MAX = 2_000_000_000
 
 @contextlib.contextmanager
 def owned_workspace():
@@ -92,7 +92,7 @@ def run(args):
                             "-v", "ON_ERROR_STOP=1"]
                     result = command(call, input=sql.encode("utf-8"))
                     if expect_error:
-                        assert result.returncode != 0, "late account failure unexpectedly committed"
+                        assert result.returncode != 0, "expected rejected SQL but transaction succeeded"
                         return result.stderr.decode("utf-8", "replace")
                     return must(result, "fixture SQL", reveal=True)
 
@@ -108,16 +108,18 @@ def run(args):
                 migrate = (root / "posix_ids.sql").read_text(encoding="utf-8")
                 query("BEGIN;\n" + pre + "\nCOMMIT;")
                 query("""INSERT INTO directory_groups(gid_number,name)
-                              VALUES (23000,'imported-group'),(32000,'lab-u-35000');
+                              VALUES (23000,'imported-group'),(32000,'lab-u-35000'),(3500000000,'historic-high-group');
                          INSERT INTO users(username,real_name,uid_number,gid_number,state,migrated)
                               VALUES ('legacy-import','imported fixture',21000,23000,'active',true),
-                                     ('deleted-member','retired fixture',21001,23001,'deleted',false);
+                                     ('deleted-member','retired fixture',21001,23001,'deleted',false),
+                                     ('historic-high','historic beyond NSS ceiling',3000000000,3500000000,'active',true);
                          SELECT nextval('lab_uid_numbers') FROM generate_series(1,3);""")
                 snapshot = query("SELECT username||':'||uid_number||':'||gid_number||':'||state FROM users ORDER BY id;")
                 query("BEGIN;\n" + migrate + "\nCOMMIT;")
                 assert query("SELECT next_uid||':'||next_gid FROM read_lab_posix_cursors();") == "1000003:1000003"
                 assert query("SELECT username||':'||uid_number||':'||gid_number||':'||state FROM users ORDER BY id;") == snapshot
                 assert query("SELECT last_value FROM lab_uid_numbers;") == "1000002"
+                assert query("SELECT count(*) FROM lab_posix_used_numbers WHERE number IN (3000000000,3500000000);") == "2"
                 print("PASS upgrade preserves legacy counters and imported/deleted rows")
 
                 def endpoints(uid, gid):
@@ -185,6 +187,9 @@ def run(args):
                 query("UPDATE users SET uid_number=41000,gid_number=23000 WHERE username='private-new';"
                       "DELETE FROM directory_groups WHERE gid_number=25000;")
                 assert endpoints(24000, 25000) == "24019:25018"
+                assert "invalid POSIX cursor" in query(f"SELECT * FROM set_lab_posix_cursors({MAX+1},{MAX});", True)
+                assert "invalid POSIX cursor" in query(f"SELECT * FROM set_lab_posix_cursors({MAX},{MAX+1});", True)
+                assert read() == "24019:25018"
                 assert endpoints(MAX, MAX) == f"{MAX}:{MAX}"
                 assert create("terminal-user") == f"{MAX}:{MAX}"
                 assert read() == "-:-"
@@ -192,7 +197,8 @@ def run(args):
                 assert read() == "-:-"
                 assert endpoints(60000, 60000) == "60000:60000"
                 assert create("same-number-different-namespaces") == "60000:60000"
-                print("PASS retired numbers, upper bound and all-or-nothing exhausted settings")
+                assert query("SELECT uid_number||':'||gid_number FROM users WHERE username='historic-high';") == "3000000000:3500000000"
+                print("PASS 2B native ceiling, hard rejection above it, preserved high imports and atomic exhaustion")
             finally:
                 if ours():
                     stop = subprocess.run([tool("pg_ctl"), "stop", "-w", "-m", "fast",

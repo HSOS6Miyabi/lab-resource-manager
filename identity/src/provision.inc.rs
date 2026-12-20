@@ -18,6 +18,12 @@ fn one(s:&str)->std::collections::HashSet<String>{std::iter::once(s.to_string())
 fn attrs(v:Vec<(&str,Vec<String>)>)->Vec<(String,std::collections::HashSet<String>)>{v.into_iter().map(|(k,v)|(k.to_string(),v.into_iter().collect())).collect()}
 fn vs(v:&[&str])->Vec<String>{v.iter().map(|s|s.to_string()).collect()}
 enum ProvError{Unconfigured,Conflict,Invalid,Down,Partial}
+fn valid_provision_ids(uid:u32,gid:u32,minimum_uid:u32,maximum_uid:u32)->bool{
+ let allowed=1000..=2_000_000_000;
+ // 65534 is the unprivileged overflow identity, not an allocatable private ID.
+ allowed.contains(&uid)&&allowed.contains(&gid)&&uid!=65534&&gid!=65534
+   &&(minimum_uid..=maximum_uid).contains(&uid)
+}
 async fn prov_ldap(c:&Config,p:&Provision)->Result<Value,ProvError>{
  use ldap3::{Scope,SearchEntry,Mod};
  let id=match &p.id{Value::String(s) if valid_id(s)=>s.clone(),Value::Number(n) if n.is_u64()=>n.to_string(),_=>return Err(ProvError::Invalid)};
@@ -27,7 +33,7 @@ async fn prov_ldap(c:&Config,p:&Provision)->Result<Value,ProvError>{
  if !safe_new_home(&home,&p.username,&allowed){return Err(ProvError::Invalid)}
  let minimum=env::var("LAB_IDENTITY_PROVISION_UID_MIN").ok().and_then(|x|x.parse::<u32>().ok()).unwrap_or(10000).max(1000);
  let maximum=env::var("LAB_IDENTITY_PROVISION_UID_MAX").ok().and_then(|x|x.parse::<u32>().ok()).unwrap_or(2_000_000_000);
- if p.uid_number<minimum||p.uid_number>maximum||p.gid_number!=p.uid_number{return Err(ProvError::Invalid)}
+ if !valid_provision_ids(p.uid_number,p.gid_number,minimum,maximum){return Err(ProvError::Invalid)}
  let shells=env::var("LAB_IDENTITY_ALLOWED_SHELLS").unwrap_or_else(|_|"/bin/sh,/bin/bash".into());
  if !p.shell.starts_with('/')||p.shell.contains("..")||!shells.split(',').any(|x|x==p.shell){return Err(ProvError::Invalid)}
  let service=env::var("LAB_IDENTITY_PROVISION_DN").map_err(|_|ProvError::Unconfigured)?;
@@ -86,5 +92,28 @@ async fn provision(State(s):State<S>,h:HeaderMap,Json(p):Json<Provision>)->Respo
   Ok(Err(ProvError::Unconfigured))=>err(StatusCode::SERVICE_UNAVAILABLE,"provisioning_not_configured"),
   Ok(Err(ProvError::Down))=>err(StatusCode::SERVICE_UNAVAILABLE,"directory_unavailable"),
   _=>err(StatusCode::SERVICE_UNAVAILABLE,"provision_incomplete_reconcile"),
+ }
+}
+
+#[cfg(test)]
+mod provision_ids_tests{
+ use super::valid_provision_ids;
+ #[test]
+ fn private_gid_is_independent_of_uid_and_its_site_bounds(){
+   assert!(valid_provision_ids(16032,9000,10000,17000));
+   assert!(valid_provision_ids(16032,2_000_000_000,10000,17000));
+   assert!(valid_provision_ids(16032,16032,10000,17000));
+   assert!(!valid_provision_ids(9999,9000,10000,17000));
+   assert!(!valid_provision_ids(17001,9000,10000,17000));
+   assert!(!valid_provision_ids(16032,9000,17000,10000));
+ }
+ #[test]
+ fn both_ids_stay_inside_the_hard_range_and_exclude_overflow(){
+   for id in [0,999,65534,2_000_000_001,u32::MAX]{
+     assert!(!valid_provision_ids(id,16032,0,u32::MAX));
+     assert!(!valid_provision_ids(16032,id,0,u32::MAX));
+   }
+   assert!(valid_provision_ids(1000,2_000_000_000,1000,u32::MAX));
+   assert!(valid_provision_ids(2_000_000_000,1000,1000,u32::MAX));
  }
 }

@@ -88,6 +88,9 @@ def main():
   private(tmp/'main.token',token.encode());private(tmp/'recovery.token',recoverytoken.encode())
   private(tmp/'synthetic-member-password',uidpw.encode())
   env['LAB_IDENTITY_PROVISION_PASSWORD_FILE']=str(provfile);env['LAB_IDENTITY_PROVISION_DN']=prov_dn
+  env.update(LAB_IDENTITY_PROVISION_UID_MIN='10000', LAB_IDENTITY_PROVISION_UID_MAX='2000000000',
+             LAB_IDENTITY_USERS_DN='cn=users,'+SFX, LAB_IDENTITY_GROUPS_DN='cn=groups,'+SFX,
+             LAB_IDENTITY_ALLOWED_HOME_ROOTS='/home', LAB_IDENTITY_ALLOWED_SHELLS='/bin/sh')
   if a.bind_test_bin: env.pop('LAB_IDENTITY_SOCKET')
   server=subprocess.Popen([str(a.sidecar)],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE);stack.callback(reap,server)
   for i in range(80):
@@ -139,6 +142,43 @@ def main():
      values.setdefault(name.lower(),[]).append(val)
    assert values.get(b'dn')==[dn.encode()],'exact fixture entry expected'
    return values
+  # The UID must satisfy the site policy; the separately allocated managed
+  # primary GID need not satisfy the UID-only floor. Exercise the actual UDS.
+  verified_split_provision=[]
+  if not a.bind_test_bin:
+   def provision(values):return get('/v1/provision','POST',values,token,tmp/'ipc/auth.sock')
+   user={'id':'synthetic-split-ids','username':'splitids','uid_number':16032,'gid_number':9000,
+         'real_name':'Split IDs','email':'splitids@example.invalid','shell':'/bin/sh',
+         'initial_password':secrets.token_urlsafe(24)}
+   changed_password=secrets.token_urlsafe(24)
+   udn='uid=splitids,cn=users,'+SFX
+   gdn='cn=lab-u-9000,cn=groups,'+SFX
+   created=expect(provision(user),200,'separate_UID_and_primary_GID')
+   assert created['idempotent'] is False and created['primary_group']=={'name':'lab-u-9000','gid_number':9000}
+   before_u=attributes(udn,'uidNumber','gidNumber','description')
+   before_g=attributes(gdn,'cn','gidNumber','description','memberUid')
+   assert before_u[b'uidnumber']==[b'16032'] and before_u[b'gidnumber']==[b'9000']
+   assert before_u[b'description']==[b'LabResourceManager:id=synthetic-split-ids:active']
+   assert before_g[b'cn']==[b'lab-u-9000'] and before_g[b'gidnumber']==[b'9000']
+   assert before_g[b'description']==[b'LabResourceManager:id=synthetic-split-ids'] and b'memberuid' not in before_g
+   retry=expect(provision(dict(user,initial_password=changed_password)),200,'separate_IDs_idempotent')
+   assert retry['idempotent'] is True and retry['primary_group']==created['primary_group']
+   expect(bs('splitids',user['initial_password']),200,'idempotent_provision_preserves_original_password')
+   expect(bs('splitids',changed_password),401,'retry_does_not_reset_password')
+   outside=attributes('cn=research,cn=groups,'+SFX,'gidNumber','description','memberUid')
+   for name,uid,gid in [('sameuid',16032,9001),('sameprivategid',16033,9000),('externalgid',16034,14000)]:
+    reply=expect(provision(dict(user,id='synthetic-'+name,username=name,uid_number=uid,gid_number=gid)),409,'allocated_UID_or_GID_is_not_reused')
+    assert reply['error']=='identity_collision'
+   for uid,gid in [(9999,9002),(16035,999),(16036,65534),(16037,2_000_000_001)]:
+    reply=expect(provision(dict(user,uid_number=uid,gid_number=gid)),422,'hard_range_and_site_UID_policy')
+    assert reply['error']=='invalid_provision_request'
+   assert attributes(udn,'uidNumber','gidNumber','description')==before_u
+   assert attributes(gdn,'cn','gidNumber','description','memberUid')==before_g
+   assert attributes('cn=research,cn=groups,'+SFX,'gidNumber','description','memberUid')==outside
+   refused=check_run([str(bindir/'ldapsearch'),'-LLL','-x','-H',uri,'-D',admin,'-y',str(cred),
+                      '-b',SFX,'(|(uid=sameuid)(uid=sameprivategid)(uid=externalgid)(cn=lab-u-9001))','1.1'],env=ev)
+   assert not refused.strip(),'a rejected provisioning request must not leave any LDAP entry'
+   verified_split_provision=['distinctPrivateUIDGID','privateGroupOwnershipAndExternalGroupConflict','separateIDRetryNoPasswordReset','privateIDBounds']
   alice=attributes('uid=alice,cn=users,'+SFX,'uidNumber','gidNumber',
                    'sambaSID','sambaPrimaryGroupSID','sambaNTPassword')
   assert alice[b'uidnumber']==[b'14001'] and alice[b'gidnumber']==[b'14000']
@@ -160,5 +200,5 @@ def main():
   assert domain[b'sambasid']==[b'S-1-5-21-111-222-333'] and domain[b'sambanextrid']==[b'3001']
   assert {full[0].rsplit(b'-',1)[0] for full in (alice[b'sambasid'],bo[b'sambasid'], research[b'sambasid'])}==set(domain[b'sambasid'])
 
-  print(json.dumps({'ok':True,'slapd':'real-loopback-LDAPS','schema':'Debian OpenLDAP POSIX + upstream Samba','added_entries':4,'identities':2,'preserved':['uid','uidNumber','gidNumber','primaryGroup','memberUid','sambaDomain name, SID and next RID provenance','Samba account sambaSID','Samba group sambaSID / sambaGroupType','sambaPrimaryGroupSID matches Samba group','missing sambaPrimaryGroupSID stays missing','opaque_sambaNTPassword'],'credential_transport':('direct-handler-only; UDS not exercised' if a.bind_test_bin else 'UDS end-to-end'),'passed':['bearerAuth','boundedSourceID','sourceSealMismatch','preflightSchemaFailure','transactionAndReadback','oneShotPlan','unixOnlyPasswordEndpoint','originalPasswordBind','uniformInvalidCredentials','ownerPasswordModify','invalidatedOldPassword','delegatedPOSIXProvision','idempotentNoReset','unrelatedIdConflict']+(['profileReadback','keyBaselineMismatchPreservesKeys','wrongUidRejected','dedicatedRecoveryBearer','mailRecoveryLDAPRebind','nativeRfc5805Txn','nativeLiveDnAndUidConflict'] if a.bind_test_bin else []),'not_exercised':['Synology DSM','SMB logon','Windows RDP','Linux sshd session']},separators=(',',':')))
+  print(json.dumps({'ok':True,'slapd':'real-loopback-LDAPS','schema':'Debian OpenLDAP POSIX + upstream Samba','added_entries':4,'identities':2,'preserved':['uid','uidNumber','gidNumber','primaryGroup','memberUid','sambaDomain name, SID and next RID provenance','Samba account sambaSID','Samba group sambaSID / sambaGroupType','sambaPrimaryGroupSID matches Samba group','missing sambaPrimaryGroupSID stays missing','opaque_sambaNTPassword'],'credential_transport':('direct-handler-only; UDS not exercised' if a.bind_test_bin else 'UDS end-to-end'),'passed':['bearerAuth','boundedSourceID','sourceSealMismatch','preflightSchemaFailure','transactionAndReadback','oneShotPlan','unixOnlyPasswordEndpoint','originalPasswordBind','uniformInvalidCredentials','ownerPasswordModify','invalidatedOldPassword']+verified_split_provision+(['delegatedPOSIXProvision','idempotentNoReset','unrelatedIdConflict'] if a.bind_test_bin else [])+(['profileReadback','keyBaselineMismatchPreservesKeys','wrongUidRejected','dedicatedRecoveryBearer','mailRecoveryLDAPRebind','nativeRfc5805Txn','nativeLiveDnAndUidConflict'] if a.bind_test_bin else []),'not_exercised':['Synology DSM','SMB logon','Windows RDP','Linux sshd session']},separators=(',',':')))
 if __name__=='__main__':main()

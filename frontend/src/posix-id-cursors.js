@@ -3,7 +3,8 @@ import { api } from "./ui.js";
 import "./posix-id-cursors.css";
 
 const endpoint = "/admin/settings/posix-id-cursors";
-const min = 1000, max = 4294967294;
+const min = 1000, max = 2_000_000_000;
+const rangeText = "请输入 1,000 至 2,000,000,000 之间的整数。";
 const keys = ["next_uid", "next_gid"];
 const labels = { next_uid: "UID", next_gid: "GID" };
 
@@ -30,7 +31,8 @@ const markup =
   '<section class="stack" aria-labelledby="posix-id-cursors-heading">' +
   '<div><div class="eyebrow">Linux 账户与目录</div><h3 id="posix-id-cursors-heading">下一个自动分配的 UID / GID</h3></div>' +
   '<p class="muted">UID 用于新 Linux 用户，GID 用于新建的 Linux 组。设置的号码已使用或保留时，系统会向上逐号查找，保存后显示实际可用的号码。</p>' +
-  '<p class="muted">默认从 1,000,000 开始。这里只核对系统和目录登记的编号，请避开各服务器本地账号使用的 UID/GID 区间。</p>' +
+  '<p class="muted">可设置 1,000 至 2,000,000,000 之间的整数，默认从 1,000,000 开始。这里只核对系统和目录登记的编号，请避开各服务器本地账号使用的 UID/GID 区间。</p>' +
+  '<p class="muted">若 LDAP 对新用户 UID 有更严限制（默认下限 10,000），请同时遵守目录的限制。已有或已导入的编号不变。</p>' +
   '<p class="muted">这不是 Samba SID/RID，也不是数据库内部编号。不会更改已有或导入的账号、组或编号。只有创建成功才推进对应编号；失败或复用已有组不会消耗编号。</p>' +
   '<p class="muted" data-posix-current>正在读取当前可用编号…</p>' +
   '<form data-posix-form novalidate><div class="posix-id-inputs">' +
@@ -115,7 +117,7 @@ class PosixIdCursors extends HTMLElement {
       status.textContent = "";
       const request = Object.fromEntries(keys.map((key) => [key, parseField(inputs[key].value)]));
       for (const key of keys)
-        issue(key, request[key] === null ? "请输入 1000 至 4294967294 之间的整数。" : "");
+        issue(key, request[key] === null ? rangeText : "");
       const invalid = keys.find((key) => request[key] === null);
       if (invalid) { inputs[invalid].focus(); return; }
       busy = true;
@@ -133,6 +135,7 @@ class PosixIdCursors extends HTMLElement {
         if (!alive()) return;
         failure(e?.code === "posix_id_exhausted" ? "至少一个编号范围已无可用号。本次没有保存任何更改。" :
           e?.status === 403 ? "没有更改分配编号的权限。" :
+          e?.status === 422 && e?.code === "invalid" ? "服务器未接受分配编号。" + rangeText + "已保留你填写的值。" :
           "未能确认保存结果。已保留你填写的值，可重新读取当前设置。");
       } finally {
         busy = false;

@@ -5,7 +5,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 const MIN_ID: i64 = 1000;
-const MAX_ID: i64 = u32::MAX as i64 - 1;
+// The Linux NSS publisher and reader both enforce this ceiling
+// for UID and primary GID (identity/src/nss_wire.rs::system_id).
+const MAX_ID: i64 = 2_000_000_000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,7 +43,7 @@ pub async fn put(State(s): State<App>, h: HeaderMap, Json(q): Json<CursorInput>)
         return Err(Error::forbidden());
     }
     if !(MIN_ID..=MAX_ID).contains(&q.next_uid) || !(MIN_ID..=MAX_ID).contains(&q.next_gid) {
-        return Err(Error::bad("POSIX UID 和 GID 必须是 1000 至 4294967294 的整数"));
+        return Err(Error::bad("自动分配的 POSIX UID 和 GID 必须是 1000 至 2000000000 的整数"));
     }
 
     let mut tx = s.pool.begin().await?;
