@@ -2,8 +2,16 @@
 ARG QA_BASE=kenvix/lab-resource-manager:latest
 FROM ${QA_BASE}
 USER root
+# The LDAPS fixture needs only the official Debian Samba schema, not a Samba daemon.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server openssh-client sshpass python3 \
- && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
+ && schema_tmp="$(mktemp -d)" \
+ && chown _apt "$schema_tmp" \
+ && (cd "$schema_tmp" && apt-get download samba \
+     && set -- ./samba_*.deb && test "$#" -eq 1 && test -f "$1" \
+     && dpkg-deb --fsys-tarfile "$1" | tar -xOf - ./usr/share/doc/samba/examples/LDAP/samba.schema > samba.schema \
+     && test -s samba.schema \
+     && install -D -m 0644 samba.schema /usr/share/doc/samba/examples/LDAP/samba.schema) \
+ && rm -rf "$schema_tmp" /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
  && groupadd -g 10992 lab-policy && useradd -u 10992 -g lab-policy -M -s /usr/sbin/nologin lab-policy \
  && install -m 0644 /usr/local/share/lab/moepam-tty.sh /etc/profile.d/moepam-tty.sh \
  && install -d /usr/libexec \
