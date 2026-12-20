@@ -257,7 +257,11 @@ if sys.argv[3]:
            "sort":"occurred_at","order":"asc","q":"Range Window",**from_to}
     admin_logs="/admin/resource-login-logs"
     mine_logs="/me/resource-login-logs"
-    assert log_view(admin_logs,{"filter.id":inserted[1]})["total"] == 0
+    # IDs of portal projections and positive resource receipts are separate
+    # sequences and the existing UI ID filter searches both absolute values.
+    default_read=log_view(admin_logs,{"filter.id":inserted[1],"filter.source":"oidc"})
+    assert default_read["total"] == 0, "a historical OIDC receipt slipped into the seven-day default"
+    assert dt.datetime.fromisoformat(default_read["time_range"]["from"]) > anchor
     public=log_view(admin_logs,props)
     assert public["total"] == 2 and [row["id"] for row in public["items"]]==inserted[1:3]
     assert log_view(admin_logs,dict(props,page=2,page_size=1))["items"][0]["id"]==inserted[2]
