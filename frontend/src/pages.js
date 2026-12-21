@@ -422,8 +422,13 @@ export async function memberPage(path, u) {
       displayGrid("memberApps") +
       "</section>"
     );
+  // Presentation only: keep the original resource and renewal routes intact.
+  const term = accountTermStatus(u.expires_on);
   return (
-    portalLanding(false, link("renew", "申请延期", "secondary") + '<span class="portal-expiry">账号期限：<strong>' + esc(termLabel(u.expires_on)) + '</strong></span>') +
+    portalLanding(false, link("renew", "申请延期", "secondary") +
+      '<span class="portal-expiry">账号期限：<strong>' + esc(term.label) +
+      '</strong> · ' + esc(term.status) +
+      '<small>按 UTC 日期显示，实际状态以服务端为准。</small></span>') +
     (u.suggest_password_change
       ? '<div class="notice">迁移账号建议自行设置新密码，不影响登录。 ' +
         link("profile", "前往设置", "ghost") +
