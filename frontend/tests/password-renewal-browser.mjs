@@ -55,6 +55,10 @@ try {
       else if(path==="/public/mail-capabilities")json={password_reset:false,email_verification:false};
       else if(!signedIn){status=401;json={error:{message:"登录已失效"}};}
       else if(required){protectedRequests++;status=403;json={error:{code:"password_change_required",message:"需要更新密码"}};}
+      if(status===200&&method==="GET"&&path==="/me/resources"){
+        const q=new URL(req.url()).searchParams;
+        json={...json,page:Number(q.get("page")||1),page_size:Number(q.get("page_size")||25)};
+      }
       await route.fulfill({status,json});
     });
     async function login(p) {
