@@ -262,7 +262,7 @@ async fn manage_authority(
 async fn locked_user(tx: &mut Tx<'_>, id: i64, epoch: i64) -> Result<bool, Error> {
     Ok(sqlx::query_scalar::<_, i64>(
         "SELECT id FROM users WHERE id=$1 AND auth_epoch=$2 AND state='active'
-        AND (expires_on IS NULL OR expires_on >= (now() AT TIME ZONE 'UTC')::date) FOR UPDATE",
+        AND (expires_on IS NULL OR expires_on >= (now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM portal_local_password_status pp WHERE pp.id=users.id AND pp.password_change_required) FOR UPDATE",
     )
     .bind(id)
     .bind(epoch)
@@ -475,7 +475,7 @@ async fn finish_login(
       WHERE user_id=$2 AND rp_id=$3 AND credential_id=$4")
         .bind(serde_json::to_value(key).map_err(|_|Error::internal())?).bind(id).bind(&rp).bind(raw_id).bind(observed)
         .execute(&mut *tx).await?;
-    let user = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(p) FROM public_users p WHERE id=$1")
+    let user = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(p)||COALESCE((SELECT to_jsonb(pw)-'id' FROM portal_local_password_status pw WHERE pw.id=p.id),jsonb_build_object('password_change_required',false,'password_expires_at',NULL,'password_change_reason',NULL)) FROM public_users p WHERE id=$1")
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;

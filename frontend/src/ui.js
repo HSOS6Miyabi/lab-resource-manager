@@ -255,6 +255,11 @@ export async function api(path, opt = {}) {
     );
     e.status = res.status;
     e.code = data?.error?.code;
+    if (
+      e.status === 403 &&
+      e.code === "password_change_required" &&
+      typeof window !== "undefined"
+    ) window.dispatchEvent(new Event("lab:password-change-required"));
     throw e;
   }
   return data ?? {};

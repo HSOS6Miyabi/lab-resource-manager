@@ -277,7 +277,14 @@ pub async fn provision_if_configured(
     let Ok(mut tx) = s.pool.begin().await else {
         return "pending";
     };
-    let next=sqlx::query_scalar::<_,Value>("UPDATE users u SET directory_state='pending',directory_retry_at=now()+interval '5 minutes' WHERE id=$1 AND password_hash=$2 AND NOT migrated AND NOT directory_managed AND state='active' AND uid_number IS NOT NULL AND (directory_retry_at IS NULL OR directory_retry_at<now()) RETURNING jsonb_build_object('id',u.id,'username',u.username,'uid_number',u.uid_number,'gid_number',u.gid_number,'real_name',u.real_name,'email',u.email,'home_directory',u.home_directory,'shell',COALESCE(u.shell,(SELECT default_shell FROM settings WHERE id=1)))").bind(id).bind(phc).fetch_optional(&mut *tx).await;
+    // Preserve the local policy authority until LDAP's corresponding policy is verified.
+    // Serialize global policy activation with this credential-source transition.
+    match sqlx::query_scalar::<_,bool>("SELECT password_max_age_days IS NULL FROM settings WHERE id=1 FOR SHARE").fetch_one(&mut *tx).await {
+        Ok(true)=>{},
+        Ok(false)=>return "policy_transfer_required",
+        Err(_)=>return "pending",
+    }
+    let next=sqlx::query_scalar::<_,Value>("UPDATE users u SET directory_state='pending',directory_retry_at=now()+interval '5 minutes' WHERE id=$1 AND password_hash=$2 AND NOT migrated AND NOT directory_managed AND NOT password_force_change AND password_age_override_days IS NULL AND state='active' AND uid_number IS NOT NULL AND (directory_retry_at IS NULL OR directory_retry_at<now()) RETURNING jsonb_build_object('id',u.id,'username',u.username,'uid_number',u.uid_number,'gid_number',u.gid_number,'real_name',u.real_name,'email',u.email,'home_directory',u.home_directory,'shell',COALESCE(u.shell,(SELECT default_shell FROM settings WHERE id=1)))").bind(id).bind(phc).fetch_optional(&mut *tx).await;
     let Ok(Some(mut body)) = next else {
         return "unchanged";
     };

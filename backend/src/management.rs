@@ -10,7 +10,7 @@ pub async fn check_actor(tx: &mut Tx<'_>, scope: ManagementScope) -> Result<(), 
     } else {
         "admin"
     };
-    let a:Option<i64>=sqlx::query_scalar("SELECT id FROM users WHERE id=$1 AND role=$2 AND lab_membership(role,department_id) IS NOT DISTINCT FROM $3 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date) FOR SHARE").bind(scope.actor()).bind(expected).bind(scope.department()).fetch_optional(&mut **tx).await?;
+    let a:Option<i64>=sqlx::query_scalar("SELECT id FROM users WHERE id=$1 AND role=$2 AND lab_membership(role,department_id) IS NOT DISTINCT FROM $3 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM portal_local_password_status pp WHERE pp.id=users.id AND pp.password_change_required) FOR SHARE").bind(scope.actor()).bind(expected).bind(scope.department()).fetch_optional(&mut **tx).await?;
     if a.is_none() {
         return Err(Error::forbidden());
     }
