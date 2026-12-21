@@ -87,6 +87,7 @@ import email
 import email.policy
 import http.cookiejar
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -367,6 +368,56 @@ if sys.argv[3]:
     assert preserved==[str(test_key),broken,True,True,True,0,1]
     print("PASS: original queued object metadata survived actual additive SQL on PostgreSQL; immediate eligibility and repeated migration preserve one trigger.")
 
+    if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        # Only the authenticated synthetic admin and newly created fixture user.
+        username = "passwordpolicyci"
+        fixture_passwords = ["Aa9!" + secrets.token_urlsafe(18) for _ in range(3)]
+        old_password, new_password, newest_password = fixture_passwords
+        term = (dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=90)).isoformat()
+        policy_member = int(api("/admin/users", {"username":username,"real_name":"Synthetic Password Policy",
+            "email":"passwordpolicyci@example.invalid","password":old_password,
+            "department_id":department,"lab_id":lab,"expires_on":term})["id"])
+        config = "/admin/settings/password-policy"
+        member_policy = f"/admin/users/{policy_member}/password-policy"
+        assert api(config)["password_max_age_days"] is None
+        state = api(member_policy)
+        assert state["policy_authority"] == "local" and state["password_force_change"] is False
+        first, second = anonymous(), anonymous()
+        def policy_login(opener, password):
+            result=api("/auth/login",{"username":username,"password":password},opener=opener)
+            assert result["expires_on"] == term
+            return result
+        def expected_status(path, status, opener, code=None):
+            try:
+                api(path, opener=opener)
+            except urllib.error.HTTPError as exc:
+                assert exc.code == status
+                if code is not None: assert json.load(exc)["error"]["code"] == code
+            else:
+                raise AssertionError("Synthetic password-policy response differed from expected status")
+        for opener in (first, second):
+            assert policy_login(opener, old_password)["password_change_required"] is False
+        api(member_policy,{"password_force_change":True,"password_age_override_days":None},method="PUT")
+        assert api("/me",opener=first)["password_change_reason"] == "required"
+        expected_status("/me/resources",403,first,"password_change_required")
+        assert api("/me/password",{"current_password":old_password,"new_password":new_password},opener=first)["ok"]
+        for opener in (first,second): expected_status("/me",401,opener)
+        assert policy_login(first,new_password)["password_change_required"] is False
+        assert api(member_policy)["password_force_change"] is False
+        api(config,{"password_max_age_days":1},method="PUT")
+        fixture_sql(f"UPDATE users SET password_last_changed_at=statement_timestamp()-interval '24 hours' WHERE id={policy_member} AND username='passwordpolicyci'")
+        state=api("/me",opener=first)
+        assert state["password_change_required"] is True and state["password_change_reason"] == "expired"
+        assert state["password_expires_at"] and state["expires_on"] == term
+        assert api("/me/password",{"current_password":new_password,"new_password":newest_password},opener=first)["ok"]
+        assert policy_login(first,newest_password)["password_change_required"] is False
+        api(member_policy,{"password_force_change":False,"password_age_override_days":0},method="PUT")
+        fixture_sql(f"UPDATE users SET password_last_changed_at=statement_timestamp()-interval '24 hours' WHERE id={policy_member} AND username='passwordpolicyci'")
+        assert api("/me",opener=first)["password_change_required"] is False
+        api(config,{"password_max_age_days":None},method="PUT")
+        assert api(f"/admin/users/{policy_member}")["expires_on"] == term
+        print("PASS: actual portal synthetic local password policy, explicit force, current session state, verified self-change, prior sessions invalidated, age expiry, exemption and account term preserved.")
+
 PY
 
 if [[ -n "$capture" ]]; then
@@ -383,6 +434,7 @@ fi
 # This supplemental check deliberately does not run on any publishing invocation.
 if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
   bash "$root/e2e/timescale_runtime_gate.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)" "$("${compose[@]}" ps -q api)"
+  bash "$root/e2e/password_policy_native_gate.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)"
   bash "$root/e2e/provider_continuity.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)" "$expected"
   bash "$root/e2e/provider_payload_bytes.sh" "$root" "$project" "$("${compose[@]}" ps -q postgres)" "$expected"
 fi
