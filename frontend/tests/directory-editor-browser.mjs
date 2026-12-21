@@ -78,9 +78,9 @@ try {
     else if (path === "/me") body = { id: 1, username: "fixture_admin", real_name: "示例管理员", role: "admin", department_id: null };
     else if (path === "/admin/settings") body = { shells: ["/bin/bash", "/bin/sh"], default_shell: "/bin/bash", directory_create: true, default_gid: 1000001 };
     else if (path === "/admin/departments") body = items([{ id: 10, name: "成像部门" }]);
-    else if (path === "/admin/groups") body = items([group]);
+    else if (path === "/admin/groups") body = { ...items([group]), page: Number(new URL(request.url()).searchParams.get("page") || 1), page_size: Number(new URL(request.url()).searchParams.get("page_size") || 25) };
     else if (path === "/admin/labs") body = items([{ id: 11, name: "成像课题组", department_id: 10, active: true }]);
-    else if (path === "/admin/users") body = items([user]);
+    else if (path === "/admin/users") body = { ...items([user]), page: Number(new URL(request.url()).searchParams.get("page") || 1), page_size: Number(new URL(request.url()).searchParams.get("page_size") || 25) };
     else if (path === "/admin/users/21") body = user;
     else if (path === "/admin/directory/groups") body = items([{ name: "成像目录组", gid: 2001 }, { name: "信号目录组", gid: 2002 }]);
     else if (path === "/admin/directory/groups/2001") body = groupData;

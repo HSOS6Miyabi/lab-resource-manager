@@ -100,6 +100,10 @@ try {
           }
         }
       }
+      if (endpoint === "/admin/applications" && req.method() === "GET") {
+        const q = new URL(req.url()).searchParams;
+        body = { ...body, page: Number(q.get("page") || 1), page_size: Number(q.get("page_size") || 25) };
+      }
       await r.fulfill({ status, json: body });
     });
     await page.goto(base + "/#/admin/settings");

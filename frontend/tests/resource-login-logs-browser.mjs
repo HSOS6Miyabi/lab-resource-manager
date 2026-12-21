@@ -142,6 +142,9 @@ try {
         }
         body = { days };
       }
+      if (method === "GET" && ["/me/resources","/admin/applications"].includes(endpoint)) {
+        body = { ...body, page: Number(url.searchParams.get("page") || 1), page_size: Number(url.searchParams.get("page_size") || 25) };
+      }
       await r.fulfill({ status, json: body });
     });
     if (role === "member") {

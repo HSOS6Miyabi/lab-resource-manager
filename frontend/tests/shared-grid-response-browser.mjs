@@ -1,10 +1,12 @@
 // Ordinary management pagination response checks, using only local synthetic fixtures.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { resolve, extname, sep } from "node:path";
 import { chromium } from "playwright";
 const dist = resolve(process.env.APP_DIST || "dist");
+const out = resolve(process.env.SCREENSHOT_DIR || "test-output/shared-grid-response");
+await mkdir(out,{recursive:true});
 const mime = {".html":"text/html",".js":"text/javascript",".css":"text/css",".svg":"image/svg+xml",".woff2":"font/woff2",".webp":"image/webp",".png":"image/png"};
 const server = createServer(async (req,res) => {
   try {
@@ -62,8 +64,10 @@ try {
       for(const next of ["invalid","badmeta","failed"]){
         await refresh(next);assert.equal(await count.innerText(),"加载失败");assert.equal(await warning.isVisible(),true);assert.equal(await rows.innerText(),"");assert.equal(await grid.locator(".grid-pager").isVisible(),false);
         if(next!=="failed")assert.match(await warning.innerText(),/未取得有效的列表数据/);
+        if(kind==="users"&&next==="invalid")await p.screenshot({path:resolve(out,width+"-invalid.png"),animations:"disabled"});
       }
       await refresh("recover");assert.match(await count.innerText(),/共 26 条/);assert.equal(await warning.isVisible(),false);assert.equal(await grid.locator("tbody tr").count(),25);
+      if(kind==="users")await p.screenshot({path:resolve(out,width+"-recovered.png"),animations:"disabled"});
       const prev=p.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==="/api/v1"+path&&u.searchParams.get("page")==="2"});
       await grid.getByRole("button",{name:"下一页"}).click();await prev;await settled();assert.equal(await grid.locator("tbody tr").count(),1);assert.match(await rows.innerText(),/Fixture-row-26/);
       const first=p.waitForResponse(r=>{const u=new URL(r.url());return u.pathname==="/api/v1"+path&&u.searchParams.get("page")==="1"});
