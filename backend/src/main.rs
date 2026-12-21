@@ -1,4 +1,5 @@
 mod accounts;
+mod password_policy;
 mod session_cleanup;
 mod passkeys;
 mod admin;
@@ -132,6 +133,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::raw_sql(include_str!("schema.sql"))
         .execute(&mut *tx)
         .await?;
+    sqlx::raw_sql(include_str!("password_policy.sql")).execute(&mut *tx).await?;
     sqlx::raw_sql(include_str!("resource_catalog_index.sql"))
         .execute(&mut *tx)
         .await?;
@@ -306,6 +308,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/applications", post(accounts::apply))
         .route("/me", get(accounts::me).patch(accounts::profile))
         .route("/me/password", post(accounts::password))
+        .route("/admin/settings/password-policy", get(password_policy::read_global).put(password_policy::write_global))
+        .route("/admin/users/{id}/password-policy", get(password_policy::read_user).put(password_policy::write_user))
         .route("/me/resources", get(listing::member_resources))
         .route("/me/applications", get(listing::member_apps))
         .route("/me/renewals", post(accounts::renew))

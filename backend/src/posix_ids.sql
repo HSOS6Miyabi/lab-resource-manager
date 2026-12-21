@@ -136,6 +136,27 @@ BEGIN
 END;
 $$;
 
+-- Automatic UID only, for the already scoped department approval transaction.
+-- Do not call allocate_lab_posix_number from that path: its exclusive graph
+-- lock would upgrade the held shared lock. Keep its legacy contract unchanged.
+CREATE OR REPLACE FUNCTION allocate_lab_department_uid()
+RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE
+    wanted bigint;
+    n bigint;
+BEGIN
+    PERFORM pg_advisory_xact_lock_shared(6810379);
+    SELECT uid_next INTO STRICT wanted FROM lab_posix_cursors WHERE id=1 FOR UPDATE;
+    n := next_lab_posix_number('uid', wanted);
+    IF n IS NULL THEN
+        RETURN NULL;
+    END IF;
+    PERFORM remember_lab_posix_number('uid', n);
+    UPDATE lab_posix_cursors SET uid_next=next_lab_posix_number('uid', n + 1) WHERE id=1;
+    RETURN n;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION read_lab_posix_cursors()
 RETURNS TABLE(next_uid bigint, next_gid bigint) LANGUAGE sql STABLE AS $$
     SELECT next_lab_posix_number('uid', uid_next), next_lab_posix_number('gid', gid_next)

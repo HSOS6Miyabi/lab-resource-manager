@@ -233,7 +233,7 @@ pub(super) async fn reset(State(s): State<ServiceState>, Json(mut v): Json<Reset
     let row=sqlx::query("DELETE FROM service_tokens WHERE digest=$1 AND until>now() AND purpose='reset' RETURNING user_id,address").bind(d).fetch_optional(&mut *tx).await?.ok_or_else(bad)?;
     let uid = row.get::<i64, _>("user_id");
     let a = row.get::<String, _>("address");
-    let result=sqlx::query("UPDATE users SET password_hash=$2,password_changed=true WHERE id=$1 AND email=$3 AND email_verified AND NOT migrated AND NOT directory_managed AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)").bind(uid).bind(ph).bind(&a).execute(&mut *tx).await?;
+    let result=sqlx::query("UPDATE users SET password_hash=$2,password_changed=true,password_force_change=false WHERE id=$1 AND email=$3 AND email_verified AND NOT migrated AND NOT directory_managed AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)").bind(uid).bind(ph).bind(&a).execute(&mut *tx).await?;
     if result.rows_affected() != 1 {
         return Err(bad());
     }

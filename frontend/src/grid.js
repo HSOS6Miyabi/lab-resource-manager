@@ -85,8 +85,8 @@ const defs = {
     cols: [
       al.id,
       col("department_name", "所属部门", {
-        fmt: (v,o) => esc(v) + (o.url ? '<input class="invite-url" data-invite-link readonly aria-label="邀请链接" value="' +
-          esc(appendPrefill(invitationUrl(o.url), o.suggestions || {}).href) + '">' : ""),
+        fmt: (v,o) => esc(v) + (o.url ? '<div class="field invite-link-field"><input type="text" class="invite-url" name="invitation_link" data-invite-link readonly aria-label="邀请链接" spellcheck="false" autocomplete="off" value="' +
+          esc(appendPrefill(invitationUrl(o.url), o.suggestions || {}).href) + '"></div>' : ""),
       }),
       col("uses","已使用次数",{numeric:true}),
       col("created_at", "创建时间", { fmt: dateFmt }),
@@ -255,7 +255,7 @@ function rowActions(k, o, readonly, labAdmin) {
       button("app-record", "编辑应用", "secondary", at)
     );
   if (k === "invitations")
-    return (o.url ? button("copy-invitation", "复制链接", "secondary", at) : "") +
+    return (o.url ? button("copy-invitation", "复制链接", "secondary", at + (o.status === "expired" ? ' data-invite-expired' : "")) : "") +
       button("invite-revoke", o.status === "active" ? "撤销邀请" : "删除", "danger", at);
   if (k === "departments")
     return (
@@ -589,6 +589,11 @@ export class DataGrid extends HTMLElement {
       if (this.dataset.kind === "audit") checkLogTimeOrder(url);
       const d = await api(this.def.path + "?" + url);
       if (token !== this.generation || !this.isConnected) return;
+      if (this.dataset.kind === "audit" && (
+        !Array.isArray(d?.items) || !Number.isSafeInteger(d.total) || d.total < 0 ||
+        !Number.isSafeInteger(d.page) || d.page < 1 ||
+        !Number.isSafeInteger(d.page_size) || d.page_size < 1
+      )) throw Error("未取得有效的日志数据，请刷新重试。");
       let rows = arr(d).map((o) => ({ ...o.snapshot, ...o }));
       this.rows = rows;
       const total = Number(d.total ?? rows.length),
@@ -613,7 +618,7 @@ export class DataGrid extends HTMLElement {
                       (o[c.key] == null
                         ? c.key === "expires_on" && o[c.key] === null
                           ? "不限期"
-                          : (["groups","audit"].includes(this.dataset.kind) || c.key === "real_name") && c.fmt
+                          : (["groups","audit"].includes(this.dataset.kind) || c.key === "real_name" || (this.dataset.kind === "invitations" && c.key === "expires_at" && o[c.key] === null)) && c.fmt
                             ? c.fmt(o[c.key], o)
                             : "—"
                         : c.fmt

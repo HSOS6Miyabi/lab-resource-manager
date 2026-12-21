@@ -8,7 +8,7 @@ use serde_json::Value;
 
 pub async fn lock_actor(tx: &mut Tx<'_>, who: i64, dept: i64, lab: i64) -> Result<(), Error> {
     let allowed: Option<i64> = sqlx::query_scalar(
-        "SELECT u.id FROM users u JOIN labs l ON l.id=u.lab_id AND l.department_id=u.department_id AND l.active WHERE u.id=$1 AND u.department_id=$2 AND u.lab_id=$3 AND u.role='lab_admin' AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) FOR SHARE OF u,l")
+        "SELECT u.id FROM users u JOIN labs l ON l.id=u.lab_id AND l.department_id=u.department_id AND l.active WHERE u.id=$1 AND u.department_id=$2 AND u.lab_id=$3 AND u.role='lab_admin' AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required) FOR SHARE OF u,l")
         .bind(who).bind(dept).bind(lab).fetch_optional(&mut **tx).await?;
     if allowed.is_none() {
         return Err(Error::forbidden());

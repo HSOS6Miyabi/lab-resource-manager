@@ -2,19 +2,18 @@ use crate::core::*;
 use axum::{
     extract::{Request, State},
     middleware::{self, Next},
-    response::Response,
+    response::{IntoResponse,Response},
     Router,
 };
 #[cfg(feature = "services")]
 async fn session_extension(State(s): State<App>, mut req: Request, next: Next) -> Response {
     let account = if req.uri().path().ends_with("/me/email") {
-        session_actor(&s, req.headers()).await.map(|(id,role,_)|(id,role))
+        session_actor(&s, req.headers()).await.and_then(|(id,role,_,password_pending)| if password_pending {Err(crate::password_policy::required_error())} else {Ok((id,role))})
     } else { actor(&s,req.headers()).await };
-    if let Ok((id, role)) = account {
-        req.extensions_mut().insert(lab_services::api::Actor {
-            user_id: id,
-            is_admin: role == "admin",
-        });
+    match account {
+        Ok((id,role)) => { req.extensions_mut().insert(lab_services::api::Actor {user_id:id,is_admin:role=="admin"}); }
+        Err(e) if e.1=="password_change_required" && !["/auth/verify-email","/auth/forgot-password","/auth/reset-password","/public/mail-capabilities"].iter().any(|p|req.uri().path().ends_with(*p)) => return e.into_response(),
+        _ => {} // Existing public recovery endpoints remain anonymous and independently verified.
     }
     next.run(req).await
 }

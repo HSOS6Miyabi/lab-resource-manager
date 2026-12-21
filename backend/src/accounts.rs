@@ -179,7 +179,7 @@ pub async fn logout(
     Ok(r)
 }
 pub async fn me(State(s): State<App>, h: HeaderMap) -> R {
-    let (id, _, _) = session_actor(&s, &h).await?;
+    let (id, _, _, _) = session_actor(&s, &h).await?;
     Ok(Json(user_json(&s, id).await?))
 }
 pub async fn profile(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
@@ -229,11 +229,14 @@ pub async fn check_shell<'a>(s: &App, v: &'a Value) -> Result<Option<&'a str>, E
     }
 }
 pub async fn password(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
-    let (id, _) = actor(&s, &h).await?;
+    // An authenticated restricted portal session may only complete its own password change.
+    let (id, _, email_pending, password_pending) = session_actor(&s, &h).await?;
+    if email_pending && !password_pending { return Err(Error::forbidden()); }
     throttle(&s, format!("pw:{id}"), 15, 900)?;
     let old = secret(&v, "current_password")?;
     let p = secret(&v, "new_password")?;
     check_pass(p)?;
+    if old==p { return Err(Error::bad("新密码必须与当前密码不同")); }
     let (current, migrated, username): (Option<String>, bool, String) = sqlx::query_as(
         "SELECT password_hash,(migrated OR directory_managed),username FROM users WHERE id=$1",
     )
@@ -261,7 +264,7 @@ pub async fn password(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let new = hash(&s, p.into()).await?;
     let mut tx = s.pool.begin().await?;
     let n = sqlx::query(
-        "UPDATE users SET password_hash=$1,password_changed=true WHERE id=$2 AND password_hash=$3",
+        "UPDATE users SET password_hash=$1,password_changed=true,password_force_change=false WHERE id=$2 AND password_hash=$3 AND NOT migrated AND NOT directory_managed AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)",
     )
     .bind(new)
     .bind(id)

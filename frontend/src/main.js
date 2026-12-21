@@ -1,5 +1,8 @@
 import { userChanges } from "./user-form.js";
 import { directoryDialog } from "./directory-editor.js";
+import {globalPasswordPolicyEndpoint,userPasswordPolicyEndpoint,
+  globalPasswordPolicyPayload,userPasswordPolicyPayload,globalPasswordPolicyPanel,userPasswordPolicyPanel
+} from "./password-policy-admin.js";
 import { auditDetails } from "./audit.js";
 import "./style.css";
 import "./account-term.css";
@@ -17,6 +20,13 @@ import "./grid.css";
 import "./portal-design.css";
 import "./profile-settings.css";
 import { wireLoginPasskeys, wireProfilePasskeys } from "./passkeys.js";
+import {
+  needsPasswordRenewal,
+  isPasswordRenewalError,
+  passwordRenewalPage,
+  passwordRenewalPayload,
+  createPasswordRenewalRecovery,
+} from "./password-renewal.js";
 import {
   api,
   arr,
@@ -161,9 +171,48 @@ function mountPage(markup) {
 }
 
 let passkeyPage;
+
+function mountPasswordRenewal() {
+  mountPage(passwordRenewalPage(user));
+  document.title = "设置新密码 · 实验室资源中心";
+  window.scrollTo(0, 0);
+  app.querySelector("#main")?.focus({ preventScroll: true });
+}
+
+// The authoritative status is re-read once per current account and page.
+const refreshPasswordRenewal = createPasswordRenewalRecovery({
+  snapshot: () => ({ seq, user }),
+  readUser: async () => currentUser(await api("/me")),
+  onRequired: (fresh) => {
+    user = fresh;
+    return render();
+  },
+  onChanged: () => {
+    user = null;
+    go("login");
+  },
+  onError: (error) => {
+    user = null;
+    if (error.status === 401) {
+      go("login");
+      return;
+    }
+    mountPage(authShell(
+      heading("ACCOUNT SECURITY", "暂时无法确认账号状态", "请重新加载或退出后登录。") +
+      button("reload", "重新加载", "primary") +
+      button("logout", "退出登录", "secondary"),
+    ));
+    app.querySelector("#main")?.focus({ preventScroll: true });
+  },
+});
+
+window.addEventListener("lab:password-change-required", () => {
+  if (!needsPasswordRenewal(user)) void refreshPasswordRenewal();
+});
+
 function finishLogin() {
   const flow = q.get("flow");
-  if (user?.verification_required) return render();
+  if (needsPasswordRenewal(user) || user?.verification_required) return render();
   if (path === "login" && /^[a-f0-9-]{36}$/.test(flow)) {
     location.replace("/realms/lab/resume/" + flow);
     return;
@@ -201,6 +250,10 @@ async function render() {
       }
     }
     if (now !== seq) return;
+    if (needsPasswordRenewal(user)) {
+      mountPasswordRenewal();
+      return;
+    }
     if (!path) {
       go(user ? managerLanding(user) : "login");
       return;
@@ -306,6 +359,10 @@ async function render() {
     }
   } catch (e) {
     if (now !== seq) return;
+    if (isPasswordRenewalError(e)) {
+      await refreshPasswordRenewal();
+      return;
+    }
     if (e.status === 401 && !authPaths.includes(path)) {
       user = null;
       go("login");
@@ -562,8 +619,9 @@ document.addEventListener("click", async (e) => {
     }
     if (a === "copy-invitation") {
       const input = b.closest("tr").querySelector("[data-invite-link]");
-      try { await navigator.clipboard.writeText(input.value); flash("邀请链接已复制"); }
-      catch { input.focus(); input.select(); flash("已选中链接，请手动复制"); }
+      const expired = b.hasAttribute("data-invite-expired");
+      try { await navigator.clipboard.writeText(input.value); flash(expired ? "链接已到期，已复制，仅供记录。" : "邀请链接已复制"); }
+      catch { input.focus(); input.select(); flash(expired ? "链接已到期，已选中，仅供记录；请手动复制。" : "已选中链接，请手动复制"); }
       return;
     }
     if (a === "reload") return render();
@@ -1041,6 +1099,17 @@ document.addEventListener("submit", async (e) => {
       flash("资料已保存");
       return render();
     }
+    if (a === "password-renewal") {
+      if (!needsPasswordRenewal(user)) throw Error("账号状态已变化，请重新登录。");
+      // The source application must be opened again; retain no flow token.
+      const fromApplication = path === "login" && /^[a-f0-9-]{36}$/.test(q.get("flow") || "");
+      await post("/me/password", passwordRenewalPayload(o));
+      f.reset();
+      user = null;
+      flash(fromApplication ? "密码已更新，请使用新密码从原应用重新发起登录。" : "密码已更新，请用新密码登录");
+      go("login");
+      return;
+    }
     if (a === "password") {
       await post("/me/password", o);
       f.reset();
@@ -1301,6 +1370,38 @@ document.addEventListener("submit", async (e) => {
       flash("绑定已解除");
       return render();
     }
+    if (a === "global-password-policy") {
+      if (!isGlobalAdmin(user)) throw Error("没有管理密码策略的权限。");
+      const panel=f.closest("[data-global-password-policy]");
+      await put(globalPasswordPolicyEndpoint,globalPasswordPolicyPayload(o));
+      let fresh;
+      try { fresh=await api(globalPasswordPolicyEndpoint); }
+      catch {
+        if (panel?.isConnected) panel.outerHTML=globalPasswordPolicyPanel({savedButUnread:true});
+        flash("本地密码策略已保存，请重新打开设置以确认状态");
+        return;
+      }
+      if (panel?.isConnected) panel.outerHTML=globalPasswordPolicyPanel(fresh);
+      flash("本地密码策略已保存");
+      return;
+    }
+    if (a === "user-password-policy") {
+      if (!isGlobalAdmin(user)) throw Error("没有管理密码策略的权限。");
+      const panel=f.closest("[data-user-password-policy]");
+      const uid=panel?.dataset.userPasswordPolicy;
+      const endpoint=userPasswordPolicyEndpoint(uid);
+      await put(endpoint,userPasswordPolicyPayload(o));
+      let fresh;
+      try { fresh=await api(endpoint); }
+      catch {
+        if (current() && panel?.isConnected) panel.outerHTML=userPasswordPolicyPanel(uid,{savedButUnread:true});
+        flash("账号密码策略已保存，请重新打开用户以确认状态");
+        return;
+      }
+      if (current() && panel?.isConnected) panel.outerHTML=userPasswordPolicyPanel(uid,fresh);
+      flash("账号密码策略已保存");
+      return;
+    }
     if (a === "general") {
       await patch("/admin/settings", {
         invite_email_policy: o.invite_email_policy,
@@ -1383,6 +1484,13 @@ document.addEventListener("submit", async (e) => {
     }
   } catch (ex) {
     if (!current()) return;
+    if (a === "password-renewal" && ex.status === 401) {
+      f.reset();
+      user = null;
+      flash("登录状态已失效，请重新登录");
+      go("login");
+      return;
+    }
     failure(f, ex);
     if (a === "approve" && ex.code === "username_taken") {
       const input = f.elements.username;
