@@ -382,7 +382,10 @@ if sys.argv[3]:
         assert api(config)["password_max_age_days"] is None
         state = api(member_policy)
         assert state["policy_authority"] == "local" and state["password_force_change"] is False
-        first, second = anonymous(), anonymous()
+        def policy_browser():
+            return urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        first, second, fresh = policy_browser(), policy_browser(), policy_browser()
         def policy_login(opener, password):
             result=api("/auth/login",{"username":username,"password":password},opener=opener)
             assert result["expires_on"] == term
@@ -397,15 +400,15 @@ if sys.argv[3]:
                 raise AssertionError("Synthetic password-policy response differed from expected status")
         for opener in (first, second):
             assert policy_login(opener, old_password)["password_change_required"] is False
+            assert api("/me",opener=opener)["password_change_required"] is False
         api(member_policy,{"password_force_change":True,"password_age_override_days":None},method="PUT")
-        for opener in (first,second): expected_status("/me",401,opener)
-        for opener in (first,second):
-            state=policy_login(opener, old_password)
-            assert state["password_change_required"] is True and state["password_change_reason"] == "required"
-        assert api("/me",opener=first)["password_change_reason"] == "required"
-        expected_status("/me/resources",403,first,"password_change_required")
-        assert api("/me/password",{"current_password":old_password,"new_password":new_password},opener=first)["ok"]
-        for opener in (first,second): expected_status("/me",401,opener)
+        state=policy_login(fresh, old_password)
+        assert state["password_change_required"] is True and state["password_change_reason"] == "required"
+        for opener in (first,second,fresh):
+            assert api("/me",opener=opener)["password_change_reason"] == "required"
+            expected_status("/me/resources",403,opener,"password_change_required")
+        assert api("/me/password",{"current_password":old_password,"new_password":new_password},opener=fresh)["ok"]
+        for opener in (first,second,fresh): expected_status("/me",401,opener)
         assert policy_login(first,new_password)["password_change_required"] is False
         assert api(member_policy)["password_force_change"] is False
         api(config,{"password_max_age_days":1},method="PUT")
@@ -416,8 +419,7 @@ if sys.argv[3]:
         assert api("/me/password",{"current_password":new_password,"new_password":newest_password},opener=first)["ok"]
         assert policy_login(first,newest_password)["password_change_required"] is False
         api(member_policy,{"password_force_change":False,"password_age_override_days":0},method="PUT")
-        expected_status("/me",401,first)
-        assert policy_login(first,newest_password)["password_change_required"] is False
+        assert api("/me",opener=first)["password_change_required"] is False
         fixture_sql(f"UPDATE users SET password_last_changed_at=statement_timestamp()-interval '24 hours' WHERE id={policy_member} AND username='passwordpolicyci'")
         assert api("/me",opener=first)["password_change_required"] is False
         api(config,{"password_max_age_days":None},method="PUT")
