@@ -1,5 +1,5 @@
 import { ipCell, clientCell } from "./log-origin.js";
-import { checkLogTimeOrder, localLogTime, logWindowHint } from "./log-time.js";
+import { checkLogTimeOrder, checkPositiveLogInt64, localLogTime, logWindowHint } from "./log-time.js";
 import { appendPrefill } from "./invitation-prefill.js";
 import { invitationUrl } from "./app-location.js";
 import { actorLabel, actionLabel, targetLabel } from "./audit.js";
@@ -586,7 +586,11 @@ export class DataGrid extends HTMLElement {
           ? localLogTime(v, k === "to") : v);
       for (const [k, v] of Object.entries(this.def.fixedFilters || {}))
         url.set("filter." + k, v);
-      if (this.dataset.kind === "audit") checkLogTimeOrder(url);
+      if (this.dataset.kind === "audit") {
+        checkLogTimeOrder(url);
+        if (url.has("filter.min_occurrences"))
+          checkPositiveLogInt64(url.get("filter.min_occurrences"), "最少次数", { allowLeadingZeros: true });
+      }
       const d = await api(this.def.path + "?" + url);
       if (token !== this.generation || !this.isConnected) return;
       if (

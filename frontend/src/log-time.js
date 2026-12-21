@@ -27,3 +27,13 @@ export function checkLogTimeOrder(params) {
 }
 
 export const logWindowHint = "未指定范围时显示最近 7 天。只填截止时间时，从该时间往前查 7 天。";
+
+export function checkPositiveLogInt64(value, label, { allowLeadingZeros = false } = {}) {
+  const valid = allowLeadingZeros ? /^[0-9]+$/ : /^[1-9][0-9]*$/;
+  const digits = value.replace(/^0+/, "");
+  const max = "9223372036854775807";
+  if (!valid.test(value) || !digits || digits.length > max.length ||
+      (digits.length === max.length && digits > max)) {
+    throw Error(label + "须为 1 至 9223372036854775807 的正整数。");
+  }
+}
