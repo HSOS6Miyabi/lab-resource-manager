@@ -220,7 +220,7 @@ try {
         errors.push("API escaped mount: " + z.pathname);
         return err(404, "mount");
       }
-      if (p === "/auth/oidc/status") return ok({ enabled: true });
+      if (p === "/auth/oidc/status") return ok({ enabled: true, provider_host: "identity.fixture.invalid" });
       if (p === "/auth/verify-email") {
         assert.equal(body.token, verifyToken);
         return ok({ ok: true });
@@ -280,6 +280,9 @@ try {
             department_name: departments[0].name,
             status: "active",
             department_id: 81,
+            url: "https://canonical-primary.fixture.invalid/#apply=" + inviteToken,
+            expires_at: "2030-01-01T00:00:00Z",
+            uses: 0,
           },
         ]);
       if (p === "/public/invitations/resolve")
@@ -599,7 +602,7 @@ try {
     await open("login");
     assert.equal(
       await page
-        .getByRole("link", { name: "使用统一身份登录" })
+        .getByRole("link", { name: "使用其他身份服务登录（identity.fixture.invalid）" })
         .getAttribute("href"),
       mount + "api/v1/auth/oidc/start",
     );
@@ -612,16 +615,122 @@ try {
     await page.getByRole("heading", { name: "需要有效的邀请链接" }).waitFor();
     await snap("no-public-application");
     await login("test_admin");
-    await href("admin/users");
-    await page.locator("[name=invite_department]").selectOption("81");
+    await href("admin/departments");
+    const copyDepartmentInvitation = page.locator('[data-a="copy-dept-invite"][data-id="81"]');
+    await copyDepartmentInvitation.waitFor();
     await snap("invite-copy-admin");
-    await page.getByTestId("submit-invite-copy").click();
+    await copyDepartmentInvitation.click();
     await page
       .getByRole("status")
       .filter({ hasText: "申请链接已复制" })
       .waitFor();
     const generated = await page.evaluate(() => navigator.clipboard.readText());
     assert.equal(generated, base + "/#apply=" + inviteToken);
+    // The invitation-list input must use the normal control appearance, fit
+    // both desktop cells and mobile cards, and retain its copy semantics.
+    await href("admin/invitations");
+    const invitationGrid = page.locator('lab-data-grid[data-kind="invitations"]');
+    const invitationInput = invitationGrid.getByRole("textbox", {
+      name: "邀请链接",
+      exact: true,
+    });
+    await invitationInput.waitFor();
+    assert.equal(await invitationInput.inputValue(), generated);
+    await invitationInput.focus();
+    const invitationGeometry = await invitationInput.evaluate((input) => {
+      const cell = input.closest("td");
+      const bounds = input.getBoundingClientRect();
+      const cellBounds = cell.getBoundingClientRect();
+      const style = getComputedStyle(input);
+      // A hidden, ordinary shared field gives the live theme's reference
+      // style; this is not a copy of hard-coded color/padding values.
+      const reference = document.createElement("div");
+      reference.className = "field";
+      reference.style.cssText = "position:absolute;visibility:hidden;pointer-events:none";
+      const ordinary = document.createElement("input");
+      reference.append(ordinary);
+      document.body.append(reference);
+      const standard = getComputedStyle(ordinary);
+      const props = [
+        "minHeight", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+        "borderTopWidth", "borderTopStyle", "borderTopColor", "borderRadius",
+        "backgroundColor", "fontSize", "lineHeight", "boxSizing",
+      ];
+      const differences = props
+        .filter((prop) => style[prop] !== standard[prop])
+        .map((prop) => [prop, style[prop], standard[prop]]);
+      reference.remove();
+      return {
+        readOnly: input.readOnly,
+        focused: document.activeElement === input,
+        focusVisible: style.outlineStyle !== "none" && parseFloat(style.outlineWidth) >= 2,
+        differences,
+        height: bounds.height,
+        insideCell: bounds.left >= cellBounds.left - 1 && bounds.right <= cellBounds.right + 1,
+        widthFraction: bounds.width / cellBounds.width,
+        gridColumnStart: getComputedStyle(cell).gridColumnStart,
+        gridColumnEnd: getComputedStyle(cell).gridColumnEnd,
+      };
+    });
+    assert(invitationGeometry.readOnly && invitationGeometry.focused && invitationGeometry.focusVisible,
+      JSON.stringify(invitationGeometry));
+    assert.deepEqual(invitationGeometry.differences, []);
+    assert(invitationGeometry.height >= 42 && invitationGeometry.insideCell,
+      JSON.stringify(invitationGeometry));
+    if (width <= 600) {
+      assert(invitationGeometry.widthFraction >= .98 &&
+        invitationGeometry.gridColumnStart === "1" && invitationGeometry.gridColumnEnd === "-1",
+        JSON.stringify(invitationGeometry));
+    }
+    await snap("invitation-grid-link");
+    // The full screenshot keeps the suite's usual masks. For inspecting the
+    // actual field style, use a cropped grid screenshot with a plainly inert
+    // example value, never the generated fixture invitation token.
+    const visualFile = `${width}-invitation-grid-control.png`;
+    try {
+      await invitationInput.evaluate(input => {
+        input.value = "https://example.test/#apply=visual-example-only";
+      });
+      await invitationGrid.screenshot({ path: join(dir, visualFile) });
+      rec.push({ width, label: "invitation-grid-control", file: visualFile });
+    } finally {
+      await invitationInput.evaluate((input, value) => { input.value = value; }, generated);
+    }
+    const copyInvitation = invitationGrid.getByRole("button", { name: "复制链接", exact: true });
+    assert((await copyInvitation.boundingBox()).height >= 44);
+    await copyInvitation.click();
+    await page.getByRole("status").filter({ hasText: "邀请链接已复制" }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), generated);
+    // Explicit clipboard failure must leave the readonly link focused and
+    // completely selected for a manual copy; restore the browser stub.
+    await page.evaluate(() => {
+      window.__fixtureInviteClipboard = Object.getOwnPropertyDescriptor(navigator.clipboard, "writeText");
+      Object.defineProperty(navigator.clipboard, "writeText", {
+        configurable: true,
+        value: async () => { throw Error("fixture clipboard unavailable"); },
+      });
+    });
+    try {
+      await copyInvitation.click();
+      await page.getByRole("status").filter({ hasText: "已选中链接，请手动复制" }).waitFor();
+      assert(await invitationInput.evaluate(input =>
+        document.activeElement === input && input.selectionStart === 0 && input.selectionEnd === input.value.length
+      ));
+    } finally {
+      await page.evaluate(() => {
+        const previous = window.__fixtureInviteClipboard;
+        if (previous) Object.defineProperty(navigator.clipboard, "writeText", previous);
+        else delete navigator.clipboard.writeText;
+        delete window.__fixtureInviteClipboard;
+      });
+    }
+    assert.equal(await invitationInput.inputValue(), generated);
+    // Focused invitation fixture; default full smoke still runs every step.
+    if (process.env.INVITATION_LAYOUT_ONLY === "1") {
+      await cv.close();
+      continue;
+    }
+    await href("admin/users");
     await page.locator("#grid-department").selectOption("81");
     await page.locator("[data-a=save-dept-view]").click();
     await page.waitForFunction(
@@ -993,7 +1102,7 @@ try {
       join(dir, "ui-smoke.json"),
       JSON.stringify(
         {
-          test: "browser frontend synthetic API fixtures (not integration)",
+          test: process.env.INVITATION_LAYOUT_ONLY === "1" ? "invitation layout synthetic API fixtures (not full smoke or integration)" : "browser frontend synthetic API fixtures (not integration)",
           widths: [1366, 390, 360],
           mount,
           steps: rec,
