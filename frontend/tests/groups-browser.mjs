@@ -56,7 +56,7 @@ try {
     if (path === "/setup") body = { initialized: true };
     else if (path === "/me") body = { id: 1, username: "admin", real_name: "全局管理员", role: "admin", department_id: null };
     else if (path === "/admin/departments") body = items(departments);
-    else if (path === "/admin/groups") body = items(groups);
+    else if (path === "/admin/groups") body = { ...items(groups), page: Number(url.searchParams.get("page") || 1), page_size: Number(url.searchParams.get("page_size") || 25) };
     else if (/^\/admin\/groups\/\d+\/ldap-status$/.test(path)) {
       ldapReads.push(path);
       body = { state: "not_requested" };
@@ -71,7 +71,7 @@ try {
         (!search || (member.real_name + " " + member.username).includes(search)));
       const size = Number(url.searchParams.get("page_size") || 25);
       const pageNumber = Number(url.searchParams.get("page") || 1);
-      body = { items: matching.slice((pageNumber - 1) * size, pageNumber * size), total: matching.length, page_size: size };
+      body = { items: matching.slice((pageNumber - 1) * size, pageNumber * size), total: matching.length, page: pageNumber, page_size: size };
     }
     else if (path === "/admin/groups/502/grants" && route.request().method() === "PUT") {
       grantWrites.push(route.request().postDataJSON());

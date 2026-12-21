@@ -81,7 +81,7 @@ try {
         m = req.method(),
         body = req.postData() ? req.postDataJSON() : {},
         ret = (v, status = 200) => r.fulfill({ status, json: v }),
-        list = (xs) => ret({ items: xs, total: xs.length, page_size: 100 });
+        list = (xs) => ret({ items: xs, total: xs.length, page_size: 100, ...(["/admin/users","/admin/departments","/admin/applications","/admin/labs"].includes(p) && u.searchParams.has("sort") ? {page: Number(u.searchParams.get("page") || 1), page_size: Number(u.searchParams.get("page_size") || 25)} : {}) });
       if (m !== "GET") posts.push([p, body]);
       if (p === "/setup") return ret({ initialized: true });
       if (p === "/me") return actor ? ret(actor) : ret({}, 401);

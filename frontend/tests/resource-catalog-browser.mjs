@@ -56,7 +56,7 @@ try {
         (!query["filter.kind"] || item.kind === query["filter.kind"]) &&
         (!query.q || item.name.toLowerCase().includes(query.q.toLowerCase())));
       const size = Number(query.page_size || 25), pageNumber = Number(query.page || 1);
-      body = { items: matching.slice((pageNumber - 1) * size, pageNumber * size), total: matching.length, page_size: size };
+      body = { items: matching.slice((pageNumber - 1) * size, pageNumber * size), total: matching.length, page: pageNumber, page_size: size };
     } else errors.push("Unexpected GET " + path);
     return route.fulfill({ json: body });
   });
