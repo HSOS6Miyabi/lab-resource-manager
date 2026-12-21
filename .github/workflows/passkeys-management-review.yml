@@ -1,0 +1,40 @@
+name: Passkey management UI (isolated review only)
+
+on:
+  push:
+    branches: [review/lab-passkeys-management-ui-wvm-20261221]
+    paths:
+      - '.github/workflows/passkeys-management-review.yml'
+      - 'frontend/src/passkeys.js'
+      - 'frontend/src/passkeys.css'
+      - 'frontend/tests/passkeys-management-browser.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  ordinary-passkey-metadata-ui:
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-passkeys-management-ui-wvm-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Locked build and real Chromium metadata-only fixture
+        shell: bash
+        working-directory: frontend
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+          npm_config_registry: https://registry.npmjs.org/
+        run: |
+          set -euo pipefail
+          node --version
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test
+          export CHROMIUM_BIN="$(command -v google-chrome)"
+          test -x "$CHROMIUM_BIN"
+          export SCREENSHOT_DIR="$RUNNER_TEMP/lrm-passkeys-management-screenshots"
+          node tests/passkeys-management-browser.mjs
+          test "$(find "$SCREENSHOT_DIR" -maxdepth 1 -type f -name '*.png' | wc -l)" = 12
