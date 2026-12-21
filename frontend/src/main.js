@@ -1100,10 +1100,12 @@ document.addEventListener("submit", async (e) => {
     }
     if (a === "password-renewal") {
       if (!needsPasswordRenewal(user)) throw Error("账号状态已变化，请重新登录。");
+      // The source application must be opened again; retain no flow token.
+      const fromApplication = path === "login" && /^[a-f0-9-]{36}$/.test(q.get("flow") || "");
       await post("/me/password", passwordRenewalPayload(o));
       f.reset();
       user = null;
-      flash("密码已更新，请用新密码登录");
+      flash(fromApplication ? "密码已更新，请使用新密码从原应用重新发起登录。" : "密码已更新，请用新密码登录");
       go("login");
       return;
     }
