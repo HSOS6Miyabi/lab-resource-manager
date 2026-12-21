@@ -37,6 +37,10 @@ try{
    }
    if(path==='/me/resources')body={total:2,items:[{id:3,name:'光谱分析服务器',kind:'server',instructions:'使用实验室账号连接',active:true},{id:4,name:'实验记录平台',kind:'application',instructions:'从工作台打开',active:true}]};
    if(path==='/admin/applications')body={items:[],total:0};
+   if(['/me/resources','/admin/applications'].includes(path)){
+    const q=new URL(r.request().url()).searchParams;
+    body={...body,page:Number(q.get('page')||1),page_size:Number(q.get('page_size')||25)};
+   }
    await r.fulfill({status,json:body})
   });
   for(const scene of ['login','member','admin']){
