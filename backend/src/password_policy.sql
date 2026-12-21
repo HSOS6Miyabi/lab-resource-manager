@@ -1,4 +1,4 @@
--- Draft: local portal password-age policy. Not wired into startup or production.
+-- Local portal password-age policy, applied by backend startup (main.rs).
 -- Exact baseline d7bfebe51916d713a6b8f4644bc062f259bee9fd.
 -- LDAP-managed identities remain directory-authoritative; this local view excludes them.
 ALTER TABLE public.settings

@@ -58,6 +58,32 @@ try{
   const missing=await fetch(origin+"/__avatar-policy-fixture-missing__.ico");assert.equal(missing.status,404);
   assert.equal((await fetch(origin+"/")).status,200);
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_BIN||undefined,headless:true});
+  // Unknown/absent settings must not silently preselect the permissive default.
+  for(const [width,colorScheme,policy] of [[320,"dark",undefined],[1440,"light","unexpected"]]){
+    const f=await pageFixture({width,colorScheme,hasAvatar:true,role:"admin"});
+    f.setPolicy(policy);
+    await open(f,"admin/settings");
+    const panel=f.page.locator(".avatar-policy-settings"),select=panel.getByLabel("登录后的头像设置");
+    await select.waitFor();
+    assert.equal(await select.inputValue(),"");
+    assert.match(await select.locator("option:checked").textContent(),/无法确认/);
+    assert.equal(await select.evaluate(e=>e.checkValidity()),false);
+    await panel.getByRole("button",{name:"保存头像策略"}).click();
+    assert.deepEqual(f.writes,[]);
+    await panel.scrollIntoViewIfNeeded();
+    await f.page.screenshot({path:resolve(out,`${width}-${colorScheme}-admin-unknown-policy.png`)});
+    await select.selectOption("recommended");
+    const saved=f.page.waitForResponse(r=>new URL(r.url()).pathname==="/api/v1/admin/settings/avatar-policy"&&r.request().method()==="PATCH"&&r.ok());
+    await panel.getByRole("button",{name:"保存头像策略"}).click();
+    await saved;
+    await f.page.waitForFunction(()=>document.querySelector('form[data-f="avatar-policy"] select')?.value==="recommended");
+    await f.page.reload();
+    await select.waitFor();
+    assert.equal(await select.inputValue(),"recommended");
+    assert.deepEqual(f.writes,[{avatar_policy:"recommended"}]);
+    console.log(`PASS unknown administrator avatar setting ${width} ${colorScheme}: explicit choice saved and reloaded`);
+    await closeFixture(f);
+  }
   for(const width of [320,390,1440])for(const colorScheme of ["light","dark"]){
     const role=width===320?"member":width===390?"department_admin":"admin";
     for(const mode of ["none","recommended","required"])for(const hasAvatar of [false,true]){
