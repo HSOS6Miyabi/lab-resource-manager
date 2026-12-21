@@ -1,7 +1,7 @@
 name: Durable log handoff prototype (isolated review only)
 on:
   push:
-    branches: [review/lab-provider-outbox-prototype-wvm-20261221]
+    branches: [review/lab-provider-log-backpressure-wvm-20261221]
     paths:
       - '.github/workflows/provider-outbox-prototype-review.yml'
       - 'backend/tests/provider_outbox_prototype_pg.py'
@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   prototype:
-    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-provider-outbox-prototype-wvm-20261221'
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-provider-log-backpressure-wvm-20261221'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
