@@ -51,14 +51,14 @@ try {
   browser = await chromium.launch({
     headless: true, executablePath: process.env.CHROMIUM_BIN || undefined, args: ["--no-sandbox"],
   });
-  for (const width of [1440, 390]) {
+  for (const width of [1440, 390, 320]) {
     const context = await browser.newContext({
       viewport: { width, height: 850 }, colorScheme: width === 390 ? "dark" : "light",
       locale: "zh-CN", timezoneId: "Asia/Shanghai", reducedMotion: "reduce",
     });
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
-    const errors = [], requests = [];
+    const errors = [], requests = []; let responseMode="good";
     page.on("pageerror", (error) => errors.push(error.message));
     await page.route("**/*", async (route) => {
       const request = route.request();
@@ -72,7 +72,7 @@ try {
       requests.push({ path, method: request.method(), params: Object.fromEntries(url.searchParams) });
       let body = {}, status = 200;
       if (path === "/setup") body = { initialized: true };
-      else if (path === "/me") body = { id: 99, username: "fixture_admin", real_name: "测试管理员", role: "admin" };
+      else if (path === "/me") body = { id: 99, username: "fixture_admin", real_name: "测试管理员", role: "admin", has_avatar: false };
       else if (path === "/admin/departments")
         body = { items: [{ id: 1, name: "实验室" }], total: 1, page_size: 100 };
       else if (path === "/admin/audit") {
@@ -81,7 +81,11 @@ try {
           Object.values(record).some((value) => String(value ?? "").toLowerCase().includes(q))) : records;
         const p = Number(url.searchParams.get("page") || 1);
         const size = Number(url.searchParams.get("page_size") || 25);
-        body = { items: found.slice((p - 1) * size, p * size), total: found.length, page: p, page_size: size };
+        if(responseMode==="malformed") body={notice:"synthetic invalid 200"};
+        else if(responseMode==="metadata") body={items:[],total:"0",page:p,page_size:size};
+        else if(responseMode==="empty") body={items:[],total:0,page:p,page_size:size};
+        else if(responseMode==="unavailable") {status=503;body={error:{message:"暂时无法读取合成日志，请重试。"}};}
+        else body = { items: found.slice((p - 1) * size, p * size), total: found.length, page: p, page_size: size };
       } else {
         errors.push("Unexpected API " + request.method() + " " + path);
         status = 404;
@@ -137,6 +141,33 @@ try {
       return grid && !grid.hasAttribute("aria-busy") && grid.querySelectorAll("tbody tr").length === 1;
     });
     assert.equal(requests.at(-1).params.q, "MoeAlist");
+    const refresh=async mode=>{
+      responseMode=mode;
+      const response=page.waitForResponse(r=>new URL(r.url()).pathname==="/api/v1/admin/audit");
+      await grid.getByRole("button",{name:"刷新当前列表"}).click();await response;
+      await page.waitForFunction(()=>!document.querySelector('lab-data-grid[data-kind="audit"]').hasAttribute("aria-busy"));
+    };
+    for(const mode of ["malformed","metadata"]){
+      await refresh(mode);
+      assert.equal(await grid.locator(".grid-count").textContent(),"加载失败");
+      assert.equal(await grid.locator(".grid-error").isVisible(),true);
+      assert.match(await grid.locator(".grid-error").textContent(),/未取得有效的日志数据/);
+      assert.equal(await grid.locator("tbody tr").count(),0);
+      assert.equal(await grid.locator(".grid-pager").isVisible(),false);
+    }
+    await page.screenshot({path:join(out,"audit-invalid-"+width+".png"),animations:"disabled"});
+    await refresh("empty");
+    assert.equal(await grid.locator(".grid-error").isVisible(),false);
+    assert.equal(await grid.locator(".grid-count").textContent(),"共 0 条");
+    assert.match(await grid.locator("tbody").innerText(),/未找到记录|暂无记录/);
+    await refresh("unavailable");
+    assert.equal(await grid.locator(".grid-error").isVisible(),true);
+    assert.equal(await grid.locator("tbody tr").count(),0);
+    await refresh("good");
+    assert.equal(await grid.locator(".grid-error").isVisible(),false);
+    assert.ok((await grid.locator("tbody").innerText()).includes("MoeAlist"));
+    assert.equal(await grid.locator(".grid-pager").isVisible(),true);
+    assert.equal(requests.at(-1).params.q,"MoeAlist");
     assert.ok(requests.every((r) => r.method === "GET"));
     await noOverflow();
     assert.deepEqual(errors, []);
