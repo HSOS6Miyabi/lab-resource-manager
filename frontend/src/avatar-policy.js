@@ -9,11 +9,13 @@ const modes = [
 ];
 
 export function avatarPolicyForm(value) {
+  const known = modes.some(([mode]) => mode === value);
   return '<section class="avatar-policy-settings"><h3>头像策略</h3>' +
     form("avatar-policy", field("avatar_policy", "登录后的头像设置", {
-      type: "select", value: modes.some(([mode]) => mode === value) ? value : "none",
-      options: modes,
-      help: "仅影响正常网页工作台登录后的显示。建议可关闭；必须设置将在头像保存成功前保留提示。不会影响统一登录、目录服务或资源登录。",
+      type: "select", required: true, value: known ? value : "",
+      options: known ? modes : [["", "无法确认当前设置，请选择"], ...modes],
+      help: (known ? "" : "当前设置未返回或无法识别，保存前请明确选择。") +
+        "仅影响正常网页工作台登录后的显示。建议可关闭；必须设置将在头像保存成功前保留提示。不会影响统一登录、目录服务或资源登录。",
     }), "保存头像策略") + "</section>";
 }
 
