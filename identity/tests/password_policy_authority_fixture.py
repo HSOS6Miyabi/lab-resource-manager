@@ -8,6 +8,7 @@ credentials, server configuration, or application DB are read. This oracle
 does NOT test LRM's still-unimplemented policy response adapter or PAM UI.
 """
 import argparse
+import json
 from pathlib import Path
 import secrets
 import shutil
@@ -56,13 +57,30 @@ def bind(conn,dn,pw):
         info=err.args[0] if err.args and isinstance(err.args[0],dict) else {}
         return False,policy_controls(info.get("ctrls",[]))
 
+def observation(case, ok, policy):
+    """Describe the actual directory receipt, without making an access decision."""
+    assert len(policy)<=1, "unexpected multiple policy receipts"
+    if not policy:
+        return {"case":case,"bind_accepted":ok,"policy_reported":False,
+                "warning":None,"policy_error":None}
+    p=policy[0]
+    warnings=[("expiring_seconds",p.timeBeforeExpiration),
+              ("grace_remaining",p.graceAuthNsRemaining)]
+    observed=[{"kind":k,"value":v} for k,v in warnings if v is not None]
+    assert len(observed)<=1 and all(isinstance(w["value"],int) and w["value"]>=0 for w in observed)
+    errors={0:"expired",1:"locked",2:"change_after_reset"}
+    return {"case":case,"bind_accepted":ok,"policy_reported":True,
+            "warning":observed[0] if observed else None,
+            "policy_error":errors.get(p.error, "other") if p.error is not None else None}
+
 def clean_bind(connect,dn,pw):
     c=connect()
     ok,policy=bind(c,dn,pw)
     assert ok and all(x.error is None for x in policy),"normal bind rejected or policy error"
-    return c
+    return c,policy
 
-def run(slapd,schema,modules):
+def run(slapd,schema,modules,emit_json=False):
+    observations=[]
     with tempfile.TemporaryDirectory(prefix="lrm-ldap-policy-") as directory:
         tmp=Path(directory)
         db=tmp/"mdb";db.mkdir()
@@ -136,7 +154,8 @@ def run(slapd,schema,modules):
                     return dn
                 old=secret()
                 dn=make_user("normal",old)
-                c=clean_bind(connect,dn,old);c.unbind_s()
+                c,controls=clean_bind(connect,dn,old);c.unbind_s()
+                observations.append(observation("normal",True,controls))
                 setting(adm,"pwdMustChange","TRUE")
                 temporary=secret()
                 # Explicit normal administrator reset under the test policy.
@@ -146,6 +165,7 @@ def run(slapd,schema,modules):
                 c=connect()
                 ok,controls=bind(c,dn,temporary)
                 assert ok and any(x.error==2 for x in controls),"missing change-after-reset receipt"
+                observations.append(observation("explicit_admin_reset",ok,controls))
                 # Owner password change is the standard LDAP extended operation.
                 # No privileged identity or password recovery is used for this step.
                 time.sleep(1.1) # LDAP GeneralizedTime uses whole seconds here.
@@ -154,13 +174,17 @@ def run(slapd,schema,modules):
                 c.unbind_s()
                 reset,after=read_state(adm,dn)
                 assert reset in ([],[b"FALSE"]) and after and after[0]>changed[0],"authority did not clear reset/update age"
-                c=clean_bind(connect,dn,replacement);c.unbind_s()
+                c,controls=clean_bind(connect,dn,replacement);c.unbind_s()
+                observations.append(observation("owner_changed_rebind",True,controls))
+                observations[-1]["authority_reset_cleared"]=True
+                observations[-1]["authority_timestamp_advanced"]=True
                 print("PASS: normal bind; explicit admin reset; standard receipt; owner update and readback")
                 setting(adm,"pwdMustChange","FALSE")
                 setting(adm,"pwdMaxAge","3")
                 expired_password=secret()
                 expired=make_user("expiry",expired_password)
-                c=clean_bind(connect,expired,expired_password);c.unbind_s()
+                c,controls=clean_bind(connect,expired,expired_password);c.unbind_s()
+                observations.append(observation("before_policy_deadline",True,controls))
                 _,stamp=read_state(adm,expired)
                 assert stamp,"authority did not record password age"
                 time.sleep(4)
@@ -168,6 +192,7 @@ def run(slapd,schema,modules):
                 c.unbind_s()
                 assert not ok,"authority accepted an expired password with no grace"
                 assert any(x.error==0 for x in controls),"missing explicit expired receipt"
+                observations.append(observation("expired_without_grace",ok,controls))
                 print("PASS: authority expiry receipt with no grace; refusal preserved")
                 adm.unbind_s()
             finally:
@@ -175,13 +200,16 @@ def run(slapd,schema,modules):
                     proc.terminate()
                     try:proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:proc.kill();proc.wait()
+    if emit_json:
+        print(json.dumps({"source":"isolated_real_ldaps","scope":"directory observation only, not portal authorization","observations":observations},sort_keys=True))
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--schema",type=Path,default=Path("/etc/ldap/schema"))
     parser.add_argument("--modules",type=Path,default=Path("/usr/lib/ldap"))
+    parser.add_argument("--json",action="store_true",help="emit only noncredential typed receipt facts after all assertions")
     args=parser.parse_args()
     slapd=shutil.which("slapd")
     if not slapd or not shutil.which("openssl"):
         parser.error("slapd/openssl are required")
-    run(slapd,args.schema,args.modules)
+    run(slapd,args.schema,args.modules,args.json)

@@ -947,6 +947,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ldap3",
+ "lber",
  "libc",
  "native-tls",
  "rand 0.8.8",

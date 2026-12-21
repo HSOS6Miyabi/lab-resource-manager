@@ -1,0 +1,70 @@
+name: LDAP policy observation (isolated review only)
+
+on:
+  push:
+    branches: [review/lab-ldap-policy-observation-wvm-b92acffd]
+    paths:
+      - '.github/workflows/ldap-policy-observation-review.yml'
+      - 'identity/**'
+
+permissions:
+  contents: read
+
+jobs:
+  linked-observation-and-directory-oracle:
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-ldap-policy-observation-wvm-b92acffd'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build disposable official Rust and LDAP test image
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="lrm-observation-review:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker image rm "$tag" >/dev/null 2>&1 || true' EXIT
+          # Build context is only tracked identity test source, not .git or deployment.
+          docker build --platform linux/amd64 --tag "$tag" --file - identity <<'DOCKERFILE'
+          FROM rust:1.100.1-trixie
+          WORKDIR /src/identity
+          RUN echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections \
+           && apt-get update \
+           && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                pkg-config libssl-dev slapd slapd-contrib python3-ldap openssl ca-certificates \
+           && rm -rf /var/lib/apt/lists/* \
+           && groupadd -g 10001 observation \
+           && useradd -u 10001 -g observation -M -s /usr/sbin/nologin observation
+          COPY . /src/identity
+          RUN cargo fetch --locked --target x86_64-unknown-linux-gnu
+          DOCKERFILE
+          # Link the actual Rust test with the existing locked ldap3/lber crates.
+          # No real LDAP connection, no credentials and no network during execution.
+          docker run --rm --pull=never --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+            --cpus 4 --memory 8g --env CARGO_BUILD_JOBS=2 --entrypoint /bin/sh "$tag" -ec '
+              cargo test --locked --offline --test password_policy_observation
+            '
+          # Separate genuine disposable directory. This is only the authority
+          # oracle, not a portal/sidecar authorization or login implementation.
+          report="$RUNNER_TEMP/ldap-observation-review.log"
+          docker run --rm --pull=never --network=none --user 10001:10001 --read-only \
+            --cap-drop=ALL --security-opt=no-new-privileges \
+            --cpus 2 --memory 512m --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=128m \
+            --env HOME=/tmp --env TMPDIR=/tmp \
+            --entrypoint /usr/bin/python3 "$tag" -I /src/identity/tests/password_policy_authority_fixture.py --json | tee "$report"
+          python3 -I - "$report" <<'PY'
+          import json, pathlib, sys
+          report=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()[-1])
+          assert report["source"]=="isolated_real_ldaps"
+          rows=report["observations"]
+          assert [x["case"] for x in rows]==["normal","explicit_admin_reset","owner_changed_rebind","before_policy_deadline","expired_without_grace"]
+          normal,reset,changed,before,expired=rows
+          for row in (normal,changed,before):
+              assert row["bind_accepted"] is True and row["policy_error"] is None
+          assert reset["bind_accepted"] is True and reset["policy_reported"] is True and reset["policy_error"]=="change_after_reset"
+          assert changed["authority_reset_cleared"] is True and changed["authority_timestamp_advanced"] is True
+          assert expired["bind_accepted"] is False and expired["policy_reported"] is True and expired["policy_error"]=="expired"
+          assert all(set(row)<= {"case","bind_accepted","policy_reported","warning","policy_error","authority_reset_cleared","authority_timestamp_advanced"} for row in rows)
+          print("PASS: five real LDAP authority facts correspond to the ordinary linked observation cases; no portal authentication claim.")
+          PY
