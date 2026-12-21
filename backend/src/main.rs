@@ -391,6 +391,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/admin/settings/resource-login-retention",get(resource_login::retention_get).put(resource_login::retention_put))
         .route("/admin/settings/posix-id-cursors", get(posix_ids::get).put(posix_ids::put))
         .route("/me/options", get(admin::member_options))
+        .route("/admin/settings/avatar-policy", axum::routing::patch(admin::patch_avatar_policy))
         .route("/admin/directory/preflight", post(directory::preflight))
         .route("/admin/directory/apply", post(directory::apply))
         .fallback(|| async { Error::missing() });

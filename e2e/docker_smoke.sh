@@ -129,6 +129,26 @@ session = api("/auth/login", {"username":"imageqa", "password":password})
 assert session["role"] == "admin" and api("/me")["username"] == "imageqa"
 assert api("/setup")["initialized"] is True
 print("PASS: PostgreSQL/API/Web boots; both services use tested image; gateway serves built SPA; setup, login, and authenticated reads work.")
+# Ordinary avatar-policy settings must persist without affecting current login or other options.
+original_options = api("/me/options")
+original_resources = api("/me/resources?page=1&page_size=10")
+assert original_options["avatar_policy"] == "none" and api("/me")["has_avatar"] is False
+for mode in ("recommended", "required", "none"):
+    api("/admin/settings/avatar-policy", {"avatar_policy": mode}, method="PATCH")
+    current_options = api("/me/options")
+    assert current_options == {**original_options, "avatar_policy": mode}
+    assert api("/admin/settings")["avatar_policy"] == mode
+    assert api("/me")["has_avatar"] is False
+    resources = api("/me/resources?page=1&page_size=10")
+    assert (resources["items"], resources["total"]) == (original_resources["items"], original_resources["total"])
+try:
+    api("/admin/settings/avatar-policy", {"avatar_policy": "invalid"}, method="PATCH")
+except urllib.error.HTTPError as exc:
+    assert exc.code == 422, exc.code
+else:
+    raise AssertionError("Invalid avatar policy accepted")
+assert api("/me/options") == original_options
+print("PASS: real isolated PostgreSQL avatar policy default, all three persistent settings, invalid value rejected, other options and established user unchanged.")
 if sys.argv[3]:
     capture=sys.argv[3]
     api("/admin/settings/smtp",{"host":"127.0.0.1","port":32187,"mode":"local_capture","from":"lab@example.invalid"},method="PUT")

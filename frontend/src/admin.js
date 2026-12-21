@@ -33,6 +33,7 @@ import { homeTemplateControl, wireHomeTemplate } from "./linux-home.js";
 import { isGlobalAdmin, isLabAdmin } from "./roles.js";
 import { displayGrid, allItems } from "./grid.js";
 import { settingsForm, identityForm } from "./service-settings.js";
+import { avatarPolicyForm } from "./avatar-policy.js";
 import { createDialogIntent } from "./dialog-intent.js";
 import { clearResourceTokenSecret, refreshResourceToken, resourceTokenPanel } from "./resource-token-ui.js";
 
@@ -744,7 +745,7 @@ async function settingsPage(tab) {
             help: "新用户 RID 等于起始值加上 UID 的两倍。修改设置不会重写已有用户的 SID。",
           }),
         "保存通用设置",
-      ) + globalPasswordPolicyPanel(passwordPolicy);
+      ) + avatarPolicyForm(s.avatar_policy) + globalPasswordPolicyPanel(passwordPolicy);
     } else if (tab === "mail" || tab === "storage") {
       c = await settingsForm(tab);
     } else {

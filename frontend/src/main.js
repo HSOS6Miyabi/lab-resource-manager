@@ -72,6 +72,7 @@ import {
   readResourceToken, resourceTokenPlan, showResourceToken, showResourceTokenFailure,
 } from "./resource-token-ui.js";
 import { wireAvatar, cleanAvatar } from "./avatar.js";
+import { createAvatarPolicyPrompt } from "./avatar-policy.js";
 import { allItems } from "./grid.js";
 import { wireHomeTemplate } from "./linux-home.js";
 import { apiUrl, invitationUrl } from "./app-location.js";
@@ -171,6 +172,10 @@ function mountPage(markup) {
 }
 
 let passkeyPage;
+const avatarPolicyPrompt = createAvatarPolicyPrompt({
+  readPolicy: () => api("/me/options"),
+  readUser: async () => currentUser(await api("/me")),
+});
 
 function mountPasswordRenewal() {
   mountPage(passwordRenewalPage(user));
@@ -225,6 +230,8 @@ async function render() {
   passkeyPage = new AbortController();
   const { signal: passkeySignal } = passkeyPage;
   let now = ++seq;
+  avatarPolicyPrompt.hide();
+  if (!user) avatarPolicyPrompt.reset();
   cleanAvatar();
   close();
   [path, q] = readRoute();
@@ -347,6 +354,21 @@ async function render() {
       wireProfile(now);
       wireProfilePasskeys(app.querySelector("[data-passkeys]"), passkeySignal);
       wireCapabilities(now);
+    }
+    if (!authPaths.includes(path) && user) {
+      const account = user;
+      void avatarPolicyPrompt.show({
+        user: account,
+        current: () => now === seq && user === account,
+        upload: (blob) => api("/me/avatar", {
+          method: "PUT", body: blob, headers: { "Content-Type": "image/avif" },
+        }),
+        confirmed: () => {
+          user.has_avatar = true;
+          flash("头像已保存");
+          render();
+        },
+      });
     }
     if (path === "resources" || path === "apps") wireDownloads(now);
     if (path === "login") {
@@ -1405,6 +1427,12 @@ document.addEventListener("submit", async (e) => {
       if (current() && panel?.isConnected) panel.outerHTML=userPasswordPolicyPanel(uid,fresh);
       flash("账号密码策略已保存");
       return;
+    }
+    if (a === "avatar-policy") {
+      await patch("/admin/settings/avatar-policy", { avatar_policy: o.avatar_policy });
+      avatarPolicyPrompt.invalidate();
+      flash("头像策略已保存");
+      return render();
     }
     if (a === "general") {
       await patch("/admin/settings", {

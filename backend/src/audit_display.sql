@@ -92,6 +92,7 @@ LEFT JOIN (VALUES
   ('user.email_unverified','取消邮箱验证','账号',NULL),
   ('lab.deleted','删除课题组','课题组',NULL),
   ('settings.home_updated','修改默认主目录','系统设置','主目录模板'),
+  ('settings.avatar_policy_updated','修改头像策略','系统设置','头像策略'),
   ('settings.shell_updated','修改默认登录终端','系统设置','登录 Shell'),
   ('settings.password_policy_updated','修改密码策略','系统设置','密码有效期'),
   ('system.samba_sid.updated','修改 Samba 域标识','系统设置','Samba SID'),
