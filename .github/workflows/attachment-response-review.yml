@@ -21,7 +21,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD:frontend/src/grid.js)" = 1d05ce33a9e51ed81a983182b6156a3aa7fcd374
           test "$(git rev-parse HEAD:frontend/src/main.js)" = eeaf1e753d79d6074dfd8f9f4452f38cc6cd09e0
-          test "$(git rev-parse HEAD:frontend/tests/attachment-response-browser.mjs)" = 12fc8c8c132cd90797fe990a655bb3a2c94ceeac2
+          test "$(git rev-parse HEAD:frontend/tests/attachment-response-browser.mjs)" = 6fc8c8c132cd90797fe990a655bb3a2c94ceeac2
       - name: Locked build and real Chromium synthetic attachment states
         working-directory: frontend
         shell: bash
