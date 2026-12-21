@@ -87,3 +87,8 @@ if not (
     raise SystemExit("Missing isolated UDS/LDAPS private UID/GID regression evidence")
 print("LDAPS regression passed: " + ", ".join(sorted(required)))
 PYLDAPS
+
+# Run the actual portal/PG/LDAPS concurrency journey only in isolated PR validation.
+if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+    bash "$root/e2e/department_ldap_approval.sh" "$root" "$candidate_id" "$LAB_SSH_QA_IMAGE"
+fi

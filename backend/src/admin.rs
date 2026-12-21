@@ -65,7 +65,7 @@ async fn replace_user_grants(
     }
     Ok(())
 }
-async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String, directory: Option<&Value>) -> Result<i64, Error> {
+async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String, directory: Option<&Value>, department_uid: bool) -> Result<i64, Error> {
     if !valid_username(n) {
         return Err(Error::bad(
             "用户名应由小写拉丁字母、数字、点、下划线或连字符组成",
@@ -90,6 +90,7 @@ async fn new_member(tx: &mut Tx<'_>, v: &Value, n: &str, pw: String, directory: 
     let uid = match editor::number(attrs,"uidNumber")? {
         Some(n) if (10000..=2_000_000_000).contains(&n) && n!=65534 => n,
         Some(_) => return Err(Error::bad("UID 必须在 10000 到 2000000000 之间，且不能为 65534")),
+        None if department_uid => crate::posix_ids::allocate_department_uid(tx).await?,
         None => crate::posix_ids::allocate(tx, "uid").await?,
     };
     let gid = if directory.is_some() {
@@ -126,8 +127,19 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
     } else {
         None
     };
+    // The request cannot choose its department, role or UID. The graph and
+    // identity writers keep exclusive ordering; the locked row and scope
+    // checks below are still authoritative for this approval.
+    let department_lane = match scope {
+        ManagementScope::Department { department, .. } if kind == "new" && editor::enabled() => Some(department),
+        _ => None,
+    };
     let mut tx = s.pool.begin().await?;
-    crate::groups::graph_lock(&mut tx).await?;
+    if let Some(department) = department_lane {
+        crate::groups::department_graph_lock(&mut tx, department).await?;
+    } else {
+        crate::groups::graph_lock(&mut tx).await?;
+    }
     crate::management::check_actor(&mut tx, scope).await?;
     let owned = crate::management::target(&mut tx, scope, "applications", id).await?;
     let initial_hash = pw.clone();
@@ -139,6 +151,9 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
     .await?;
     if status != "pending" {
         return Err(Error::conflict("这条申请已审批"));
+    }
+    if department_lane.is_some() && (k != "new" || owner.is_some() || owned != department_lane) {
+        return Err(Error::conflict("申请已变化，请重新加载"));
     }
     // The submitted snapshot stays immutable. A present override, including
     // JSON null, is an explicit approval decision, not client-side authority.
@@ -168,7 +183,7 @@ pub async fn approve(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Js
     let uid = if k == "new" {
         let mut approved = form.clone();
         approved["expires_on"] = json!(until);
-        let new_id = new_member(&mut tx, &approved, txt(&v, "username", 64)?, pw.unwrap(), automatic.then_some(&defaults)).await?;
+        let new_id = new_member(&mut tx, &approved, txt(&v, "username", 64)?, pw.unwrap(), automatic.then_some(&defaults), department_lane.is_some()).await?;
         sqlx::query("UPDATE users SET department_id=$1,email_verified=$3,require_verified_email=$4 WHERE id=$2")
             .bind(owned)
             .bind(new_id)
@@ -312,7 +327,7 @@ pub async fn create_user(State(s): State<App>, h: HeaderMap, Json(mut v): J) -> 
         if state!="active" {return Err(Error::bad("新建 LDAP 账号时请选择已启用"))}
         sqlx::query("SELECT pg_advisory_xact_lock(73452029)").execute(&mut *tx).await?;
     }
-    let id = new_member(&mut tx, &v, txt(&v, "username", 64)?, pw.clone(),directory).await?;
+    let id = new_member(&mut tx, &v, txt(&v, "username", 64)?, pw.clone(),directory,false).await?;
     sqlx::query("UPDATE users SET role=$1,state=$2,department_id=$4,shell=$5,email_verified=$6 WHERE id=$3")
         .bind(role)
         .bind(state)
@@ -560,11 +575,34 @@ pub async fn delete_user(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>
     tx.commit().await?;
     Ok(ok())
 }
-pub async fn user_grants(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
-    let scope = management_scope(&s, &h).await?;
+// A department-lane write cannot take away an existing entitlement. A
+// revocation (or stale origin) uses the original exclusive transaction.
+async fn department_grants_are_additive(
+    tx: &mut Tx<'_>, department: i64, user: i64, v: &Value,
+) -> Result<bool, Error> {
+    let resources = v.get("resource_ids").map(|_| ids(v, "resource_ids")).transpose()?;
+    let groups = v.get("group_ids").map(|_| ids(v, "group_ids")).transpose()?;
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND role='member'
+            AND state='active' AND department_id=$4)
+          AND ($2::bigint[] IS NULL OR NOT EXISTS(SELECT 1 FROM user_grants ug WHERE ug.user_id=$1
+             AND (ug.origin_department_id IS DISTINCT FROM $4 OR NOT(ug.resource_id=ANY($2)))))
+          AND ($3::bigint[] IS NULL OR NOT EXISTS(SELECT 1 FROM group_members gm
+             JOIN resource_groups g ON g.id=gm.group_id WHERE gm.user_id=$1 AND g.department_id=$4
+             AND NOT(gm.group_id=ANY($3))))")
+        .bind(user).bind(resources).bind(groups).bind(department)
+        .fetch_one(&mut **tx).await?)
+}
+async fn user_grants_tx(s: &App, scope: ManagementScope, id: i64, v: &Value, department_lane: Option<i64>)
+    -> Result<bool, Error>
+{
     let who = scope.actor();
     let mut tx = s.pool.begin().await?;
-    crate::groups::graph_lock(&mut tx).await?;
+    if let Some(department) = department_lane {
+        crate::groups::department_graph_lock(&mut tx, department).await?;
+    } else {
+        crate::groups::graph_lock(&mut tx).await?;
+    }
     crate::management::check_actor(&mut tx, scope).await?;
     crate::management::target(&mut tx, scope, "users", id).await?;
     if scope.department().is_some() {
@@ -580,9 +618,27 @@ pub async fn user_grants(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-    replace_user_grants(&mut tx, scope, false, id, &v).await?;
+    if let Some(department) = department_lane {
+        if !department_grants_are_additive(&mut tx, department, id, v).await? {
+            // Release every shared/row lock before asking for the global
+            // exclusive lock. There have been no writes in this transaction.
+            tx.rollback().await?;
+            return Ok(false);
+        }
+    }
+    replace_user_grants(&mut tx, scope, false, id, v).await?;
     audit(&mut tx, Some(who), "user.grants_updated", id).await?;
     tx.commit().await?;
+    Ok(true)
+}
+pub async fn user_grants(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, Json(v): J) -> R {
+    let scope = management_scope(&s, &h).await?;
+    if let ManagementScope::Department { department, .. } = scope {
+        if user_grants_tx(&s, scope, id, &v, Some(department)).await? {
+            return Ok(ok());
+        }
+    }
+    user_grants_tx(&s, scope, id, &v, None).await?;
     Ok(ok())
 }
 fn lab_display_order(v: &Value) -> Result<Option<i32>, Error> {
