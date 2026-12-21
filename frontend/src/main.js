@@ -523,6 +523,7 @@ function wireDownloads(now) {
             "/resources/" + id(target.dataset.resourceFiles) + "/attachments",
           );
           if (!target.isConnected) return;
+          if (!Array.isArray(d?.items)) throw Error("未取得有效的附件列表，请重试。");
           const rows = arr(d)
             .map(
               (o) =>
@@ -909,6 +910,7 @@ document.addEventListener("click", async (e) => {
       }
       openResourceTokenConfirmation(modal, status);
     } else if (a === "manage-files") {
+      b.parentElement?.querySelectorAll("[data-attachment-read-error]").forEach(warn => warn.remove());
       await fileDialog(i);
     }
   } catch (err) {
@@ -917,6 +919,7 @@ document.addEventListener("click", async (e) => {
       const warn = document.createElement("div");
       warn.setAttribute("role", "alert");
       warn.className = "form-error";
+      if (a === "manage-files") warn.dataset.attachmentReadError = "";
       warn.textContent = err.message;
       host.append(warn);
     } else flash(err.message);
@@ -964,6 +967,7 @@ async function fileDialog(n, current = beginDialogIntent()) {
   if (!current()) return;
   const r = await api("/resources/" + id(n) + "/attachments");
   if (!current()) return;
+  if (!Array.isArray(r?.items)) throw Error("未取得有效的附件列表，请重试。");
   const files = arr(r)
     .map(
       (o) =>
