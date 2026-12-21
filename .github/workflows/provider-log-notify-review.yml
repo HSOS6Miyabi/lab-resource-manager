@@ -1,7 +1,7 @@
 name: Log notification recovery model (isolated review only)
 on:
   push:
-    branches: [review/lab-provider-log-notify-wvm-20261221]
+    branches: [review/lab-provider-log-reconnect-wvm-20261221]
     paths:
       - '.github/workflows/provider-log-notify-review.yml'
       - 'sso/provider/log-notification-model.mjs'
@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   model:
-    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-provider-log-notify-wvm-20261221'
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-provider-log-reconnect-wvm-20261221'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
