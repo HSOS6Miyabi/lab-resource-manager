@@ -91,4 +91,10 @@ PYLDAPS
 # Run the actual portal/PG/LDAPS concurrency journey only in isolated PR validation.
 if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
     bash "$root/e2e/department_ldap_approval.sh" "$root" "$candidate_id" "$LAB_SSH_QA_IMAGE"
+    echo 'Verify directory-authoritative password policy with real isolated LDAPS; not a portal LDAP adapter test'
+    docker run --rm --pull=never --network=none --user=10001:10001 --read-only \
+      --cap-drop=ALL --security-opt=no-new-privileges \
+      --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=128m --env HOME=/tmp --env TMPDIR=/tmp \
+      --mount "type=bind,src=$root/identity/tests/password_policy_authority_fixture.py,dst=/qa/policy.py,readonly" \
+      --entrypoint /usr/bin/python3 "$qa_image_id" -I /qa/policy.py
 fi

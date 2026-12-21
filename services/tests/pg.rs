@@ -124,6 +124,7 @@ async fn private_media_and_credential_mail() {
         .execute(&pg)
         .await
         .unwrap();
+    sqlx::raw_sql(include_str!("../../backend/src/password_policy.sql")).execute(&pg).await.unwrap();
     let d = tempfile::tempdir().unwrap();
     let s = ServiceState::new(
         pg.clone(),
@@ -287,6 +288,7 @@ async fn private_media_and_credential_mail() {
             .0,
         StatusCode::OK
     );
+    sqlx::query("UPDATE users SET password_force_change=true WHERE id=2").execute(&pg).await.unwrap();
     let old_session = vec![1u8; 32];
     sqlx::query(
         "INSERT INTO sessions(token_digest,user_id,expires_at)VALUES($1,2,now()+interval '1 hour')",
@@ -321,6 +323,7 @@ async fn private_media_and_credential_mail() {
         j(&r, "POST", "/auth/reset-password", None, payload).await.0,
         StatusCode::OK
     );
+    assert!(sqlx::query_scalar::<_,bool>("SELECT NOT password_force_change AND password_last_changed_at IS NOT NULL FROM users WHERE id=2").fetch_one(&pg).await.unwrap());
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sessions WHERE user_id=2")
             .fetch_one(&pg)

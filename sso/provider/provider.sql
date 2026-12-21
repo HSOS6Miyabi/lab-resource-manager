@@ -75,7 +75,7 @@ BEGIN
   WHERE u.id=actor AND u.role='admin' AND u.state='active' AND c.issuer=i AND c.client_id=client_key
     AND c.protocol='oidc' AND r.kind='application' AND r.active
     AND (NOT u.require_verified_email OR u.email_verified)
-    AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)
+    AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM public.portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required)
     AND EXISTS(SELECT 1 FROM public.effective_grants g WHERE g.user_id=u.id AND g.resource_id=r.id)
     AND NOT EXISTS(SELECT 1 FROM public.provider_portal_subjects p
       WHERE p.issuer=i AND p.user_id=u.id AND p.kind='fallback');
@@ -169,7 +169,7 @@ CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
    AND a.client_id=c.client_id AND a.issuer=c.issuer AND a.subject=l.subject
    AND a.bound_username=u.username AND u.role='admin'
  WHERE u.state='active' AND (NOT u.require_verified_email OR u.email_verified)
-   AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date);
+   AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM public.portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required);
 GRANT SELECT ON provider_accounts TO lab_provider;
 CREATE OR REPLACE VIEW provider_catalog_grants WITH (security_barrier=true) AS
  SELECT user_id,resource_id FROM provider_accounts;
@@ -237,4 +237,6 @@ $$;
 ALTER FUNCTION public.record_application_login(bigint,bigint,text,boolean,inet,text) OWNER TO lab_app;
 REVOKE ALL ON FUNCTION public.record_application_login(bigint,bigint,text,boolean,inet,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.record_application_login(bigint,bigint,text,boolean,inet,text) TO lab_provider;
+CREATE OR REPLACE VIEW public.provider_password_policy_ready AS SELECT true AS ready;
+GRANT SELECT ON public.provider_password_policy_ready TO lab_app,lab_provider;
 COMMIT;

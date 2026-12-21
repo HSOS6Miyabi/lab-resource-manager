@@ -1,4 +1,5 @@
 import { renderFields } from "./directory-editor.js";
+import { loadGlobalPasswordPolicy, loadUserPasswordPolicy, globalPasswordPolicyPanel, userPasswordPolicyPanel } from "./password-policy-admin.js";
 import { userDirectory, directoryColumn, bindUserForm } from "./user-form.js";
 import { sizeDialog } from "./dialog-size.js";
 import { termControl } from "./account-term.js";
@@ -263,7 +264,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
     throw Error("没有管理此应用的权限。");
   const itemName = applicationOnly ? "应用" : nms[k];
   let out = hide("_id", n || "") + hide("_type", k);
-  let labsForUser = [], directory;
+  let labsForUser = [], directory, passwordPolicy;
   if (k === "users") {
     const canManageRole = n && !isGlobalAdmin(actor) && !isLabAdmin(actor) && (
       v.role === "lab_admin" ||
@@ -280,13 +281,15 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       return modal("编辑用户", "<p>" + esc(v.real_name) + "（" +
         esc(v.username) + "）</p>" + roleAction);
     }
-    const [labs, departments, profile] = await Promise.all([
+    const [labs, departments, profile, accountPasswordPolicy] = await Promise.all([
       allItems("/admin/labs"),
       isGlobalAdmin(actor) ? allItems("/admin/departments") : [],
       isGlobalAdmin(actor) ? userDirectory(n,v) : null,
+      n && isGlobalAdmin(actor) ? loadUserPasswordPolicy(n) : null,
     ]);
     labsForUser = labs;
     directory = profile;
+    passwordPolicy = accountPasswordPolicy;
     out += '<section class="user-basics"><h3>账号信息</h3><div class="cols">';
     out +=
       field("real_name", "真实姓名", { required: true, value: v.real_name }) +
@@ -475,6 +478,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
   const d = modal(
     (n ? "编辑" : "新增") + itemName,
     div +
+      (k === "users" && isGlobalAdmin(actor) ? userPasswordPolicyPanel(n,passwordPolicy,!!directory?.managed) : "") +
       (n && !(k === "labs" && isLabAdmin(actor))
         ? '<hr class="divider">' +
           button(
@@ -711,7 +715,7 @@ async function settingsPage(tab) {
     if (tab === "login-retention") {
       c = await loginRetentionPanel();
     } else if (tab === "general") {
-      const s = await api("/admin/settings");
+      const [s,passwordPolicy] = await Promise.all([api("/admin/settings"),loadGlobalPasswordPolicy()]);
       c = form(
         "general",
         field("invite_email_policy", "受邀用户邮箱验证", {
@@ -740,7 +744,7 @@ async function settingsPage(tab) {
             help: "新用户 RID 等于起始值加上 UID 的两倍。修改设置不会重写已有用户的 SID。",
           }),
         "保存通用设置",
-      );
+      ) + globalPasswordPolicyPanel(passwordPolicy);
     } else if (tab === "mail" || tab === "storage") {
       c = await settingsForm(tab);
     } else {
