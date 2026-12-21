@@ -267,7 +267,7 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
     query.push_bind(digest(session)).push(" AND (k.site_key=")
       .push_bind(site.key()).push(" OR (").push_bind(s.sites.legacy_root())
       .push(" AND k.site_key IS NULL)) AND k.expires_at>now()
-      AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date)");
+      AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required)");
     match scope {
         Scope::Mine(uid) => {
             query.push(" AND u.id=").push_bind(uid);

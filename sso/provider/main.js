@@ -73,8 +73,8 @@ async function remember(id) {
 await db.query("select 1 from provider_accounts,provider_state limit 0");
 const schema = await db.query(`select coalesce(has_function_privilege(
   to_regprocedure('public.reserve_provider_portal_subject(bigint,text,text,bigint)'), 'EXECUTE'),
-  false) as provider_subjects_ready`);
-if (!schema.rows[0]?.provider_subjects_ready) {
+  false) as provider_subjects_ready, to_regclass('public.provider_password_policy_ready') IS NOT NULL AS password_policy_ready`);
+if (!schema.rows[0]?.provider_subjects_ready || !schema.rows[0]?.password_policy_ready) {
   throw new Error("Provider database migration required: apply the matching provider.sql before starting the provider");
 }
 setInterval(
@@ -86,7 +86,7 @@ setInterval(
 ).unref();
 async function session(req) {
   const user = await portal(req, "/me");
-  return user?.verification_required ? undefined : user?.id;
+  return user?.verification_required || user?.password_change_required ? undefined : user?.id;
 }
 function build(clients) {
   const saml = federation(

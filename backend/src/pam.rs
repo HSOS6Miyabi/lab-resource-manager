@@ -135,7 +135,7 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
     if auth && (p.is_empty() || p.len() > 1024 || p.contains('\0')) || !auth && !p.is_empty() {
         return Err(denied());
     }
-    let candidate:Option<(i64,i64,bool,Option<String>)>=sqlx::query_as("SELECT u.id,u.auth_epoch,(u.migrated OR u.directory_managed),u.password_hash FROM users u JOIN LATERAL (SELECT 1 FROM effective_grants g WHERE g.user_id=u.id AND g.resource_id=$1 LIMIT 1) grant_check ON true WHERE u.username=$2 AND u.uid_number=$3 AND u.gid_number=$4 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)").bind(rid).bind(&q.username).bind(q.uid_number).bind(q.gid_number).fetch_optional(&s.pool).await.map_err(|_|offline())?;
+    let candidate:Option<(i64,i64,bool,Option<String>)>=sqlx::query_as("SELECT u.id,u.auth_epoch,(u.migrated OR u.directory_managed),u.password_hash FROM users u JOIN LATERAL (SELECT 1 FROM effective_grants g WHERE g.user_id=u.id AND g.resource_id=$1 LIMIT 1) grant_check ON true WHERE u.username=$2 AND u.uid_number=$3 AND u.gid_number=$4 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required)").bind(rid).bind(&q.username).bind(q.uid_number).bind(q.gid_number).fetch_optional(&s.pool).await.map_err(|_|offline())?;
     let Some((id, epoch, managed, phc)) = candidate else {
         if auth {
             let _ = verify(s, p.to_string(), (*s.dummy_hash).clone()).await?;
@@ -164,7 +164,7 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
         }
     }
     // A grant, host credential or password may have changed during the asynchronous verify.
-    let still:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users u JOIN effective_grants g ON g.user_id=u.id JOIN resources r ON r.id=g.resource_id JOIN host_keys k ON k.resource_id=r.id WHERE u.id=$1 AND u.auth_epoch=$2 AND r.id=$3 AND r.active AND r.kind='server' AND k.token_digest=$4 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date) AND u.username=$5 AND u.uid_number=$6 AND u.gid_number=$7)").bind(id).bind(epoch).bind(rid).bind(&hd).bind(&q.username).bind(q.uid_number).bind(q.gid_number).fetch_one(&s.pool).await.map_err(|_|offline())?;
+    let still:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users u JOIN effective_grants g ON g.user_id=u.id JOIN resources r ON r.id=g.resource_id JOIN host_keys k ON k.resource_id=r.id WHERE u.id=$1 AND u.auth_epoch=$2 AND r.id=$3 AND r.active AND r.kind='server' AND k.token_digest=$4 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required) AND u.username=$5 AND u.uid_number=$6 AND u.gid_number=$7)").bind(id).bind(epoch).bind(rid).bind(&hd).bind(&q.username).bind(q.uid_number).bind(q.gid_number).fetch_one(&s.pool).await.map_err(|_|offline())?;
     crate::resource_login::record_check(s, phase, Some(id), rid, still, origin);
     if !still {
         return Err(denied());

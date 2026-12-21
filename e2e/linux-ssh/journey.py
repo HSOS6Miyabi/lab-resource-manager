@@ -2,6 +2,7 @@
 import ssl
 import http.cookiejar
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess as sp
@@ -248,6 +249,24 @@ finally:
     tty_config(cfg)
 refresh()
 pass_case('interactive SSH password/key, actual failover, opt-out; no diagnostic bytes in noninteractive, forced-PTY command, SFTP or SCP')
+if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+    # Existing synthetic local host/user only; central account policy still governs each login.
+    policy=f"/admin/users/{u['id']}/password-policy"
+    assert admin("GET",policy)["policy_authority"]=="local"
+    admin("PUT",policy,{"password_force_change":True,"password_age_override_days":None})
+    assert member("GET","/me")["password_change_required"] is True
+    for method in ("publickey","password"):
+        assert ssh(method,"id -u",ok=False).returncode!=0
+    next_pw="Aa9!"+secrets.token_urlsafe(18)
+    assert member("POST","/me/password",{"current_password":pw,"new_password":next_pw})["ok"]
+    member("POST","/auth/login",{"username":name,"password":next_pw})
+    # Only update the disposable qa container's existing fixture password file.
+    exe("sh","-ec","umask 077; cat > /run/lab-test/password",stdin=next_pw+"\n")
+    pw=next_pw
+    refresh()
+    assert ssh("password","id -u").stdout.strip()==str(uid)
+    pass_case("local password policy uses authoritative PAM account state; verified owner change restores ordinary SSH")
+
 # Do not refresh NSS lease yet: auth/account must deny even while the same UID is locally resolvable.
 grant(False)
 assert exe('getent','passwd',name,ok=False).returncode==0,'cached identity expired before revoke case'

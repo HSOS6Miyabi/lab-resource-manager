@@ -354,7 +354,7 @@ async fn app_check(
     let decision:Option<(i64,Option<i64>,bool,Option<i64>,chrono::DateTime<chrono::Utc>)>=sqlx::query_as(
         "SELECT r.id,l.user_id,EXISTS(SELECT 1 FROM effective_grants g JOIN users u ON u.id=g.user_id
            WHERE g.resource_id=r.id AND u.id=l.user_id AND u.state='active'
-            AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date)),
+            AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required)),
          (SELECT generation FROM oidc_provider p WHERE p.id=1 AND p.enabled AND p.issuer=$2),statement_timestamp()
          FROM sso_app_gate k JOIN resources r ON r.id=k.resource_id AND r.kind='application' AND r.active
          LEFT JOIN oidc_subject_link l ON l.issuer=$2 AND l.subject=$3
@@ -406,7 +406,7 @@ async fn gateway_check(State(s): State<App>, h: HeaderMap) -> Result<Response, E
         .and_then(|v| v.strip_prefix("Bearer "))
         .filter(|v| v.len() == 64)
         .ok_or_else(Error::forbidden)?;
-    let name:Option<String>=sqlx::query_scalar("SELECT u.username FROM sso_app_gate k JOIN resources r ON r.id=k.resource_id AND r.kind='application' AND r.active JOIN effective_grants g ON g.resource_id=r.id JOIN users u ON u.id=g.user_id AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) WHERE k.token_hash=$1 AND u.id=$2")
+    let name:Option<String>=sqlx::query_scalar("SELECT u.username FROM sso_app_gate k JOIN resources r ON r.id=k.resource_id AND r.kind='application' AND r.active JOIN effective_grants g ON g.resource_id=r.id JOIN users u ON u.id=g.user_id AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required) WHERE k.token_hash=$1 AND u.id=$2")
  .bind(digest(bearer)).bind(id).fetch_optional(&s.pool).await?;
     let name = name.ok_or_else(Error::forbidden)?;
     let mut out = axum::http::StatusCode::NO_CONTENT.into_response();

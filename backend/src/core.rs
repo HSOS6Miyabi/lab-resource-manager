@@ -247,14 +247,15 @@ pub fn cookie_token<'a>(h: &'a HeaderMap, name: &str) -> Option<&'a str> {
     .then_some(t)
 }
 pub async fn actor(s: &App, h: &HeaderMap) -> Result<(i64, String), Error> {
-    let (id,role,pending)=session_actor(s,h).await?;
+    let (id,role,pending,password_pending)=session_actor(s,h).await?;
+    if password_pending {return Err(crate::password_policy::required_error());}
     if pending {return Err(Error::forbidden());}
     Ok((id,role))
 }
-pub async fn session_actor(s: &App, h: &HeaderMap) -> Result<(i64, String, bool), Error> {
+pub async fn session_actor(s: &App, h: &HeaderMap) -> Result<(i64, String, bool, bool), Error> {
     let site = s.sites.resolve(h).ok_or_else(Error::forbidden)?;
     let t = cookie_token(h, site.cookie_name()).ok_or_else(Error::unauth)?;
-    sqlx::query_as("SELECT u.id,u.role,u.require_verified_email AND NOT u.email_verified FROM sessions k JOIN users u ON u.id=k.user_id WHERE k.token_digest=$1 AND (k.site_key=$2 OR ($3 AND k.site_key IS NULL)) AND k.expires_at>now() AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)").bind(digest(t)).bind(site.key()).bind(s.sites.legacy_root()).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)
+    sqlx::query_as("SELECT u.id,u.role,u.require_verified_email AND NOT u.email_verified,COALESCE((SELECT p.password_change_required FROM portal_local_password_status p WHERE p.id=u.id),false) FROM sessions k JOIN users u ON u.id=k.user_id WHERE k.token_digest=$1 AND (k.site_key=$2 OR ($3 AND k.site_key IS NULL)) AND k.expires_at>now() AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)").bind(digest(t)).bind(site.key()).bind(s.sites.legacy_root()).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)
 }
 pub async fn administrator(s: &App, h: &HeaderMap) -> Result<i64, Error> {
     let (a, r) = actor(s, h).await?;
@@ -267,9 +268,9 @@ pub async fn administrator(s: &App, h: &HeaderMap) -> Result<i64, Error> {
 pub async fn user_json(s: &App, id: i64) -> Result<Value, Error> {
     Ok(
         sqlx::query_scalar(if cfg!(feature = "services") {
-            "SELECT to_jsonb(p)||jsonb_build_object('verification_required',(SELECT require_verified_email AND NOT email_verified FROM users WHERE id=p.id),'has_avatar',EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=p.id),'contact_email_verified',EXISTS(SELECT 1 FROM users u WHERE u.id=p.id AND u.contact_email_verified_at IS NOT NULL)) FROM public_users p WHERE id=$1"
+            "SELECT to_jsonb(p)||jsonb_build_object('verification_required',(SELECT require_verified_email AND NOT email_verified FROM users WHERE id=p.id),'has_avatar',EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=p.id),'contact_email_verified',EXISTS(SELECT 1 FROM users u WHERE u.id=p.id AND u.contact_email_verified_at IS NOT NULL))||COALESCE((SELECT to_jsonb(pw)-'id' FROM portal_local_password_status pw WHERE pw.id=p.id),jsonb_build_object('password_change_required',false,'password_expires_at',NULL,'password_change_reason',NULL)) FROM public_users p WHERE id=$1"
         } else {
-            "SELECT to_jsonb(p)||jsonb_build_object('verification_required',(SELECT require_verified_email AND NOT email_verified FROM users WHERE id=p.id),'contact_email_verified',EXISTS(SELECT 1 FROM users u WHERE u.id=p.id AND u.contact_email_verified_at IS NOT NULL)) FROM public_users p WHERE id=$1"
+            "SELECT to_jsonb(p)||jsonb_build_object('verification_required',(SELECT require_verified_email AND NOT email_verified FROM users WHERE id=p.id),'contact_email_verified',EXISTS(SELECT 1 FROM users u WHERE u.id=p.id AND u.contact_email_verified_at IS NOT NULL))||COALESCE((SELECT to_jsonb(pw)-'id' FROM portal_local_password_status pw WHERE pw.id=p.id),jsonb_build_object('password_change_required',false,'password_expires_at',NULL,'password_change_reason',NULL)) FROM public_users p WHERE id=$1"
         })
             .bind(id)
             .fetch_one(&s.pool)
