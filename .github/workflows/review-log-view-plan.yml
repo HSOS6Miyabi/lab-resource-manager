@@ -1,0 +1,48 @@
+name: Review whole login log view query plans
+on:
+  push:
+    branches: ['review/log-view-plan-b54c276']
+    paths:
+      - '.github/workflows/review-log-view-plan.yml'
+      - 'backend/tests/log_view_plan_review.sql'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native disposable whole-view plan only
+        shell: bash
+        run: |
+          set -euo pipefail
+          cid=''
+          cleanup() {
+            if [[ "$cid" =~ ^[a-f0-9]{64}$ ]]; then docker rm -fv "$cid" >/dev/null 2>&1 || true; fi
+          }
+          trap cleanup EXIT
+          cid="$(docker run -d --network none --cpus 2 --memory 3g --shm-size 256m \
+           -e POSTGRES_USER=lab_fixture -e POSTGRES_DB=lrm_wvm_log_view_plan_b54c276 \
+           -e POSTGRES_PASSWORD=synthetic-fixture-only -e TIMESCALEDB_TELEMETRY=off \
+           timescale/timescaledb:2.29.1-pg17@sha256:981e3016a2810fec47515e3828ad70ae97b84f4c9ef63d032180b54f61566fd6 \
+           -c shared_preload_libraries=timescaledb,pg_stat_statements)"
+          [[ "$cid" =~ ^[a-f0-9]{64}$ ]]
+          db(){ docker exec -i -e PGPASSWORD=synthetic-fixture-only "$cid" psql -Xw -h 127.0.0.1 -p 5432 -v ON_ERROR_STOP=1 -U lab_fixture -d lrm_wvm_log_view_plan_b54c276 "$@"; }
+          for attempt in {1..60}; do
+            if docker exec "$cid" pg_isready -h 127.0.0.1 -p 5432 -U lab_fixture -d lrm_wvm_log_view_plan_b54c276 >/dev/null; then
+              if [[ "$(db -qAt -c 'SELECT 1' </dev/null)" = 1 ]]; then break; fi
+            fi
+            if [[ "$attempt" == 60 ]]; then exit 1; fi
+            sleep 1
+          done
+          db -c 'CREATE EXTENSION IF NOT EXISTS timescaledb' -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
+          # Exact original bootstrap SQL order, no actual app/login/server process.
+          cat backend/src/schema.sql backend/src/password_policy.sql backend/src/resource_catalog_index.sql \
+            backend/src/passkeys.sql backend/src/group_directory.sql backend/src/directory_wake.sql \
+            backend/src/posix_ids.sql backend/src/lab_admin.sql sso/schema.sql backend/src/samba_sid.sql \
+            backend/src/resource_login.sql backend/src/log_hypertables.sql | db -1
+          db -c 'SHOW shared_preload_libraries'
+          db -qAt < backend/tests/log_view_plan_review.sql
