@@ -634,7 +634,17 @@ button.lab-switch {
 form[data-f="apply"] > .cols, .approval-profile .cols { gap: 1rem; }
 .approval-profile { min-width: 0; grid-column: 1 / -1; display: grid; gap: 1rem; }
 .approval-profile .cols { grid-template-columns: repeat(auto-fit,minmax(min(100%,17rem),1fr)); }
-lab-data-grid input.invite-url { display: block; width: clamp(14rem,28vw,36rem); margin-block-start: .4rem; padding: .4rem .55rem; font-size: .87rem; user-select: all; }
+/* Reuse the standard .field input and focus treatment inside a table cell. */
+lab-data-grid .invite-link-field {
+  width: clamp(14rem, 28vw, 36rem);
+  max-width: 100%;
+  margin: var(--space-related) 0 0;
+  font-size: 1rem;
+}
+lab-data-grid .invite-link-field input {
+  min-width: 0;
+  user-select: all;
+}
 
 .account-status { display: grid; align-content: start; gap: .55rem; }
 .account-status label { display: flex; align-items: center; gap: .6rem; min-height: 2.6rem; cursor: pointer; }

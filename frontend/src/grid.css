@@ -267,7 +267,9 @@ lab-data-grid td[data-label="过期日期"] {
       color: var(--muted);
       margin-bottom: 3px;
     }
-    & td:is(:not([data-label]), [data-label="邮箱"]) { grid-column: 1 / -1; }
+    & td:is(:not([data-label]), [data-label="邮箱"]),
+    & td:has(.invite-link-field) { grid-column: 1 / -1; }
+    & .invite-link-field { width: 100%; }
   }
 }
 .grid-pager {
