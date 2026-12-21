@@ -12,9 +12,11 @@ const server = createServer(async(req,res)=>{
     if(path.startsWith("/realms/lab/resume/")) {res.writeHead(200,{"Content-Type":"text/html"});res.end("<title>Synthetic normal return</title>");return;}
     const f=resolve(root,"."+(path==="/"?"/index.html":path));
     assert(f.startsWith(root+sep));
+    // Read before committing the success status; a normal missing resource is 404.
+    const bytes=await readFile(f);
     res.writeHead(200,{"Content-Type":({".js":"text/javascript",".css":"text/css",".html":"text/html",".wasm":"application/wasm"})[extname(f)]||"application/octet-stream"});
-    res.end(await readFile(f));
-  }catch{res.writeHead(404);res.end();}
+    res.end(bytes);
+  }catch{if(!res.headersSent){res.writeHead(404);res.end();}else res.destroy();}
 });
 await new Promise(r=>server.listen(0,"127.0.0.1",r));
 const origin="http://127.0.0.1:"+server.address().port;
@@ -23,7 +25,7 @@ async function pageFixture({width=390,colorScheme="light",mode="none",hasAvatar=
   const context=await browser.newContext({viewport:{width,height:width===320?680:900},colorScheme,hasTouch:width<880});
   const page=await context.newPage();page.setDefaultTimeout(8000);
   const actor={id:7,username:"fixture_member",real_name:"合成实验成员",role,is_admin:role==="admin",department_id:role==="admin"?null:5,state:"active",has_avatar:hasAvatar,expires_on:"2027-11-30"};
-  let policy=mode, outcome="success", avatar=null, optionsReads=0, profileReads=0, uploads=0, writes=[];const errors=[];
+  let policy=mode, outcome="success", avatar=null, optionsReads=0, profileReads=0, uploads=0, logouts=0, writes=[];const errors=[];
   page.on("pageerror",e=>errors.push(String(e)));
   await context.route("**/*",async route=>{
     const req=route.request(),url=new URL(req.url());
@@ -32,6 +34,7 @@ async function pageFixture({width=390,colorScheme="light",mode="none",hasAvatar=
     const path=url.pathname.slice(7),method=req.method();let body={items:[],total:0,page:Number(url.searchParams.get("page")||1),page_size:Number(url.searchParams.get("page_size")||25)},status=200;
     if(path==="/setup")body={initialized:true};
     else if(path==="/me"&&method==="GET"){profileReads++;if(signedIn)body=actor;else{status=401;body={error:{message:"未登录"}};}}
+    else if(path==="/auth/logout"&&method==="POST"){logouts++;signedIn=false;body={ok:true};}
     else if(path==="/me/options"){optionsReads++;if(policy==="read-error"){status=503;body={error:{message:"合成读取失败"}};}else body={shells:["/bin/bash"],default_shell:"/bin/bash",avatar_policy:policy};}
     else if(path==="/me/avatar"&&method==="PUT"){
       uploads++;const data=req.postDataBuffer();assert(data.includes(Buffer.from("ftypavif")));
@@ -45,12 +48,15 @@ async function pageFixture({width=390,colorScheme="light",mode="none",hasAvatar=
     else if(path==="/public/mail-capabilities")body={email_verification:false};
     await route.fulfill({status,json:body});
   });
-  return {page,context,actor,errors,writes,stats:()=>({optionsReads,profileReads,uploads}),setOutcome:x=>outcome=x};
+  return {page,context,actor,errors,writes,stats:()=>({optionsReads,profileReads,uploads,logouts}),setOutcome:x=>outcome=x,setPolicy:x=>policy=x};
 }
 async function open(f,route="resources") {await f.page.goto(origin+"/#/"+route);await f.page.locator("#main").waitFor();}
 async function settle(f,expected){await f.page.waitForFunction(()=>document.querySelector("#main"));if(expected){await f.page.locator(".avatar-policy-dialog[open]").waitFor();}else{await f.page.waitForTimeout(250);assert.equal(await f.page.locator(".avatar-policy-dialog").count(),0);}}
 async function closeFixture(f){assert.deepEqual(f.errors,[]);await f.context.close();}
 try{
+  // Keep the fixture alive on an ordinary missing static asset on every platform.
+  const missing=await fetch(origin+"/__avatar-policy-fixture-missing__.ico");assert.equal(missing.status,404);
+  assert.equal((await fetch(origin+"/")).status,200);
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_BIN||undefined,headless:true});
   for(const width of [320,390,1440])for(const colorScheme of ["light","dark"]){
     const role=width===320?"member":width===390?"department_admin":"admin";
@@ -75,6 +81,7 @@ try{
           assert.equal(await d.count(),0);assert.equal(f.stats().optionsReads,1);assert.equal(f.actor.has_avatar,false);
         }else{
           assert.equal(await d.getByRole("button",{name:/关闭|跳过/}).count(),0);
+          assert.equal(await d.getByRole("button",{name:"退出登录",exact:true}).count(),1);
           await f.page.keyboard.press("Escape");assert.equal(await d.isVisible(),true);
           await f.page.mouse.click(1,1);assert.equal(await d.isVisible(),true);
           assert.equal(f.actor.has_avatar,false);
@@ -118,7 +125,26 @@ try{
   assert.equal(existing.actor.has_avatar,true);assert.equal(existing.stats().uploads,1);await closeFixture(existing);
   const sso=await pageFixture({mode:"required"});const flow="00000000-0000-4000-8000-000000000001";await sso.page.goto(origin+"/#/login?flow="+flow);await sso.page.waitForURL(origin+"/realms/lab/resume/"+flow);assert.equal(sso.stats().optionsReads,0);assert.equal(sso.stats().uploads,0);await closeFixture(sso);
   const anonymous=await pageFixture({mode:"required",signedIn:false});await anonymous.page.goto(origin+"/#/login");await anonymous.page.locator('form[data-f="login"]').waitFor();assert.equal(await anonymous.page.locator(".avatar-policy-dialog").count(),0);assert.equal(anonymous.stats().optionsReads,0);await closeFixture(anonymous);
-  const unavailable=await pageFixture({mode:"read-error"});await open(unavailable);await settle(unavailable,false);assert.equal(unavailable.stats().optionsReads,1);await closeFixture(unavailable);
+  const unavailable=await pageFixture({width:320,colorScheme:"dark",mode:"read-error"});await open(unavailable);await settle(unavailable,false);
+  const warning=unavailable.page.locator(".avatar-policy-read-error");await warning.waitFor();
+  assert.match(await warning.getByRole("status").textContent(),/暂时无法确认/);
+  assert.equal(unavailable.stats().optionsReads,1);
+  assert.ok((await warning.getByRole("button",{name:"重试读取"}).boundingBox()).height>=44);
+  assert.equal(await warning.evaluate(e=>e.scrollWidth<=e.clientWidth+1),true);
+  await unavailable.page.screenshot({path:resolve(out,"320-dark-policy-read-error.png")});
+  await unavailable.page.waitForTimeout(500);assert.equal(unavailable.stats().optionsReads,1);
+  await warning.getByRole("button",{name:"重试读取"}).click();
+  await unavailable.page.waitForFunction(()=>document.querySelector("[data-avatar-policy-retry]")?.disabled===false);
+  assert.equal(await warning.count(),1);assert.equal(unavailable.stats().optionsReads,2);
+  unavailable.setPolicy("required");await warning.getByRole("button",{name:"重试读取"}).click();
+  const recovered=unavailable.page.locator(".avatar-policy-dialog[open]");await recovered.waitFor();
+  assert.equal(await warning.count(),0);assert.equal(unavailable.stats().optionsReads,3);
+  assert.equal(await recovered.getAttribute("data-avatar-policy"),"required");
+  await recovered.getByRole("button",{name:"退出登录",exact:true}).click();
+  await unavailable.page.waitForURL("**/#/login");await unavailable.page.locator('form[data-f="login"]').waitFor();
+  assert.equal(await recovered.count(),0);assert.equal(await warning.count(),0);
+  assert.equal(unavailable.stats().logouts,1);assert.equal(unavailable.stats().uploads,0);assert.equal(unavailable.stats().optionsReads,3);assert.equal(unavailable.actor.has_avatar,false);
+  await unavailable.page.screenshot({path:resolve(out,"320-dark-policy-logged-out.png")});await closeFixture(unavailable);
   const unknown=await pageFixture({mode:"required"});delete unknown.actor.has_avatar;await open(unknown);await settle(unknown,false);assert.equal(unknown.stats().optionsReads,0);await closeFixture(unknown);
-  console.log(JSON.stringify({ordinaryCases:receipts.length,actualUploadOutcomes:3,adminModes:3,adminMobileCases:2,existingAvatarFlow:1,normalReturnAndLogin:2,unknownStateCases:2,receipts}));
+  console.log(JSON.stringify({ordinaryCases:receipts.length,actualUploadOutcomes:3,adminModes:3,adminMobileCases:2,existingAvatarFlow:1,normalReturnAndLogin:2,unknownStateCases:2,manualPolicyRetries:2,normalLogout:1,receipts}));
 }finally{await browser?.close();server.close();}

@@ -18,8 +18,15 @@ export function avatarPolicyForm(value) {
 }
 
 export function createAvatarPolicyPrompt({ readPolicy, readUser }) {
-  let session = null, dialog = null;
+  let session = null, dialog = null, notice = null;
+  function clearNotice() {
+    const restoreFocus = notice?.contains(document.activeElement);
+    notice?.remove();
+    notice = null;
+    if (restoreFocus) document.getElementById("main")?.focus({ preventScroll: true });
+  }
   function hide() {
+    clearNotice();
     if (!dialog) return;
     cleanAvatar();
     dialog.close();
@@ -33,7 +40,30 @@ export function createAvatarPolicyPrompt({ readPolicy, readUser }) {
   function invalidate() {
     if (session) session.policy = null;
   }
-  async function show({ user, current, upload, confirmed }) {
+  function showReadFailure(context, active) {
+    if (!context.current() || active !== session || dialog) return;
+    const main = document.getElementById("main");
+    if (!main) return;
+    if (!notice?.isConnected) {
+      notice = document.createElement("section");
+      notice.className = "avatar-policy-read-error";
+      notice.setAttribute("aria-label", "头像策略读取状态");
+      notice.innerHTML = '<p role="status" aria-live="polite"></p>' +
+        '<button type="button" class="secondary" data-avatar-policy-retry>重试读取</button>';
+      main.prepend(notice);
+      const retry = notice.querySelector("[data-avatar-policy-retry]");
+      retry.addEventListener("click", async () => {
+        if (retry.disabled || !context.current() || active !== session) return;
+        retry.disabled = true;
+        notice.querySelector("[role=status]").textContent = "正在确认头像策略…";
+        await show(context);
+      });
+    }
+    notice.querySelector("[role=status]").textContent = "暂时无法确认头像策略。你可以手动重试；不会自动重复读取。";
+    notice.querySelector("[data-avatar-policy-retry]").disabled = false;
+  }
+  async function show(context) {
+    const { user, current, upload, confirmed } = context;
     if (!user || user.id == null || user.has_avatar !== false) return;
     if (!session || session.id !== user.id) session = { id: user.id, policy: null, dismissed: false };
     const active = session;
@@ -43,9 +73,19 @@ export function createAvatarPolicyPrompt({ readPolicy, readUser }) {
       reading.catch(() => { if (active.policy === reading) active.policy = null; });
     }
     let settings;
-    try { settings = await active.policy; } catch { return; }
+    const reading = active.policy;
+    try { settings = await reading; } catch {
+      showReadFailure(context, active);
+      return;
+    }
     if (!current() || active !== session || dialog) return;
     const mode = settings?.avatar_policy;
+    if (!modes.some(([value]) => value === mode)) {
+      if (active.policy === reading) active.policy = null;
+      showReadFailure(context, active);
+      return;
+    }
+    clearNotice();
     if (!['recommended', 'required'].includes(mode) || (mode === 'recommended' && active.dismissed)) return;
     const required = mode === 'required';
     const element = document.createElement('dialog');
@@ -55,9 +95,9 @@ export function createAvatarPolicyPrompt({ readPolicy, readUser }) {
     element.setAttribute('aria-labelledby', 'avatar-policy-title');
     element.setAttribute('aria-describedby', 'avatar-policy-description');
     element.innerHTML = '<div class="row dialog-head"><h2 id="avatar-policy-title" tabindex="-1">设置个人头像</h2>' +
-      (required ? '' : button('avatar-policy-dismiss', '关闭', 'secondary', 'aria-label="关闭头像提示"')) +
+      (required ? button('logout', '退出登录', 'secondary') : button('avatar-policy-dismiss', '关闭', 'secondary', 'aria-label="关闭头像提示"')) +
       '</div><p id="avatar-policy-description" class="muted">' +
-      (required ? '管理员要求在网页工作台设置个人头像。请选择图片并保存成功后继续。' : '管理员建议设置个人头像，便于在资源中心识别你。你也可以稍后在个人设置中完成。') +
+      (required ? '管理员要求在网页工作台设置个人头像。请选择图片并保存成功后继续。退出登录会结束本次会话，不会跳过头像设置。' : '管理员建议设置个人头像，便于在资源中心识别你。你也可以稍后在个人设置中完成。') +
       '</p>' + avatarControls.replaceAll('id="avatar-', 'id="policy-avatar-').replaceAll('for="avatar-', 'for="policy-avatar-');
     const dismiss = () => {
       if (required || active !== session || dialog !== element) return;

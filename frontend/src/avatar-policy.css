@@ -7,3 +7,8 @@
 .avatar-policy-dialog button { min-height: 44px; }
 .avatar-policy-dialog #policy-avatar-preview { width: min(190px, 100%); border-radius: 50%; background: #f1f1ea; border: 1px solid #b8c6bc; }
 .avatar-policy-dialog .form-error { overflow-wrap: anywhere; }
+
+.avatar-policy-read-error { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; border:1px solid var(--line); border-radius:12px; padding:12px 16px; background:var(--card); margin-block-end:16px; }
+.avatar-policy-read-error p { flex:1 1 12rem; margin:0; min-width:0; color:var(--ink); overflow-wrap:anywhere; }
+.avatar-policy-read-error button { min-height:44px; }
+.avatar-policy-dialog .dialog-head > button { flex-shrink:0; }
