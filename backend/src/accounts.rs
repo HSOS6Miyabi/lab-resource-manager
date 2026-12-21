@@ -51,33 +51,38 @@ pub async fn setup(
     tx.commit().await?;
     Ok(ok())
 }
-pub async fn login(
-    State(s): State<App>,
-    Extension(site): Extension<Site>,
-    ConnectInfo(ip): ConnectInfo<SocketAddr>,
-    Json(v): J,
-) -> Result<Response, Error> {
+type Identity = (i64, String, Option<String>, bool, i64);
+type VerifiedLogin = (Identity, Option<zeroize::Zeroizing<String>>);
+
+fn login_input(v: &Value) -> Result<(&str, String), Error> {
     // Keep the username field for old clients. Only the new email branch is
     // case-insensitive; existing directory usernames keep their exact spelling.
-    let identifier = txt(&v, "username", 254).map_err(|_| Error::unauth())?;
-    let by_email = identifier.contains('@');
+    let identifier = txt(v, "username", 254).map_err(|_| Error::unauth())?;
     let pass = v
         .get("password")
         .and_then(Value::as_str)
         .filter(|s| s.len() <= 200)
         .ok_or_else(Error::unauth)?
         .to_owned();
-    throttle(&s, format!("login:{}", ip.ip()), 180, 60)?;
-    type Identity = (i64, String, Option<String>, bool, i64);
-    let u: Option<Identity> = if by_email {
-        // The global lower(email) index covers non-deleted users, so an active
-        // verified address can never identify multiple accounts.
-        sqlx::query_as("SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE lower(email)=lower($1) AND email_verified AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)")
-            .bind(identifier).fetch_optional(&s.pool).await?
-    } else {
-        sqlx::query_as("SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE username=$1 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)")
-            .bind(identifier).fetch_optional(&s.pool).await?
+
+    Ok((identifier, pass))
+}
+
+async fn verify_portal_credentials(
+    s: &App, ip: SocketAddr, identifier: &str, pass: String, term_recovery: bool,
+) -> Result<VerifiedLogin, Error> {
+    let by_email = identifier.contains('@');
+    throttle(s, format!("login:{}", ip.ip()), 180, 60)?;
+    // Exact original ordinary lookup predicates; the recovery cohort ends
+    // here unless it passes the same identity proof and a separate session gate.
+    let identity_sql = match (by_email, term_recovery) {
+        (true, false) => "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE lower(email)=lower($1) AND email_verified AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)",
+        (false, false) => "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE username=$1 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)",
+        (true, true) => "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE lower(email)=lower($1) AND email_verified AND state='active' AND expires_on < (now() AT TIME ZONE 'UTC')::date",
+        (false, true) => "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE username=$1 AND state='active' AND expires_on < (now() AT TIME ZONE 'UTC')::date",
     };
+    let u: Option<Identity> = sqlx::query_as(identity_sql)
+        .bind(identifier).fetch_optional(&s.pool).await?;
     // Successful lookups share the same login budget across both spellings.
     let missing_key;
     let throttle_key = if let Some((_, name, _, _, _)) = &u {
@@ -89,7 +94,7 @@ pub async fn login(
         identifier
     };
     throttle(
-        &s,
+        s,
         format!("login-name:{}", hex::encode(digest(throttle_key))),
         30,
         300,
@@ -99,7 +104,7 @@ pub async fn login(
         .and_then(|u| u.2.clone())
         .unwrap_or_else(|| s.dummy_hash.as_ref().clone());
     let maybe_provision =
-        if u.as_ref().is_some_and(|x| !x.3) && std::env::var_os("LAB_IDENTITY_SOCKET").is_some() {
+        if !term_recovery && u.as_ref().is_some_and(|x| !x.3) && std::env::var_os("LAB_IDENTITY_SOCKET").is_some() {
             Some(zeroize::Zeroizing::new(pass.clone()))
         } else {
             None
@@ -110,20 +115,35 @@ pub async fn login(
             // Do not reveal an address's association with LDAP when bind is
             // rejected or the directory is offline. Username login keeps its
             // existing directory-outage diagnostic.
-            let _ = verify(&s, pass, s.dummy_hash.as_ref().clone()).await?;
+            let _ = verify(s, pass, s.dummy_hash.as_ref().clone()).await?;
             false
         } else {
             result?
         }
     } else {
-        verify(&s, pass, h).await?
+        verify(s, pass, h).await?
     };
-    let Some((id, _, expected_hash, _, epoch)) = u else {
+    let Some(identity) = u else {
         return Err(Error::unauth());
     };
     if !valid {
         return Err(Error::unauth());
     }
+
+    Ok((identity, maybe_provision))
+}
+
+pub async fn login(
+    State(s): State<App>,
+    Extension(site): Extension<Site>,
+    ConnectInfo(ip): ConnectInfo<SocketAddr>,
+    Json(v): J,
+) -> Result<Response, Error> {
+
+    let (identifier, pass) = login_input(&v)?;
+    let by_email = identifier.contains('@');
+    let ((id, _, expected_hash, _, epoch), maybe_provision) =
+        verify_portal_credentials(&s, ip, identifier, pass, false).await?;
     let t = token();
     let mut tx = s.pool.begin().await?;
     // Recheck the alias under the same row lock that protects session
@@ -411,10 +431,35 @@ pub async fn apply(
 }
 pub async fn renew(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let (id, _) = actor(&s, &h).await?;
+    submit_renewal(s, id, v, None).await
+}
+
+async fn submit_renewal(s: App, id: i64, mut v: Value, recovery: Option<(Vec<u8>, String)>) -> R {
     if v.get("department_id").is_some() || v.get("invite_token").is_some() {
         return Err(Error::bad("延期不能变更部门"));
     }
     let mut tx = s.pool.begin().await?;
+    if let Some((token_digest, site_key)) = recovery {
+        let mut snapshot_fields = sqlx::query_scalar::<_, Value>(
+            "SELECT jsonb_build_object('real_name',u.real_name,'email',u.email,'student_level',u.student_level,
+                                      'lab_id',u.lab_id,'student_number',u.student_number,'enrollment_year',u.enrollment_year)
+             FROM portal_term_recovery_sessions k JOIN users u ON u.id=k.user_id
+             WHERE k.token_digest=$1 AND k.site_key=$2 AND u.id=$3 AND k.expires_at>now()
+             AND u.auth_epoch=k.auth_epoch AND u.state='active'
+             AND u.expires_on < (now() AT TIME ZONE 'UTC')::date
+             AND (NOT u.require_verified_email OR u.email_verified)
+             AND NOT EXISTS(SELECT 1 FROM portal_local_password_status p WHERE p.id=u.id AND p.password_change_required)
+             FOR SHARE OF u,k",
+        ).bind(token_digest).bind(site_key).bind(id).fetch_optional(&mut *tx).await?.ok_or_else(Error::unauth)?;
+        let request = v.as_object().ok_or_else(|| Error::bad("延期申请格式无效"))?;
+        if request.len() != 2 || !request.contains_key("reason") || !request.contains_key("expires_on") {
+            return Err(Error::bad("仅可填写延期原因和申请期限"));
+        }
+        snapshot_fields["reason"] = request["reason"].clone();
+        snapshot_fields["expires_on"] = request["expires_on"].clone();
+        if snapshot_fields["lab_id"].is_null() { snapshot_fields.as_object_mut().unwrap().remove("lab_id"); }
+        v = snapshot_fields;
+    }
     let (dep,name):(Option<i64>,Option<String>)=sqlx::query_as("SELECT lab_membership(u.role,u.department_id),d.name FROM users u LEFT JOIN departments d ON d.id=lab_membership(u.role,u.department_id) WHERE u.id=$1 FOR SHARE OF u").bind(id).fetch_one(&mut *tx).await?;
     let mut form = snapshot(&mut tx, &v, dep).await?;
     form["department_id"] = json!(dep);
@@ -498,4 +543,98 @@ pub fn canonical_key(key: &str) -> Result<String, Error> {
         .to_openssh()
         .map_err(|_| Error::bad("公钥格式无效"))?;
     Ok(canonical)
+}
+
+// Recovery is a separate protocol: its cookie and table are never used by actor(),
+// provider sessions or resource access. No ordinary token is issued here.
+fn term_cookie(site: &Site, value: &str) -> String {
+    format!("{}_term={}; Max-Age={}; Path={}api/v1/account-term; SameSite=Strict; HttpOnly{}",
+        site.cookie_name(), value, if value.is_empty() { 0 } else { 900 },
+        site.cookie_path(), if site.secure() { "; Secure" } else { "" })
+}
+
+fn term_response(site: &Site, data: Value, cookie: Option<&str>) -> Response {
+    let mut response = Json(data).into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    if let Some(value) = cookie {
+        response.headers_mut().insert(header::SET_COOKIE, term_cookie(site, value).parse().unwrap());
+    }
+    response
+}
+
+pub async fn term_login(
+    State(s): State<App>, Extension(site): Extension<Site>, ConnectInfo(ip): ConnectInfo<SocketAddr>,
+    Json(v): J,
+) -> Result<Response, Error> {
+    let (identifier, pass) = login_input(&v)?;
+    let ((id, _, _, _, epoch), _) = verify_portal_credentials(&s, ip, identifier, pass, true).await?;
+    let mut tx = s.pool.begin().await?;
+    let expiry: String = sqlx::query_scalar(
+        "SELECT u.expires_on::text FROM users u WHERE u.id=$1 AND u.auth_epoch=$2
+         AND u.state='active' AND u.expires_on < (now() AT TIME ZONE 'UTC')::date
+         AND ($3::text IS NULL OR (u.email_verified AND lower(u.email)=lower($3)))
+         AND (NOT u.require_verified_email OR u.email_verified)
+         AND NOT EXISTS(SELECT 1 FROM portal_local_password_status p WHERE p.id=u.id AND p.password_change_required)
+         FOR SHARE OF u",
+    ).bind(id).bind(epoch).bind(identifier.contains('@').then_some(identifier))
+     .fetch_optional(&mut *tx).await?.ok_or_else(Error::unauth)?;
+    let t = token();
+    sqlx::query("INSERT INTO portal_term_recovery_sessions(token_digest,user_id,site_key,auth_epoch,expires_at)
+                 VALUES($1,$2,$3,$4,now()+interval '15 minutes')
+                 ON CONFLICT(user_id,site_key) DO UPDATE SET token_digest=excluded.token_digest,
+                 auth_epoch=excluded.auth_epoch,expires_at=excluded.expires_at")
+        .bind(digest(&t)).bind(id).bind(site.key()).bind(epoch).execute(&mut *tx).await?;
+    audit(&mut tx, Some(id), "auth.account_term_recovery", id).await?;
+    tx.commit().await?;
+    Ok(term_response(&site, json!({"expires_on": expiry, "status":"expired"}), Some(&t)))
+}
+
+async fn term_identity(s: &App, h: &HeaderMap) -> Result<(Site, Vec<u8>, i64, String), Error> {
+    let site = s.sites.resolve(h).ok_or_else(Error::forbidden)?.clone();
+    let name = format!("{}_term", site.cookie_name());
+    let key = digest(cookie_token(h, &name).ok_or_else(Error::unauth)?);
+    let (id, expiry): (i64, String) = sqlx::query_as(
+        "SELECT u.id,u.expires_on::text FROM portal_term_recovery_sessions k JOIN users u ON u.id=k.user_id
+         WHERE k.token_digest=$1 AND k.site_key=$2 AND k.expires_at>now()
+         AND u.auth_epoch=k.auth_epoch AND u.state='active'
+         AND u.expires_on < (now() AT TIME ZONE 'UTC')::date
+         AND (NOT u.require_verified_email OR u.email_verified)
+         AND NOT EXISTS(SELECT 1 FROM portal_local_password_status p WHERE p.id=u.id AND p.password_change_required)",
+    ).bind(&key).bind(site.key()).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
+    Ok((site,key,id,expiry))
+}
+
+pub async fn term_status(State(s): State<App>, h: HeaderMap) -> Result<Response, Error> {
+    let (site, _, _, expiry) = term_identity(&s, &h).await?;
+    Ok(term_response(&site, json!({"expires_on":expiry,"status":"expired"}), None))
+}
+
+pub async fn term_renew(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let (site, key, id, _) = term_identity(&s, &h).await?;
+    submit_renewal(s, id, v, Some((key, site.key()))).await
+}
+
+pub async fn term_logout(State(s): State<App>, Extension(site): Extension<Site>, h: HeaderMap) -> Result<Response, Error> {
+    let name = format!("{}_term",site.cookie_name());
+    if let Some(t) = cookie_token(&h, &name) {
+        sqlx::query("DELETE FROM portal_term_recovery_sessions WHERE token_digest=$1 AND site_key=$2")
+            .bind(digest(t)).bind(site.key()).execute(&s.pool).await?;
+    }
+    Ok(term_response(&site, json!({"ok":true}), Some("")))
+}
+
+#[cfg(test)]
+mod term_session_tests {
+    use super::*;
+    #[test]
+    fn recovery_cookie_is_isolated_from_normal_cookie_scope() {
+        let sites = crate::sites::Sites::config("https://fixture.example.invalid", "/lab", "[]", true).unwrap();
+        let site = sites.primary();
+        let cookie = term_cookie(site, "temporary");
+        assert!(cookie.starts_with(&format!("{}_term=", site.cookie_name())));
+        assert!(cookie.contains("Path=/lab/api/v1/account-term;"));
+        assert!(cookie.contains("Max-Age=900; Path=") && cookie.contains("SameSite=Strict"));
+        assert!(cookie.ends_with("HttpOnly; Secure"));
+        assert!(term_cookie(site, "").contains("Max-Age=0"));
+    }
 }

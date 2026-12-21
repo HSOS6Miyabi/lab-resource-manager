@@ -100,6 +100,9 @@ jobs:
           export CHROMIUM_BIN="$(command -v google-chrome || command -v chromium)"
           test -x "$CHROMIUM_BIN"
           node tests/avatar-policy-browser.mjs
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            node tests/term-recovery-browser.mjs
+          fi
 
       - name: Smoke-test this image through the deployment and portal
         shell: bash

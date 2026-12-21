@@ -55,6 +55,12 @@ CREATE INDEX IF NOT EXISTS ssh_keys_by_user ON ssh_keys(user_id,id);
 
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_epoch BIGINT NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS portal_term_recovery_sessions(
+    token_digest BYTEA PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    site_key TEXT NOT NULL, auth_epoch BIGINT NOT NULL, expires_at TIMESTAMPTZ NOT NULL,
+    UNIQUE(user_id, site_key)
+);
+CREATE INDEX IF NOT EXISTS portal_term_recovery_sessions_expires_idx ON portal_term_recovery_sessions(expires_at);
 CREATE OR REPLACE FUNCTION bump_credential_version() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
  IF OLD.password_hash IS DISTINCT FROM NEW.password_hash OR OLD.state IS DISTINCT FROM NEW.state THEN
   NEW.auth_epoch=GREATEST(NEW.auth_epoch,OLD.auth_epoch+1);

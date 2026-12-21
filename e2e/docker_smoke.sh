@@ -446,6 +446,45 @@ if sys.argv[3]:
         assert api(f"/admin/users/{policy_member}")["expires_on"] == term
         print("PASS: actual portal synthetic local password policy, explicit force, current session state, verified self-change, prior sessions invalidated, age expiry, exemption and account term preserved.")
 
+        # Same guarded PR-only Compose fixture. Keep normal and restricted
+        # cookies in different browser jars and permit no production endpoint.
+        expired = (dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)).isoformat()
+        fixture_sql(f"UPDATE users SET expires_on='{expired}', email_verified=true, student_level='graduate' WHERE id={policy_member} AND username='passwordpolicyci'")
+        recovery, no_session = policy_browser(), policy_browser()
+        def denied_post(path, payload, client):
+            try:
+                api(path, payload, opener=client)
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 401, (path, exc.code)
+            else:
+                raise AssertionError(f"{path}: synthetic expired/invalid identity unexpectedly accepted")
+        valid_input = {"username":username, "password":newest_password}
+        denied_post("/auth/login", valid_input, no_session)
+        denied_post("/account-term/login", {**valid_input,"password":"Synthetic-invalid-only"}, no_session)
+        expected_status("/account-term/status", 401, no_session)
+        expected_status("/me", 401, first)
+        existing = fixture_sql(f"SELECT count(*) FROM sessions WHERE user_id={policy_member}")
+        assert api("/account-term/login", valid_input, opener=recovery) == {"expires_on":expired,"status":"expired"}
+        assert api("/account-term/status", opener=recovery)["expires_on"] == expired
+        assert fixture_sql(f"SELECT count(*) FROM sessions WHERE user_id={policy_member}") == existing
+        for path in ["/me","/me/resources","/me/applications","/me/ssh-keys","/admin/users"]:
+            expected_status(path, 401, recovery)
+        response = api("/account-term/renew", {"reason":"Synthetic term recovery","expires_on":term}, opener=recovery)
+        assert response["status"] == "pending"
+        assert fixture_sql(f"SELECT expires_on::text FROM users WHERE id={policy_member}") == expired
+        assert api("/account-term/logout", {}, opener=recovery)["ok"]
+        expected_status("/account-term/status", 401, recovery)
+        api(member_policy,{"password_force_change":True,"password_age_override_days":0},method="PUT")
+        denied_post("/account-term/login", valid_input, no_session)
+        api(member_policy,{"password_force_change":False,"password_age_override_days":0},method="PUT")
+        assert api("/account-term/login", valid_input, opener=recovery)["status"] == "expired"
+        fixture_sql(f"UPDATE users SET state='disabled' WHERE id={policy_member} AND username='passwordpolicyci'")
+        expected_status("/account-term/status", 401, recovery)
+        denied_post("/account-term/login", valid_input, no_session)
+        fixture_sql(f"UPDATE users SET state='active' WHERE id={policy_member} AND username='passwordpolicyci'")
+        expected_status("/account-term/status", 401, recovery)
+        print("PASS: isolated expired account recovery status/renewal, no normal session, sensitive routes denied, password policy and revocation preserved.")
+
 PY
 
 if [[ -n "$capture" ]]; then
