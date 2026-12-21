@@ -177,7 +177,9 @@ def journey(work, project, image, ldap_image):
                                    real_name="Synthetic Owner",email="lockowner@example.invalid"))
     assert call(root,"POST","/auth/login",dict(username="lockowner",password=pw))["role"]=="admin"
     call(root,"PATCH","/admin/settings",{"invite_email_policy":"self"})
-    assert call(root,"PUT","/admin/system/samba-sid",{"prefix":"S-1-5-21-111-222-333"})["ok"]
+    sid = {"prefix":"S-1-5-21-111-222-333","locked":False}
+    assert call(root,"PUT","/admin/system/samba-sid",{"prefix":sid["prefix"]}) == sid
+    assert call(root,"GET","/admin/system/samba-sid") == sid
     dep_a,dep_b = (int(call(root,"POST","/admin/departments",{"name":name})["id"])
                   for name in ["Synthetic approval A","Synthetic grants B"])
     lab_a,lab_b = (int(call(root,"POST","/admin/labs",{"name":name,"department_id":department})["id"])
