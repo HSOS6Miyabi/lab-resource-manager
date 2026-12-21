@@ -28,6 +28,10 @@ jobs:
           test "$(git rev-parse HEAD:frontend/src/passkeys.css)" = 2a3ce4aba98d2bdbeb0feb3882bb37f11ae8a871
           test "$(git rev-parse HEAD:frontend/src/passkeys.js)" = bba83e3b83c9aa5b9d27d76abb28b830d536511c
           test "$(git rev-parse HEAD:frontend/tests/passkeys-management-browser.mjs)" = c34d8948ff74e6ab633107ba957306c43aee4450
+          test "$(git rev-parse HEAD:backend/src/diagnostics.rs)" = 57c8935f26e2b0761f523806d4134581417ba31c
+          test "$(git rev-parse HEAD:backend/src/host_grants.sql)" = 496d9c9d2903ff5a624cedc5c845dc7c3420f760
+          test "$(git rev-parse HEAD:backend/src/resource_login.rs)" = 2e8289caa533ba6417c9a0c644cf3de92e65652c
+          test "$(git rev-parse HEAD:backend/tests/host_grants_projection_pg.py)" = 7c6c36bc0421c4892021b5c4f9ff214bc712d592
       - name: Locked build and real Chromium metadata-only fixture
         shell: bash
         working-directory: frontend
