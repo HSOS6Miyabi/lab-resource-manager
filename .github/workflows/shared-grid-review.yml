@@ -1,0 +1,40 @@
+name: Shared grid response UI (isolated review only)
+on:
+  push:
+    branches: [review/lab-shared-grid-native-wvm-20261221]
+    paths:
+      - '.github/workflows/shared-grid-review.yml'
+permissions:
+  contents: read
+jobs:
+  ordinary-shared-grid:
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-shared-grid-native-wvm-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact draft UI and synthetic browser fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:frontend/src/grid.js)" = 96fd05b9bbca37783b7e566572e2c24e19467ff8
+          test "$(git rev-parse HEAD:frontend/src/main.js)" = 8f783315ee142aab203be9124655381be86ad333
+          test "$(git rev-parse HEAD:frontend/tests/shared-grid-response-browser.mjs)" = 4a8443f42b33803e2b7f8ecb7a96b3c5e2eba46f
+      - name: Locked build and real Chromium synthetic shared grids
+        working-directory: frontend
+        shell: bash
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+          npm_config_registry: https://registry.npmjs.org/
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test
+          export CHROMIUM_BIN="$(command -v google-chrome)"
+          test -x "$CHROMIUM_BIN"
+          export SCREENSHOT_DIR="$RUNNER_TEMP/lrm-shared-grid-screenshots"
+          node tests/shared-grid-response-browser.mjs
+          test "$(find "$SCREENSHOT_DIR" -maxdepth 1 -type f -name '*.png' | wc -l)" = 6
