@@ -255,7 +255,7 @@ function rowActions(k, o, readonly, labAdmin) {
       button("app-record", "编辑应用", "secondary", at)
     );
   if (k === "invitations")
-    return (o.url ? button("copy-invitation", "复制链接", "secondary", at) : "") +
+    return (o.url ? button("copy-invitation", "复制链接", "secondary", at + (o.status === "expired" ? ' data-invite-expired' : "")) : "") +
       button("invite-revoke", o.status === "active" ? "撤销邀请" : "删除", "danger", at);
   if (k === "departments")
     return (
@@ -618,7 +618,7 @@ export class DataGrid extends HTMLElement {
                       (o[c.key] == null
                         ? c.key === "expires_on" && o[c.key] === null
                           ? "不限期"
-                          : (["groups","audit"].includes(this.dataset.kind) || c.key === "real_name") && c.fmt
+                          : (["groups","audit"].includes(this.dataset.kind) || c.key === "real_name" || (this.dataset.kind === "invitations" && c.key === "expires_at" && o[c.key] === null)) && c.fmt
                             ? c.fmt(o[c.key], o)
                             : "—"
                         : c.fmt
