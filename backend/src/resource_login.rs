@@ -144,6 +144,7 @@ pub enum CheckKind {
 pub fn record_check(s: &App, kind: CheckKind, user: Option<i64>, resource: i64, allowed: bool, pam: Option<(Option<IpAddr>, &str)>) {
     static SLOTS: Semaphore = Semaphore::const_new(4);
     let Ok(permit) = SLOTS.try_acquire() else {
+        crate::diagnostics::resource_check_skipped();
         return;
     };
     let pool = s.pool.clone();

@@ -1,11 +1,11 @@
 WITH memberships AS MATERIALIZED (
   SELECT user_id, group_id FROM group_resource_access WHERE resource_id=$1
 ), eligible AS MATERIALIZED (
-  SELECT p.id,p.username,p.uid_number,p.gid_number,p.effective_shell,p.home_directory,u.auth_epoch
-  FROM public_users p JOIN users u ON u.id=p.id
-  JOIN effective_grants g ON g.user_id=p.id AND g.resource_id=$1
-  WHERE p.uid_number IS NOT NULL AND p.gid_number IS NOT NULL AND p.state='active'
-    AND (p.expires_on IS NULL OR p.expires_on >= (now() AT TIME ZONE 'UTC')::date)
+  SELECT u.id,u.username,u.uid_number,u.gid_number,COALESCE(u.shell,s.default_shell) AS effective_shell,u.home_directory,u.auth_epoch
+  FROM users u JOIN effective_grants g ON g.user_id=u.id AND g.resource_id=$1
+  CROSS JOIN settings s
+  WHERE s.id=1 AND u.uid_number IS NOT NULL AND u.gid_number IS NOT NULL AND u.state='active'
+    AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)
 ), unix_members AS (
   SELECT p.id AS user_id,lg.gid_number,lg.name
   FROM eligible p JOIN directory_groups lg ON lg.provenance<>'resource_group'
