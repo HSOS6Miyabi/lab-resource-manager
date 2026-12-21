@@ -1,0 +1,51 @@
+name: Passkey current-main combination (isolated review only)
+
+on:
+  push:
+    branches: [review/lab-passkeys-management-native-wvm-20261221]
+    paths:
+      - '.github/workflows/passkeys-management-combined-review.yml'
+      - 'frontend/src/passkeys.js'
+      - 'frontend/src/passkeys.css'
+      - 'frontend/tests/passkeys-management-browser.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  ordinary-passkey-metadata-ui:
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-passkeys-management-native-wvm-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify exact three draft PR blobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:frontend/src/passkeys.css)" = 2a3ce4aba98d2bdbeb0feb3882bb37f11ae8a871
+          test "$(git rev-parse HEAD:frontend/src/passkeys.js)" = bba83e3b83c9aa5b9d27d76abb28b830d536511c
+          test "$(git rev-parse HEAD:frontend/tests/passkeys-management-browser.mjs)" = c34d8948ff74e6ab633107ba957306c43aee4450
+      - name: Locked build and real Chromium metadata-only fixture
+        shell: bash
+        working-directory: frontend
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+          npm_config_registry: https://registry.npmjs.org/
+        run: |
+          set -euo pipefail
+          node --version
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test
+          export CHROMIUM_BIN="$(command -v google-chrome)"
+          test -x "$CHROMIUM_BIN"
+          export SCREENSHOT_DIR="$RUNNER_TEMP/lrm-passkeys-management-screenshots"
+          node tests/passkeys-management-browser.mjs
+          test "$(find "$SCREENSHOT_DIR" -maxdepth 1 -type f -name '*.png' | wc -l)" = 12
+          export SCREENSHOT_DIR="$RUNNER_TEMP/lrm-password-renewal-screenshots"
+          node tests/password-renewal-browser.mjs
+          export SCREENSHOT_DIR="$RUNNER_TEMP/lrm-password-admin-screenshots"
+          node tests/password-policy-admin-browser.mjs
