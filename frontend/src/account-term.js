@@ -4,6 +4,22 @@ import { esc, field } from "./ui.js";
 export function termLabel(value) {
   return value === null ? "不限期" : value || "未提供";
 }
+// Presentation only. These labels use the local clock's UTC date and are not
+// authorization, authentication, or a replacement for the server's decision.
+export function accountTermStatus(value, now = new Date()) {
+  if (value === null) return { label: "不限期", status: "无截止日期" };
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value))
+    return { label: "未提供", status: "暂时无法确认期限" };
+  const date = new Date(value + "T00:00:00Z");
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value)
+    return { label: "未提供", status: "暂时无法确认期限" };
+  const utc = now.toISOString().slice(0, 10);
+  return {
+    label: value,
+    status: value < utc ? "期限已过" : value === utc ? "今日截止" : "未到截止日",
+  };
+}
+
 export function termControl(value, { approval = false } = {}) {
   const unlimited = value === null;
   return (
