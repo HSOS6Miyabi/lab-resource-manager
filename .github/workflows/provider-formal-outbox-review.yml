@@ -1,0 +1,36 @@
+name: Formal log handoff projection (isolated review only)
+on:
+  push:
+    branches: [review/lab-provider-formal-outbox-wvm-20261221]
+    paths:
+      - '.github/workflows/provider-formal-outbox-review.yml'
+      - 'backend/tests/provider_formal_outbox_pg.py'
+permissions:
+  contents: read
+jobs:
+  formal-projection:
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-provider-formal-outbox-wvm-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Isolated true Timescale formal projection and history
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="lrm-formal-outbox-review:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          context="$(mktemp -d "$RUNNER_TEMP/lrm-formal-outbox-context.XXXXXXXX")"
+          trap 'docker image rm "$tag" >/dev/null 2>&1 || true; rm -rf -- "$context"' EXIT
+          git archive HEAD backend/src backend/tests/provider_formal_outbox_pg.py sso/schema.sql sso/provider/provider.sql services/src/api/schema.sql deploy/directory_profiles.sql | tar -x -C "$context"
+          docker build --platform linux/amd64 --tag "$tag" --file - "$context" <<'DOCKERFILE'
+          FROM timescale/timescaledb:2.29.1-pg17@sha256:981e3016a2810fec47515e3828ad70ae97b84f4c9ef63d032180b54f61566fd6
+          USER root
+          RUN apk add --no-cache python3
+          COPY . /fixture
+          DOCKERFILE
+          docker run --rm --pull=never --network=none --user postgres --read-only \
+            --cap-drop=ALL --security-opt=no-new-privileges --cpus 2 --memory 4g --shm-size=128m \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=1g --env HOME=/tmp --env TMPDIR=/tmp \
+            --entrypoint /usr/bin/python3 "$tag" -I /fixture/backend/tests/provider_formal_outbox_pg.py
