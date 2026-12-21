@@ -28,9 +28,12 @@ try {
     const page=await browser.newPage({viewport:{width,height:width===320?720:900},colorScheme,hasTouch:width<700});
     page.setDefaultTimeout(7000);
     let signedIn=false, required=true, password="SyntheticCurrent123!", submissions=0, protectedRequests=0;
+    const fromApplication=(width===320&&colorScheme==="dark")||(width===390&&colorScheme==="light");
+    const reason=width===390&&fromApplication?"required":"expired";
+    const syntheticEntry=base+"/#/login"+(fromApplication?"?flow=00000000-0000-4000-8000-000000000001":"");
     const next="SyntheticNew456!";
     const actor={id:1,username:"fixture_member",real_name:"测试成员",role:"member",is_admin:false,has_avatar:false,email:"fixture@example.test",email_verified:true,expires_on:"2027-12-31"};
-    const state=()=>({...actor,password_change_required:required,password_change_reason:required?"expired":null});
+    const state=()=>({...actor,password_change_required:required,password_change_reason:required?reason:null});
     await page.route("**/api/v1/**",async route=>{
       const req=route.request(), path=new URL(req.url()).pathname.split("/api/v1")[1], method=req.method();
       let status=200,json={items:[],total:0};
@@ -59,9 +62,10 @@ try {
       await page.locator('form[data-f="login"] input[name="password"]').fill(p);
       await page.getByTestId("submit-login").click();
     }
-    await page.goto(base+"/#/login");
+    await page.goto(syntheticEntry);
     await login(password);
     await page.getByRole("heading",{name:"设置新密码",exact:true}).waitFor();
+    assert.ok((await page.locator("body").innerText()).includes(reason==="expired"?"登录密码已过期":"账号需要更新登录密码"));
     assert.equal(await page.locator("#sidebar").count(),0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
     assert.equal(await page.locator('form[data-f=password-renewal] input, form[data-f=password-renewal] button').evaluateAll(els=>els.every(e=>e.getBoundingClientRect().height>=44)),true);
@@ -69,6 +73,10 @@ try {
     await page.goto(base+"/#/profile");
     await page.getByRole("heading",{name:"设置新密码",exact:true}).waitFor();
     assert.equal(await page.locator("#sidebar").count(),0);
+    if(fromApplication){
+      await page.goto(syntheticEntry);
+      await page.getByRole("heading",{name:"设置新密码",exact:true}).waitFor();
+    }
     const fill=async (current,confirm)=>{
       await page.getByLabel("当前密码").fill(current);
       await page.locator('form[data-f="password-renewal"] input[name="new_password"]').fill(next);
@@ -83,6 +91,10 @@ try {
     assert.equal(submissions,1);
     await fill(password,next);
     await page.getByTestId("submit-login").waitFor();
+    assert.equal(new URL(page.url()).hash,"#/login");
+    const expectedNotice=fromApplication?"密码已更新，请使用新密码从原应用重新发起登录。":"密码已更新，请用新密码登录";
+    assert.equal(await page.locator("#toast").textContent(),expectedNotice);
+    if(fromApplication) await page.screenshot({path:resolve(out,`${width}-${colorScheme}-renewal-complete.png`),fullPage:true,mask:[page.locator("input[type=password]")]});
     assert.equal(signedIn,false);
     assert.equal(submissions,2);
     assert.equal(protectedRequests,0);
