@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 def gate():
@@ -113,6 +114,55 @@ def serve_real_ldap(stop):
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait(timeout=2)
+
+def verify_directory_term_contract(*, origin, project, call, sql, client,
+                                   username, user_id, fixture_password):
+    url = urllib.parse.urlsplit(origin)
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    assert os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+    assert (url.scheme, url.hostname, url.port) == ("http", "127.0.0.1", 18097)
+    assert re.fullmatch(r"lab-dept-ldap-qa-[0-9-]+", project)
+    # Only the existing owned/provisioned member from the native fixture.
+    assert username == "locknew"
+    assert type(user_id) is int and user_id > 0
+    account = f"id={user_id} AND username='locknew' AND directory_managed AND password_hash IS NULL"
+    assert sql(f"SELECT count(*) FROM users WHERE {account} AND state='active'") == "1"
+    # Model the already-verified email state; this is only the disposable PG.
+    sql(f"UPDATE users SET email_verified=true WHERE {account}")
+    normal, restricted, denied = client(), client(), client()
+    proof = {"username": username, "password": fixture_password}
+    body = call(normal, "POST", "/auth/login", proof)
+    assert body["username"] == username
+    assert call(normal, "GET", "/me")["username"] == username
+    call(denied, "POST", "/account-term/login", proof, status=401)
+
+    expired = (dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)).isoformat()
+    future = (dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=30)).isoformat()
+    before = sql(f"SELECT count(*) FROM sessions WHERE user_id={user_id}")
+    sql(f"UPDATE users SET expires_on=DATE '{expired}' WHERE {account}")
+    call(normal, "GET", "/me", status=401)
+    call(denied, "POST", "/auth/login", proof, status=401)
+    call(denied, "GET", "/account-term/status", status=401)
+    result = call(restricted, "POST", "/account-term/login", proof)
+    assert result == {"expires_on": expired, "status": "expired"}
+    assert call(restricted, "GET", "/account-term/status") == result
+    assert sql(f"SELECT count(*) FROM sessions WHERE user_id={user_id}") == before
+    for route in ("/me", "/me/resources", "/me/applications", "/admin/users"):
+        call(restricted, "GET", route, status=401)
+    pending = call(restricted, "POST", "/account-term/renew",
+                   {"reason": "Synthetic directory renewal fixture", "expires_on": future})
+    assert pending["status"] == "pending"
+    assert sql(f"SELECT expires_on::text FROM users WHERE {account}") == expired
+
+    sql(f"UPDATE users SET state='disabled' WHERE {account}")
+    call(restricted, "GET", "/account-term/status", status=401)
+    call(denied, "POST", "/account-term/login", proof, status=401)
+    sql(f"UPDATE users SET state='active' WHERE {account}")
+    call(restricted, "GET", "/account-term/status", status=401)
+    print("PASS: isolated certificate-checked LDAP term recovery, resource separation, pending renewal and revocation.", flush=True)
+    # Scope lifecycle only. Omitted directory authority outage/password-change or
+    # certificate-rejection assertions require separate controlled native fixtures.
+
 
 def journey(work, project, image, ldap_image):
     if not (work.name.startswith("lab-dept-ldap-qa.") and
@@ -316,6 +366,17 @@ def journey(work, project, image, ldap_image):
           JOIN resource_groups rg ON rg.id=g.group_id WHERE a.id IN ({app},{app_b}) AND rg.department_id=a.department_id)
       AND (SELECT count(*)={int(before[4])+2} FROM lab_posix_used_numbers WHERE kind='uid')""")=="t"
     print("PASS: actual certificate-checked slapd initialized both SMB identities with distinct reserved UIDs, accurate audit and department grants.",flush=True)
+    for service in ("api","web","slow-ldap"):
+        owned(service)
+    pg = command("ps","-q","postgres")
+    assert re.fullmatch(r"[0-9a-f]{64}", pg)
+    pg_labels = ('{{index .Config.Labels "com.docker.compose.project"}}/'
+                 '{{index .Config.Labels "com.docker.compose.service"}}')
+    assert subprocess.check_output(("docker","inspect","--format",pg_labels,pg),
+        timeout=4,text=True).strip() == f"{project}/postgres"
+    member = int(sql("SELECT id FROM users WHERE username='locknew' AND directory_managed AND password_hash IS NULL"))
+    verify_directory_term_contract(origin=origin, project=project, call=call, sql=sql, client=client,
+                                   username="locknew", user_id=member, fixture_password=pw)
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["tls"]:
