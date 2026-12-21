@@ -589,11 +589,11 @@ export class DataGrid extends HTMLElement {
       if (this.dataset.kind === "audit") checkLogTimeOrder(url);
       const d = await api(this.def.path + "?" + url);
       if (token !== this.generation || !this.isConnected) return;
-      if (this.dataset.kind === "audit" && (
+      if (
         !Array.isArray(d?.items) || !Number.isSafeInteger(d.total) || d.total < 0 ||
         !Number.isSafeInteger(d.page) || d.page < 1 ||
         !Number.isSafeInteger(d.page_size) || d.page_size < 1
-      )) throw Error("未取得有效的日志数据，请刷新重试。");
+      ) throw Error(this.dataset.kind === "audit" ? "未取得有效的日志数据，请刷新重试。" : "未取得有效的列表数据，请刷新重试。");
       let rows = arr(d).map((o) => ({ ...o.snapshot, ...o }));
       this.rows = rows;
       const total = Number(d.total ?? rows.length),
