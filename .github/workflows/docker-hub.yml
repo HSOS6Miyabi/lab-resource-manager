@@ -52,10 +52,15 @@ jobs:
         run: |
           set -euo pipefail
           tag="lrm-pr-native:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          trap 'docker image rm "$tag" >/dev/null 2>&1 || true' EXIT
+          prepared="${tag}-deps"
+          trap 'docker image rm "$prepared" "$tag" >/dev/null 2>&1 || true' EXIT
           docker build --platform linux/amd64 --target native --file deploy/lab.Dockerfile --tag "$tag" .
+          # Fetch the standalone crate's locked dev dependencies from crates.io
+          # before running tests in the isolated, offline container.
+          printf 'FROM %s\nRUN cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path services/Cargo.toml\n' "$tag" |
+            docker build --pull=false --platform linux/amd64 --tag "$prepared" -
           docker run --rm --pull=never --network=none --cap-drop=ALL --security-opt=no-new-privileges \
-            --cpus 4 --memory 8g --env CARGO_BUILD_JOBS=2 --entrypoint /bin/sh "$tag" -ec '
+            --cpus 4 --memory 8g --env CARGO_BUILD_JOBS=2 --entrypoint /bin/sh "$prepared" -ec '
               cargo check --release --locked --offline --manifest-path backend/Cargo.toml --all-features
               cargo check --release --locked --offline --manifest-path backend/Cargo.toml --no-default-features
               cargo check --release --locked --offline --manifest-path backend/Cargo.toml --no-default-features --features services
