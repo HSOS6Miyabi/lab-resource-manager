@@ -1,0 +1,71 @@
+name: Combined projection and diagnostics (isolated review only)
+
+on:
+  push:
+    branches: [review/lab-projection-diagnostics-native-wvm-20261221]
+    paths:
+      - '.github/workflows/projection-diagnostics-combined-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  exact-native-combination:
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-projection-diagnostics-native-wvm-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify the exact four candidate blobs from draft PR
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:backend/src/host_grants.sql)" = 496d9c9d2903ff5a624cedc5c845dc7c3420f760
+          test "$(git rev-parse HEAD:backend/tests/host_grants_projection_pg.py)" = 7c6c36bc0421c4892021b5c4f9ff214bc712d592
+          test "$(git rev-parse HEAD:backend/src/diagnostics.rs)" = 57c8935f26e2b0761f523806d4134581417ba31c
+          test "$(git rev-parse HEAD:backend/src/resource_login.rs)" = 80f20b00cd5b7727210664da7b8e2da62fb9e849
+      - name: Compare real TimescaleDB queries on a private synthetic database
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="lrm-projection-review:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          context="$(mktemp -d "$RUNNER_TEMP/lrm-projection-context.XXXXXXXX")"
+          trap 'docker image rm "$tag" >/dev/null 2>&1 || true; rm -rf -- "$context"' EXIT
+          git archive HEAD backend/src/host_grants.sql backend/src/schema.sql backend/src/timescale_required.sql backend/tests/host_grants_projection_pg.py | tar -x -C "$context"
+          docker build --platform linux/amd64 --tag "$tag" --file - "$context" <<'DOCKERFILE'
+          FROM timescale/timescaledb:2.29.1-pg17@sha256:981e3016a2810fec47515e3828ad70ae97b84f4c9ef63d032180b54f61566fd6
+          USER root
+          RUN apk add --no-cache python3
+          COPY backend /fixture/backend
+          DOCKERFILE
+          docker run --rm --pull=never --network=none --user postgres --read-only \
+            --cap-drop=ALL --security-opt=no-new-privileges --cpus 2 --memory 4g --shm-size=128m \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=1g --env HOME=/tmp --env TMPDIR=/tmp \
+            --entrypoint /usr/bin/python3 "$tag" -I /fixture/backend/tests/host_grants_projection_pg.py --sizes 100 1000 --explain
+
+      - name: Check and test exact diagnostic module and backend integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="lrm-log-diagnostics-review:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          context="$(mktemp -d "$RUNNER_TEMP/lrm-log-diagnostics-context.XXXXXXXX")"
+          trap 'docker image rm "$tag" >/dev/null 2>&1 || true; rm -rf -- "$context"' EXIT
+          git archive HEAD backend services sso | tar -x -C "$context"
+          docker build --platform linux/amd64 --tag "$tag" --file - "$context" <<'DOCKERFILE'
+          FROM rust:1.100.1-trixie
+          WORKDIR /src
+          RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+          COPY backend ./backend
+          COPY services ./services
+          COPY sso ./sso
+          RUN cargo fetch --locked --target x86_64-unknown-linux-gnu --manifest-path backend/Cargo.toml
+          DOCKERFILE
+          docker run --rm --pull=never --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+            --cpus 4 --memory 8g --env CARGO_BUILD_JOBS=2 --entrypoint /bin/sh "$tag" -ec '
+              rustc --edition=2021 -O --test backend/src/diagnostics.rs -o /tmp/lrm-diag-review
+              /tmp/lrm-diag-review --test-threads=1
+              cargo check --locked --offline --all-features --manifest-path backend/Cargo.toml
+              cargo check --locked --offline --no-default-features --manifest-path backend/Cargo.toml
+            '
