@@ -75,7 +75,8 @@ try {
       if (
         u.origin === localOrigin &&
         !u.pathname.startsWith(mount) &&
-        u.pathname !== mount.slice(0, -1)
+        u.pathname !== mount.slice(0, -1) &&
+        u.pathname !== "/realms/lab/manage/2"
       )
         errors.push("Request escaped the mount: " + u.pathname);
     });
@@ -167,7 +168,29 @@ try {
       usernameConflict = false,
       linuxHome = null;
     const keys = [];
+    let savedApp = { issuer: "https://identity.fixture.invalid/realms/lab", revision: "fixture-revision-1", protocol: "oidc", enabled: true, client_id: "fixture-oidc", callbacks: [], method: "client_secret_basic", secret_configured: false };
+    let gateIssued = false;
     page.on("pageerror", (e) => errors.push(String(e)));
+    // Current same-origin provider editor, only a generated fixture; never contact the external issuer.
+    await page.route(localOrigin + "/realms/lab/manage/2", async rt => {
+      const req = rt.request();
+      assert.equal(req.method(), "POST");
+      assert.equal(u?.role, "admin");
+      const body = req.postDataJSON();
+      if (body.action === "save") {
+        assert.equal(body.revision, savedApp.revision);
+        assert.equal(body.enabled, true);
+        assert(["oidc", "saml"].includes(body.protocol));
+        const oidc = body.protocol === "oidc";
+        assert.equal(body.client_id, oidc ? "fixture-oidc" : "https://example.test/saml");
+        assert.deepEqual(body.callbacks, [oidc ? "https://example.test/auth/callback" : "https://example.test/saml/acs"]);
+        assert(oidc ? typeof body.secret === "string" && body.secret.length >= 32 : body.secret === "");
+        savedApp = { ...savedApp, revision: savedApp.revision + "-next", enabled: body.enabled,
+          protocol: body.protocol, client_id: body.client_id, callbacks: body.callbacks,
+          method: body.method, secret_configured: oidc };
+      } else assert.equal(body.action, "read");
+      return rt.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(savedApp) });
+    });
     await page.route("**/api/v1/**", async (rt) => {
       const req = rt.request(),
         z = new URL(req.url()),
@@ -358,6 +381,10 @@ try {
           shells: ["/bin/sh", "/bin/bash"],
           default_shell: "/bin/bash",
         });
+      if (p === "/me/passkeys" && m === "GET") {
+        assert(u);
+        return ok({ passkeys: [], suggested_name: "合成浏览器" });
+      }
       if (p === "/me/ssh-keys") return list(keys);
       if (p === "/me/avatar" && m === "PUT") {
         avatar = req.postDataBuffer();
@@ -368,19 +395,18 @@ try {
         return avatar
           ? rt.fulfill({ status: 200, contentType: "image/avif", body: avatar })
           : err(404, "无");
-      if (p === "/admin/sso/apps/2/client-export") {
-        assert(["oidc", "saml"].includes(body.protocol));
-        assert(body.callback_url.startsWith("https://"));
-        if (body.protocol === "saml")
-          assert(body.entity_id && body.sp_certificate);
-        return ok({
-          clientId: "test-app",
-          protocol: body.protocol,
-          secret: fixtureToken,
-        });
+      if (p === "/admin/sso/apps/2/status" && m === "GET") {
+        assert.equal(u?.role, "admin");
+        return ok({ active: true, name: resources[1].name, gate_issued: gateIssued,
+          version: gateIssued ? "fixture-gate-version" : null });
       }
-      if (p === "/admin/sso/apps/2/gate-token")
-        return ok({ token: fixtureToken });
+      if (p === "/admin/sso/apps/2/gate-token" && m === "POST") {
+        assert.equal(u?.role, "admin");
+        assert.equal(gateIssued, false);
+        assert.deepEqual(body, {});
+        gateIssued = true;
+        return ok({ resource_id: 2, token: fixtureToken });
+      }
       if (p.includes("/attachments"))
         return list([{ id: "attachment-fixture", name: "测试说明书.txt" }]);
       if (p === "/admin/audit")
@@ -439,11 +465,11 @@ try {
       await page.screenshot({
         path: join(dir, file),
         fullPage: true,
-        style: `:is(input[type=password],input[name=password],input[name=bootstrap_token],input[name=client_secret],input[name=secret_key],input[name=access_key],textarea[name=app_registration],input[name=app_token],input[name=host_token],input[name=invitation_link],input[name=registered_client_secret]){color:transparent !important;-webkit-text-fill-color:transparent !important;text-shadow:none !important;caret-color:transparent !important;background:#c2cec5 !important;}`,
+        style: `:is(input[type=password],input[name=password],input[name=bootstrap_token],input[name=client_secret],input[name=secret_key],input[name=access_key],textarea[name=app_registration],input[name=app_token],input[name=host_token],input[name=invitation_link],input[name=registered_client_secret],input[data-resource-secret]){color:transparent !important;-webkit-text-fill-color:transparent !important;text-shadow:none !important;caret-color:transparent !important;background:#c2cec5 !important;}`,
         maskColor: "#c2cec5",
         mask: [
           page.locator(
-            "input[name=password],input[name=current_password],input[name=new_password],input[name=client_secret],input[name=secret_key],textarea[name=app_registration],input[name=app_token],input[name=host_token],input[name=invitation_link],input[name=registered_client_secret]",
+            "input[name=password],input[name=current_password],input[name=new_password],input[name=client_secret],input[name=secret_key],textarea[name=app_registration],input[name=app_token],input[name=host_token],input[name=invitation_link],input[name=registered_client_secret],input[data-resource-secret]",
           ),
         ],
       });
@@ -785,8 +811,11 @@ try {
       "text",
     );
     const gp = page.locator("lab-grant-picker[data-name=resource_ids]");
+    await gp.getByRole("button", { name: "服务器授权", exact: true }).click();
     await gp.getByLabel("研究计算节点 A").check();
-    await gp.getByRole("searchbox", { name: "查找资源" }).fill("实验记录簿");
+    await gp.getByRole("button", { name: "应用授权", exact: true }).click();
+    await gp.getByRole("searchbox", { name: "查找应用或服务器", exact: true }).fill("实验记录簿");
+    await gp.getByLabel("实验记录簿").waitFor();
     await gp
       .locator("[data-options]")
       .getByLabel("研究计算节点 A")
@@ -797,7 +826,7 @@ try {
         .evaluate((f) => new FormData(f).getAll("resource_ids")),
       ["1"],
     );
-    await gp.getByRole("searchbox", { name: "查找资源" }).fill("");
+    await gp.getByRole("button", { name: "服务器授权", exact: true }).click();
     await gp.getByLabel("研究计算节点 A").waitFor();
     assert(await gp.getByLabel("研究计算节点 A").isChecked());
     await snap("approval-editor");
@@ -892,6 +921,7 @@ try {
     await snap("history");
     await href("profile");
     await page.getByRole("heading", { name: "SSH 公钥" }).waitFor();
+    await page.getByText("尚未添加通行密钥。", {exact:true}).waitFor();
     await snap("profile");
     const png = await page.evaluate(() => {
       const c = document.createElement("canvas");
@@ -923,14 +953,18 @@ try {
     assert(avatar?.includes(Buffer.from("ftypavif")), "actual AVIF encoded");
     const saved = avatar;
     await writeFile(join(dir, width + "-fixture.avif"), saved);
-    await page.waitForFunction(
-      () => document.querySelector('img[alt="当前头像"]')?.naturalWidth === 256,
-    );
+    await page.waitForFunction(expectedPath => {
+      const img = document.querySelector("[data-profile-avatar] > img");
+      return img?.complete && img.naturalWidth === 256 && img.naturalHeight === 256 &&
+        new URL(img.currentSrc).pathname === expectedPath;
+    }, mount + "api/v1/me/avatar");
     await snap("avatar-saved");
     await page.reload();
-    await page.waitForFunction(
-      () => document.querySelector('img[alt="当前头像"]')?.naturalWidth === 256,
-    );
+    await page.waitForFunction(expectedPath => {
+      const img = document.querySelector("[data-profile-avatar] > img");
+      return img?.complete && img.naturalWidth === 256 && img.naturalHeight === 256 &&
+        new URL(img.currentSrc).pathname === expectedPath;
+    }, mount + "api/v1/me/avatar");
     if (width < 880) await page.locator("[data-a=menu]").click();
     await page.locator("[data-a=logout]").click();
     await page.locator("[data-testid=submit-login]").waitFor();
@@ -1000,40 +1034,37 @@ try {
       await page.getByRole("button", { name: "设置应用身份接入" }).click();
     };
     await openSso();
-    await page
-      .getByLabel("精确回调地址")
-      .fill("https://example.test/auth/callback");
+    const editor = page.locator(".client-editor");
+    await editor.getByLabel("客户端 ID").fill("fixture-oidc");
+    await editor.getByLabel("回调地址（每行一个 HTTPS 地址）").fill("https://example.test/auth/callback");
+    await editor.getByRole("button", {name:"生成新密钥", exact:true}).click();
     await snap("app-oidc-registration");
-    await page.getByRole("button", { name: "生成注册配置" }).click();
-    await page.getByLabel("注册配置 JSON").waitFor();
-    assert(
-      JSON.parse(await page.getByLabel("注册配置 JSON").inputValue())
-        .protocol === "oidc",
-    );
+    await editor.getByRole("button", {name:"保存并生效",exact:true}).click();
+    await editor.getByRole("status").filter({hasText:"已保存，身份服务已更新"}).waitFor();
+    assert.equal(savedApp.protocol,"oidc");
     await page.getByRole("button", { name: "关闭", exact: true }).click();
     await openSso();
-    await page.getByLabel("接入协议").selectOption("saml");
-    await page.getByLabel("精确回调地址").fill("https://example.test/saml/acs");
-    await page.getByLabel("SAML 实体标识").fill("https://example.test/saml");
-    await page
-      .getByLabel("服务提供方签名公认证书")
-      .fill("synthetic fixture; adapter verifies certificates separately");
+    assert.equal(await editor.getByLabel("接入协议").inputValue(),"oidc");
+    assert.equal(await editor.getByLabel("回调地址（每行一个 HTTPS 地址）").inputValue(),"https://example.test/auth/callback");
+    await editor.getByLabel("接入协议").selectOption("saml");
+    await editor.getByLabel("断言接收地址（ACS）").fill("https://example.test/saml/acs");
+    await editor.getByLabel("服务提供方实体 ID（Entity ID）").fill("https://example.test/saml");
+    assert.equal(await editor.locator('[name=secret]').isDisabled(),true);
     await snap("app-saml-registration");
-    await page.getByRole("button", { name: "生成注册配置" }).click();
-    await page.getByLabel("注册配置 JSON").waitFor();
-    assert(
-      JSON.parse(await page.getByLabel("注册配置 JSON").inputValue())
-        .protocol === "saml",
-    );
+    await editor.getByRole("button", {name:"保存并生效",exact:true}).click();
+    await editor.getByRole("status").filter({hasText:"已保存，身份服务已更新"}).waitFor();
+    assert.equal(savedApp.protocol,"saml");
     await page.getByRole("button", { name: "关闭", exact: true }).click();
     await openSso();
+    assert.equal(await editor.getByLabel("接入协议").inputValue(),"saml");
+    assert.equal(await editor.getByLabel("断言接收地址（ACS）").inputValue(),"https://example.test/saml/acs");
     await page.getByText("授权检查与令牌", { exact: true }).click();
-    await page.getByRole("button", { name: "生成或轮换权限检查令牌" }).click();
+    await page.getByRole("button", { name: "生成应用权限检查令牌", exact:true }).click();
     await snap("app-gate-confirm");
-    await page.getByRole("button", { name: "确认生成令牌" }).click();
-    await page.getByLabel("权限检查令牌").waitFor();
+    await page.getByRole("button", { name: "确认生成应用权限检查令牌",exact:true }).click();
+    await page.getByRole("textbox", { name: "应用权限检查令牌", exact: true }).waitFor();
     assert.equal(
-      await page.getByLabel("权限检查令牌").inputValue(),
+      await page.getByRole("textbox", { name: "应用权限检查令牌", exact: true }).inputValue(),
       fixtureToken,
     );
     await snap("app-gate-result");
@@ -1055,12 +1086,21 @@ try {
         .count(),
       0,
     );
+    await href("admin/invitations");
+    await page.getByRole("button", {name:"＋ 新建邀请",exact:true}).click();
+    const departmentInvite = page.locator("dialog[open] form[data-f=invite-create]");
+    await departmentInvite.waitFor();
+    assert.equal(await departmentInvite.locator("[name=invite_department]").count(),0);
+    await departmentInvite.getByText("受邀部门："+departments[0].name).waitFor();
     await snap("department-admin-invitation");
-    await page.getByTestId("submit-invite-copy").click();
-    await page
-      .getByRole("status")
-      .filter({ hasText: "申请链接已复制" })
-      .waitFor();
+    await departmentInvite.getByTestId("submit-invite-create").click();
+    const issuedDepartmentLink = page.locator('dialog[open] input[name=invitation_link]');
+    await issuedDepartmentLink.waitFor();
+    assert.equal(await issuedDepartmentLink.inputValue(),generated);
+    await page.getByRole("button",{name:"复制邀请链接",exact:true}).click();
+    await page.getByRole("status").filter({hasText:"已复制"}).waitFor();
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),generated);
+    await page.getByRole("button",{name:"关闭",exact:true}).click();
     await href("admin/resources");
     await page.getByRole("heading", { name: "本部门资源" }).waitFor();
     await page.locator("[data-a=resource-record]").first().waitFor();
