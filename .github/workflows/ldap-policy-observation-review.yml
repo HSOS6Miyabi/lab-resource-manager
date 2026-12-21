@@ -2,7 +2,7 @@ name: LDAP policy observation (isolated review only)
 
 on:
   push:
-    branches: [review/lab-ldap-policy-observation-wvm-b92acffd]
+    branches: [review/lab-ldap-self-state-wvm-20261221]
     paths:
       - '.github/workflows/ldap-policy-observation-review.yml'
       - 'identity/**'
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   linked-observation-and-directory-oracle:
-    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-ldap-policy-observation-wvm-b92acffd'
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-ldap-self-state-wvm-20261221'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -71,5 +71,8 @@ jobs:
           assert changed["authority_reset_cleared"] is True and changed["authority_timestamp_advanced"] is True
           assert expired["bind_accepted"] is False and expired["policy_reported"] is True and expired["policy_error"]=="expired"
           assert all(set(row)<= {"case","bind_accepted","policy_reported","warning","policy_error","authority_reset_cleared","authority_timestamp_advanced"} for row in rows)
+          assert set(report["owner_read_only"])=={"normal","owner_changed","before_deadline"}
+          assert set(report["owner_read_only"].values())<={"matches_authority","unknown"}
+          print("Owner self-read observation only: "+json.dumps(report["owner_read_only"],sort_keys=True))
           print("PASS: five real LDAP authority facts correspond to the ordinary linked observation cases; no portal authentication claim.")
           PY

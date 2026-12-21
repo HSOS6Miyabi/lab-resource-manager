@@ -49,6 +49,18 @@ def read_state(conn, dn):
                         ["pwdReset","pwdChangedTime"])[0][1]
     return attrs.get("pwdReset",[]), attrs.get("pwdChangedTime",[])
 
+def self_observation(conn, dn, authority):
+    # Ordinary authenticated owner, and only their own already permitted entry.
+    # Report availability/equivalence, never attribute values or policy decisions.
+    try:
+        observed = read_state(conn, dn)
+    except (ldap.INSUFFICIENT_ACCESS, ldap.NO_SUCH_OBJECT):
+        return "unknown"
+    if not observed[1] or not authority[1]:
+        return "unknown"
+    return "matches_authority" if observed == authority else "unknown"
+
+
 def bind(conn,dn,pw):
     msg=conn.simple_bind(dn,pw,serverctrls=[PasswordPolicyControl()])
     try:
@@ -157,7 +169,8 @@ def run(slapd,schema,modules,emit_json=False):
                     return dn
                 old=secret()
                 dn=make_user("normal",old)
-                c,controls=clean_bind(connect,dn,old);c.unbind_s()
+                c,controls=clean_bind(connect,dn,old)
+                normal_self=self_observation(c,dn,read_state(adm,dn));c.unbind_s()
                 observations.append(observation("normal",True,controls))
                 setting(adm,"pwdMustChange","TRUE")
                 temporary=secret()
@@ -177,7 +190,8 @@ def run(slapd,schema,modules,emit_json=False):
                 c.unbind_s()
                 reset,after=read_state(adm,dn)
                 assert reset in ([],[b"FALSE"]) and after and after[0]>changed[0],"authority did not clear reset/update age"
-                c,controls=clean_bind(connect,dn,replacement);c.unbind_s()
+                c,controls=clean_bind(connect,dn,replacement)
+                changed_self=self_observation(c,dn,(reset,after));c.unbind_s()
                 observations.append(observation("owner_changed_rebind",True,controls))
                 observations[-1]["authority_reset_cleared"]=True
                 observations[-1]["authority_timestamp_advanced"]=True
@@ -186,7 +200,8 @@ def run(slapd,schema,modules,emit_json=False):
                 setting(adm,"pwdMaxAge","3")
                 expired_password=secret()
                 expired=make_user("expiry",expired_password)
-                c,controls=clean_bind(connect,expired,expired_password);c.unbind_s()
+                c,controls=clean_bind(connect,expired,expired_password)
+                before_self=self_observation(c,expired,read_state(adm,expired));c.unbind_s()
                 observations.append(observation("before_policy_deadline",True,controls))
                 _,stamp=read_state(adm,expired)
                 assert stamp,"authority did not record password age"
@@ -204,7 +219,7 @@ def run(slapd,schema,modules,emit_json=False):
                     try:proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:proc.kill();proc.wait()
     if emit_json:
-        print(json.dumps({"source":"isolated_real_ldaps","scope":"directory observation only, not portal authorization","observations":observations},sort_keys=True))
+        print(json.dumps({"source":"isolated_real_ldaps","scope":"directory observation only, not portal authorization","observations":observations,"owner_read_only":{"normal":normal_self,"owner_changed":changed_self,"before_deadline":before_self}},sort_keys=True))
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
