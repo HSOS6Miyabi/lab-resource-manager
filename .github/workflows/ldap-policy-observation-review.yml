@@ -24,9 +24,14 @@ jobs:
         run: |
           set -euo pipefail
           tag="lrm-observation-review:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          trap 'docker image rm "$tag" >/dev/null 2>&1 || true' EXIT
-          # Build context is only tracked identity test source, not .git or deployment.
-          docker build --platform linux/amd64 --tag "$tag" --file - identity <<'DOCKERFILE'
+          context="$(mktemp -d "$RUNNER_TEMP/lrm-observation-context.XXXXXXXX")"
+          trap 'docker image rm "$tag" >/dev/null 2>&1 || true; rm -rf -- "$context"' EXIT
+          # Exact tracked identity source; leave the product .dockerignore untouched.
+          git archive HEAD:identity | tar -x -C "$context"
+          printf '%s\n' '!tests/' 'tests/*' '!tests/password_policy_observation.rs' '!tests/password_policy_authority_fixture.py' >> "$context/.dockerignore"
+          test -f "$context/tests/password_policy_observation.rs"
+          test -f "$context/tests/password_policy_authority_fixture.py"
+          docker build --platform linux/amd64 --tag "$tag" --file - "$context" <<'DOCKERFILE'
           FROM rust:1.100.1-trixie
           WORKDIR /src/identity
           RUN echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections \
