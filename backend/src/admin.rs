@@ -824,7 +824,19 @@ pub async fn settings(State(s): State<App>, h: HeaderMap) -> R {
 }
 pub async fn member_options(State(s): State<App>, h: HeaderMap) -> R {
     actor(&s, &h).await?;
-    Ok(Json(sqlx::query_scalar("SELECT jsonb_build_object('shells',shells,'default_shell',default_shell) FROM settings WHERE id=1").fetch_one(&s.pool).await?))
+    Ok(Json(sqlx::query_scalar("SELECT jsonb_build_object('shells',shells,'default_shell',default_shell,'avatar_policy',avatar_policy) FROM settings WHERE id=1").fetch_one(&s.pool).await?))
+}
+pub async fn patch_avatar_policy(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
+    let who = administrator(&s, &h).await?;
+    let policy = v.get("avatar_policy").and_then(Value::as_str)
+        .filter(|p| matches!(*p, "none" | "recommended" | "required"))
+        .ok_or_else(|| Error::bad("请选择头像策略"))?;
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("UPDATE settings SET avatar_policy=$1 WHERE id=1")
+        .bind(policy).execute(&mut *tx).await?;
+    audit(&mut tx, Some(who), "settings.avatar_policy_updated", 1).await?;
+    tx.commit().await?;
+    Ok(ok())
 }
 pub async fn patch_settings(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let who = administrator(&s, &h).await?;

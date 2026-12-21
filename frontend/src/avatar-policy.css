@@ -1,0 +1,9 @@
+/* This dialog is only a presentation on the ordinary application layout. */
+.avatar-policy-settings { border-block-start: 1px solid var(--line); margin-block: 20px; padding-block-start: 16px; }
+.avatar-policy-dialog { background: var(--card); }
+.avatar-policy-dialog .dialog-head { gap: 12px; align-items: center; }
+.avatar-policy-dialog .dialog-head > h2 { min-width: 0; overflow-wrap: anywhere; }
+.avatar-policy-dialog input[type="file"] { min-height: 44px; max-width: 100%; }
+.avatar-policy-dialog button { min-height: 44px; }
+.avatar-policy-dialog #policy-avatar-preview { width: min(190px, 100%); border-radius: 50%; background: #f1f1ea; border: 1px solid #b8c6bc; }
+.avatar-policy-dialog .form-error { overflow-wrap: anywhere; }

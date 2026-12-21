@@ -67,6 +67,19 @@ jobs:
               cargo test --lib --release --locked --offline --manifest-path services/Cargo.toml
             '
 
+      - name: Verify ordinary avatar policy in compiled portal browser
+        working-directory: frontend
+        shell: bash
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          export CHROMIUM_BIN="$(command -v google-chrome || command -v chromium)"
+          test -x "$CHROMIUM_BIN"
+          node tests/avatar-policy-browser.mjs
+
       - name: Smoke-test this image through the deployment and portal
         shell: bash
         run: bash e2e/docker_smoke.sh

@@ -59,10 +59,10 @@ function resample(root) {
   }
   return c;
 }
-export function wireAvatar(root, upload, done) {
+export function wireAvatar(root, upload, done, prefix = "") {
   if (!root) return;
-  const crop = root.querySelector("#avatar-crop"),
-    inp = root.querySelector("#avatar-input"),
+  const crop = root.querySelector("#" + prefix + "avatar-crop"),
+    inp = root.querySelector("#" + prefix + "avatar-input"),
     btn = root.querySelector("[data-a=avatar-save]"),
     err = root.querySelector(".form-error");
   let seq = 0;

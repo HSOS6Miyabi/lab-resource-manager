@@ -170,6 +170,8 @@ ALTER TABLE applications ADD COLUMN IF NOT EXISTS invitation_id BIGINT;
 ALTER TABLE applications DROP CONSTRAINT IF EXISTS applications_invitation_id_fkey;
 ALTER TABLE invitations ADD COLUMN IF NOT EXISTS sealed_link BYTEA;
 ALTER TABLE invitations ALTER COLUMN expires_at DROP NOT NULL;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS avatar_policy TEXT NOT NULL DEFAULT 'none'
+ CHECK (avatar_policy IN ('none','recommended','required'));
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS invite_email_policy TEXT NOT NULL DEFAULT 'self'
  CHECK (invite_email_policy IN ('self','approval','before','required'));
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_revision bigint NOT NULL DEFAULT 0;
