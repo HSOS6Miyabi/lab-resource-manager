@@ -47,13 +47,18 @@ GRANT USAGE ON SCHEMA public TO lab_provider,lab_provider_ci;
 SQL
 {
   printf '%s\n' 'BEGIN;' 'SET LOCAL ROLE lab_app;'
-  for schema in schema.sql resource_catalog_index.sql passkeys.sql group_directory.sql directory_wake.sql posix_ids.sql lab_admin.sql; do
+  # Mirror the real backend startup: local password observation is a provider view dependency.
+  for schema in schema.sql password_policy.sql resource_catalog_index.sql passkeys.sql group_directory.sql directory_wake.sql posix_ids.sql lab_admin.sql; do
     cat "$root/backend/src/$schema"
   done
   cat "$root/sso/schema.sql" "$root/backend/src/samba_sid.sql" "$root/backend/src/resource_login.sql" \
       "$root/backend/src/log_hypertables.sql" "$root/services/src/api/schema.sql" "$root/deploy/directory_profiles.sql"
   printf '%s\n' 'COMMIT;'
 } | db lab_provider_bytes
+if [[ "$(db lab_provider_bytes -c "SELECT to_regclass('public.portal_local_password_status') IS NOT NULL")" != t ]]; then
+  echo 'FAIL: disposable provider payload fixture is missing the real backend password policy migration.' >&2
+  exit 1
+fi
 git -C "$root" show "$old:sso/provider/provider.sql" | db lab_provider_bytes
 db lab_provider_bytes <<'SQL'
 INSERT INTO departments(id,name) VALUES(930001,'Synthetic provider storage department');
@@ -70,7 +75,10 @@ db lab_provider_bytes -c "INSERT INTO provider_overrides VALUES(930013,'https://
 rc=0
 failure="$(candidate_sql | db lab_provider_bytes 2>&1)" || rc=$?
 [[ "$rc" -eq 3 ]]
-grep -F 'Invalid stored provider ciphertext encoding' <<<"$failure" >/dev/null
+if ! grep -F 'Invalid stored provider ciphertext encoding' <<<"$failure" >/dev/null; then
+  echo 'FAIL: candidate provider SQL returned a different error than the expected fixture ciphertext rejection.' >&2
+  exit 1
+fi
 test "$(db lab_provider_bytes -c "SELECT (SELECT atttypid='text'::regtype FROM pg_attribute WHERE attrelid='public.provider_overrides'::regclass AND attname='payload' AND NOT attisdropped) AND (SELECT count(*)=3 FROM provider_overrides)")" = t
 db lab_provider_bytes -c 'DELETE FROM provider_overrides WHERE resource_id=930013'
 candidate_sql | db lab_provider_bytes

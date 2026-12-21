@@ -17,6 +17,7 @@ import tempfile
 import time
 
 import ldap
+from ldap.controls import DecodeControlTuples
 from ldap.controls.ppolicy import PasswordPolicyControl
 
 BASE = "dc=lrm-policy-fixture,dc=invalid"
@@ -54,7 +55,9 @@ def bind(conn,dn,pw):
         return True,policy_controls(ctrls)
     except ldap.INVALID_CREDENTIALS as err:
         info=err.args[0] if err.args and isinstance(err.args[0],dict) else {}
-        return False,policy_controls(info.get("ctrls",[]))
+        # python-ldap 3.4.4 result4 decodes successful controls only;
+        # error details still carry raw control tuples. Preserve denial.
+        return False,policy_controls(DecodeControlTuples(info.get("ctrls",[])))
 
 def clean_bind(connect,dn,pw):
     c=connect()
