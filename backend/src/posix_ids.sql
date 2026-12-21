@@ -140,7 +140,7 @@ $$;
 -- Do not call allocate_lab_posix_number from that path: its exclusive graph
 -- lock would upgrade the held shared lock. Keep its legacy contract unchanged.
 CREATE OR REPLACE FUNCTION allocate_lab_department_uid()
-RETURNS bigint LANGUAGE plpgsql AS $
+RETURNS bigint LANGUAGE plpgsql AS $$
 DECLARE
     wanted bigint;
     n bigint;
@@ -155,7 +155,7 @@ BEGIN
     UPDATE lab_posix_cursors SET uid_next=next_lab_posix_number('uid', n + 1) WHERE id=1;
     RETURN n;
 END;
-$;
+$$;
 
 CREATE OR REPLACE FUNCTION read_lab_posix_cursors()
 RETURNS TABLE(next_uid bigint, next_gid bigint) LANGUAGE sql STABLE AS $$
