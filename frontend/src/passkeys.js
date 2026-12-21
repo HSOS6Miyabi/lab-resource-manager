@@ -127,8 +127,9 @@ export function profilePasskeys() {
   return '<div class="passkeys-panel" data-passkeys>' +
     '<div class="passkeys-actions"><button class="primary" type="button" data-passkey-add>添加通行密钥</button>' +
     '<select data-passkey-order aria-label="按使用时间排序" hidden><option value="desc">最近使用优先</option>' +
-    '<option value="asc">最早使用优先</option></select></div>' +
+    '<option value="asc">最早使用优先</option><option value="never">从未使用优先</option></select></div>' +
     '<p class="muted" role="status" data-passkey-status aria-atomic="true">正在读取通行密钥…</p>' +
+    '<button class="secondary passkeys-retry" type="button" data-passkey-retry hidden>重试读取通行密钥</button>' +
     '<div class="passkeys-editor" data-passkey-editor hidden></div>' +
     '<ul class="passkeys-list" data-passkey-list aria-label="已登记的通行密钥"></ul></div>';
 }
@@ -153,19 +154,23 @@ export function wireProfilePasskeys(root, signal) {
   const add = root.querySelector("[data-passkey-add]");
   const order = root.querySelector("[data-passkey-order]");
   const status = root.querySelector("[data-passkey-status]");
+  const retry = root.querySelector("[data-passkey-retry]");
   const editor = root.querySelector("[data-passkey-editor]");
   const list = root.querySelector("[data-passkey-list]");
   const supported = capable();
-  let records = [], version = 0, pending = false, active = null, suggestedName = "";
+  let records = [], version = 0, pending = false, loading = false, loadFailed = false, active = null, suggestedName = "";
   add.disabled = !supported;
   if (!supported) add.title = "请在支持通行密钥的安全浏览器中添加。";
 
   function updateActions() {
-    add.disabled = pending || !supported;
-    order.disabled = pending;
+    const listUnavailable = loading || loadFailed;
+    add.disabled = pending || listUnavailable || !supported;
+    order.disabled = pending || listUnavailable;
+    retry.hidden = !loadFailed;
+    retry.disabled = pending || loading;
     order.hidden = records.length < 2;
     editor.querySelectorAll("button").forEach((b) => { b.disabled = pending; });
-    list.querySelectorAll("button").forEach((b) => { b.disabled = pending; });
+    list.querySelectorAll("button").forEach((b) => { b.disabled = pending || listUnavailable; });
   }
   function row(item) {
     const li = element("li", "", "passkeys-row");
@@ -187,11 +192,19 @@ export function wireProfilePasskeys(root, signal) {
   }
   async function load(orderValue, notice = "") {
     const current = ++version;
+    loading = true;
+    updateActions();
     try {
-      const result = await api(listPath + "?order=" + orderValue, { signal });
+      // Keep the existing server sort contract. This extra presentation order
+      // only groups never-used metadata ahead of the already oldest-first list.
+      const result = await api(listPath + "?order=" + (orderValue === "never" ? "asc" : orderValue), { signal });
       if (signal.aborted || current !== version) return;
       if (!Array.isArray(result.passkeys)) throw new Error();
-      records = result.passkeys;
+      records = orderValue === "never" ? [
+        ...result.passkeys.filter((item) => item.last_used_at == null),
+        ...result.passkeys.filter((item) => item.last_used_at != null),
+      ] : result.passkeys;
+      loadFailed = false;
       list.classList.toggle("passkeys-empty", !records.length);
       suggestedName = validSuggestion(result.suggested_name);
       if (!pending && suggestedName) active?.fillSuggested?.(suggestedName);
@@ -201,8 +214,14 @@ export function wireProfilePasskeys(root, signal) {
       updateActions();
     } catch (err) {
       if (signal.aborted || current !== version) return;
+      loadFailed = true;
       message(status, notice ? notice + " 通行密钥列表暂时无法刷新。" :
         errorText(err, "通行密钥列表暂时无法读取。"), true);
+    } finally {
+      if (!signal.aborted && current === version) {
+        loading = false;
+        updateActions();
+      }
     }
   }
   function closeEditor(restore = true) {
@@ -214,7 +233,7 @@ export function wireProfilePasskeys(root, signal) {
     if (restore && prev?.trigger.isConnected) prev.trigger.focus();
   }
   function edit(kind, item, trigger) {
-    if (signal.aborted || pending || (kind === "add" && !supported)) return;
+    if (signal.aborted || pending || loading || loadFailed || (kind === "add" && !supported)) return;
     const changes = { trigger };
     root.classList.toggle("passkeys-adding", kind === "add");
     active = changes;
@@ -325,12 +344,20 @@ export function wireProfilePasskeys(root, signal) {
         if (!signal.aborted) {
           pending = false;
           updateActions();
-          if (!active) (add.disabled ? (order.hidden ? list.querySelector("button") : order) : add)?.focus();
+          if (!active) (loadFailed ? retry : add.disabled ? (order.hidden ? list.querySelector("button") : order) : add)?.focus();
         }
       }
     });
   }
   add.addEventListener("click", () => edit("add", null, add));
   order.addEventListener("change", () => { closeEditor(false); load(order.value); });
+  retry.addEventListener("click", async () => {
+    const hadFocus = document.activeElement === retry;
+    await load(order.value);
+    if (!signal.aborted && !loadFailed && hadFocus &&
+        [retry, document.body].includes(document.activeElement)) {
+      (add.disabled ? (order.hidden ? list.querySelector("button") : order) : add)?.focus();
+    }
+  });
   load(order.value);
 }

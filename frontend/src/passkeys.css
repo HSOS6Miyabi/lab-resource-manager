@@ -33,4 +33,6 @@
   .passkeys-editor .passkeys-row-actions button { flex:1; }
 }
 .passkeys-editor[hidden], .passkeys-editor label[hidden] { display:none; }
+.passkeys-retry { justify-self:start; }
+.passkeys-retry[hidden] { display:none; }
 @media (max-width:520px) { .passkeys-row { grid-template-columns:minmax(0,1fr); } }
