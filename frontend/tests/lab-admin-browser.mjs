@@ -143,6 +143,10 @@ try {
             resource_ids: [],
           },
         ]);
+      if (status === 200 && r.request().method() === "GET" && ["/admin/users","/admin/applications","/admin/resources","/admin/labs"].includes(path) && new URL(r.request().url()).searchParams.has("sort") && Array.isArray(val.items)) {
+        const q = new URL(r.request().url()).searchParams;
+        val = { ...val, page: Number(q.get("page") || 1), page_size: Number(q.get("page_size") || 25) };
+      }
       await r.fulfill({ status, json: val });
     });
     await page.goto(base);
