@@ -1,4 +1,4 @@
-import { termControl, termLabel } from "./account-term.js";
+import { accountTermStatus, termControl, termLabel } from "./account-term.js";
 import { resourceLoginLogsPage } from "./resource-login-logs.js";
 import { allowedPrefill } from "./invitation-prefill.js";
 import { portalAuthShell, portalLanding } from "./portal-design.js";
@@ -367,6 +367,7 @@ export async function memberPage(path, u) {
       api("/me"),
     ]);
     const current = currentUser(latest);
+      const term = accountTermStatus(current.expires_on);
     const labExempt = current.department_id === null;
     const last =
       arr(h).sort((a, b) => Number(b.id) - Number(a.id))[0]?.snapshot || {};
@@ -380,6 +381,9 @@ export async function memberPage(path, u) {
         "申请延期",
         "按最新情况编辑，提交后不会覆盖原申请。",
       ) +
+      '<section class="card account-term-status" aria-label="当前账号期限"><div class="term-summary"><strong>当前账号期限：' +
+      esc(term.label) + "</strong><span>" + esc(term.status) +
+      '</span></div><p class="muted">日期按当前 UTC 日期显示（截止日当天仍在期限内），实际状态以服务端为准。提交延期仅进入原审批流程，不会立即恢复资源或应用登录权限。</p></section>' +
       '<div class="card">' +
       (labExempt ? '<p class="notice">暂无所属部门，不选择课题组。</p>' : "") +
       (labs.length || labExempt
