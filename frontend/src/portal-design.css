@@ -109,7 +109,7 @@ input::placeholder, textarea::placeholder {color:var(--subtle); opacity:1}
 .portal-landing-copy h1 {font-size:clamp(25px,1.7vw,32px);margin:5px 0 6px;line-height:1.15;letter-spacing:-.04em;}
 .portal-landing-copy p {max-width:58em;font-size:14px;}
 .portal-landing-actions {margin-top:12px;display:flex;align-items:center;gap:14px 20px;flex-wrap:wrap;}
-.portal-expiry{color:var(--muted);font-size:14px;}.portal-expiry strong{color:var(--ink);font-variant-numeric:tabular-nums;}
+.portal-expiry{color:var(--muted);font-size:14px;}.portal-expiry strong{color:var(--ink);font-variant-numeric:tabular-nums;}.portal-expiry small{display:block;margin-top:2px;font-size:12px;}
 .landing-art {justify-self:end;min-width:0;width:100%;max-width:270px;}
 @media(max-width:1000px){
  .portal-gateway{display:flex;align-items:stretch;justify-content:center;background:var(--portal-panel);}
