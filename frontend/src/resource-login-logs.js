@@ -1,5 +1,5 @@
 import { ipCell, clientCell } from "./log-origin.js";
-import { checkLogTimeOrder, localLogTime, logWindowHint } from "./log-time.js";
+import { checkLogTimeOrder, checkPositiveLogInt64, localLogTime, logWindowHint } from "./log-time.js";
 export { localLogTime } from "./log-time.js";
 import { personCell } from "./person-cell.js";
 import { pageSize, pager, updatePager } from "./pagination.js";
@@ -94,12 +94,8 @@ export function logFilterParams(data, admin, state) {
         "服务名只允许英文、数字、点、短横线和下划线，最多 48 个字符。",
       );
     }
-    if (
-      ["id", "user_id", "resource_id","min_occurrences"].includes(key) &&
-      !/^[1-9][0-9]{0,18}$/.test(value)
-    ) {
-      throw Error(filterList[key] + "须为正整数。");
-    }
+    if (["id", "user_id", "resource_id", "min_occurrences"].includes(key))
+      checkPositiveLogInt64(value, filterList[key]);
     p.set("filter." + key, value);
   }
   checkLogTimeOrder(p);

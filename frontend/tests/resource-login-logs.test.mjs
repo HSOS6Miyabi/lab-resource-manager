@@ -58,3 +58,28 @@ test("retention policy accepts strict integer bounds; pages offer no mutation", 
   assert.doesNotMatch(resourceLoginLogsPage(false), /data-admin|data-delete/);
   assert.match(resourceLoginLogsPage(true), /不代表用户打开了应用/);
 });
+
+test("positive log integer filters preserve all int64 digits and reject overflow locally", () => {
+  for (const key of ["id", "user_id", "resource_id", "min_occurrences"]) {
+    const form = new FormData();
+    for (const value of ["1", "9007199254740993", "9223372036854775807"]) {
+      form.set(key, value);
+      assert.equal(logFilterParams(form, true, state).get("filter." + key), value);
+    }
+    for (const value of ["0", "01", "-1", "1e3", "1.5", "9223372036854775808", "9999999999999999999", "10000000000000000000"]) {
+      form.set(key, value);
+      assert.throws(() => logFilterParams(form, true, state), /正整数/);
+    }
+    form.set(key, "");
+    assert.equal(logFilterParams(form, true, state).has("filter." + key), false);
+  }
+});
+
+test("audit minimum occurrence compatibility accepts positive leading zeros without rounding", async () => {
+  const { checkPositiveLogInt64 } = await import("../src/log-time.js");
+  const mode = { allowLeadingZeros: true };
+  for (const value of ["0002", "0009223372036854775807", "9007199254740993"])
+    assert.doesNotThrow(() => checkPositiveLogInt64(value, "最少次数", mode));
+  for (const value of ["0000", "-1", "1.5", "abc", "0009223372036854775808"])
+    assert.throws(() => checkPositiveLogInt64(value, "最少次数", mode), /最少次数.*正整数/);
+});
