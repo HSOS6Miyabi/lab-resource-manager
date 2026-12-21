@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD:frontend/src/grid.js)" = 0467d9d99b9e86f314f4c02826b1e295a0c12a3d
+          test "$(git rev-parse HEAD:frontend/src/grid.js)" = 1d05ce33a9e51ed81a983182b6156a3aa7fcd374
           test "$(git rev-parse HEAD:frontend/src/main.js)" = 8f783315ee142aab203be9124655381be86ad333
           test "$(git rev-parse HEAD:frontend/tests/invitation-state-browser.mjs)" = 63d1a32093784ded55ba4840884e83942d6b192e
       - name: Locked build and real Chromium synthetic invitation state
