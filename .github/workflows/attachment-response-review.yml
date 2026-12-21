@@ -1,0 +1,40 @@
+name: Attachment response UI (isolated review only)
+on:
+  push:
+    branches: [review/lab-attachment-native-wvm-20261221]
+    paths:
+      - '.github/workflows/attachment-response-review.yml'
+permissions:
+  contents: read
+jobs:
+  ordinary-attachment-response:
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-attachment-native-wvm-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact draft UI and synthetic browser fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:frontend/src/grid.js)" = 1d05ce33a9e51ed81a983182b6156a3aa7fcd374
+          test "$(git rev-parse HEAD:frontend/src/main.js)" = eeaf1e753d79d6074dfd8f9f4452f38cc6cd09e0
+          test "$(git rev-parse HEAD:frontend/tests/attachment-response-browser.mjs)" = 12fc8c8c132cd90797fe990a655bb3a2c94ceeac2
+      - name: Locked build and real Chromium synthetic attachment states
+        working-directory: frontend
+        shell: bash
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+          npm_config_registry: https://registry.npmjs.org/
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test
+          export CHROMIUM_BIN="$(command -v google-chrome)"
+          test -x "$CHROMIUM_BIN"
+          export SCREENSHOT_DIR="$RUNNER_TEMP/lrm-attachment-response-screenshots"
+          node tests/attachment-response-browser.mjs
+          test "$(find "$SCREENSHOT_DIR" -maxdepth 1 -type f -name '*.png' | wc -l)" = 12
