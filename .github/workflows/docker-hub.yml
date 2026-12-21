@@ -46,6 +46,27 @@ jobs:
             --tag "$LAB_IMAGE" .
           echo "id=$(docker image inspect --format '{{.Id}}' "$LAB_IMAGE")" >> "$GITHUB_OUTPUT"
 
+      - name: Verify account validity presentation and normal renewal in the image browser bundle
+        shell: bash
+        env:
+          TESTED_IMAGE_ID: ${{ steps.image.outputs.id }}
+        run: |
+          set -euo pipefail
+          dist="$(mktemp -d "$RUNNER_TEMP/lrm-account-term-dist.XXXXXXXX")"
+          container="$(docker create --platform linux/amd64 "$TESTED_IMAGE_ID")"
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          docker cp "$container:/usr/share/nginx/html/." "$dist/"
+          cd frontend
+          npm ci --no-audit --no-fund
+          npm test
+          if command -v google-chrome >/dev/null; then
+            export CHROMIUM_BIN="$(command -v google-chrome)"
+          else
+            npx --no-install playwright install --with-deps chromium
+          fi
+          APP_DIST="$dist" SCREENSHOT_DIR="$RUNNER_TEMP/lrm-account-term-screens" \
+            node tests/account-term-status-browser.mjs
+
       - name: Verify password-policy Rust feature combinations in PR validation
         if: github.event_name == 'pull_request'
         shell: bash
