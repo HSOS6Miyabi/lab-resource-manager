@@ -1,0 +1,40 @@
+name: Invitation state UI (isolated review only)
+on:
+  push:
+    branches: [review/lab-invite-expiry-native-wvm-20261221]
+    paths:
+      - '.github/workflows/invitation-state-review.yml'
+permissions:
+  contents: read
+jobs:
+  ordinary-invitation-state:
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-invite-expiry-native-wvm-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact draft UI and synthetic browser fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:frontend/src/grid.js)" = 0467d9d99b9e86f314f4c02826b1e295a0c12a3d
+          test "$(git rev-parse HEAD:frontend/src/main.js)" = 8f783315ee142aab203be9124655381be86ad333
+          test "$(git rev-parse HEAD:frontend/tests/invitation-state-browser.mjs)" = 63d1a32093784ded55ba4840884e83942d6b192e
+      - name: Locked build and real Chromium synthetic invitation state
+        working-directory: frontend
+        shell: bash
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+          npm_config_registry: https://registry.npmjs.org/
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build
+          npm test
+          export CHROMIUM_BIN="$(command -v google-chrome)"
+          test -x "$CHROMIUM_BIN"
+          export SCREENSHOT_DIR="$RUNNER_TEMP/lrm-invitation-state-screenshots"
+          node tests/invitation-state-browser.mjs
+          test "$(find "$SCREENSHOT_DIR" -maxdepth 1 -type f -name '*.png' | wc -l)" = 3
