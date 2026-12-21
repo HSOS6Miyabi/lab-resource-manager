@@ -1,0 +1,44 @@
+name: LDAP observation transport (isolated review only)
+
+on:
+  push:
+    branches: [review/lab-ldap-observation-transport-wvm-20261221]
+    paths:
+      - '.github/workflows/ldap-policy-observation-transport-review.yml'
+      - 'identity/src/password_policy_observation_transport.rs'
+      - 'identity/tests/password_policy_observation_transport.rs'
+
+permissions:
+  contents: read
+
+jobs:
+  native-observation-transport:
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-ldap-observation-transport-wvm-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check real linked identity observation contract without a directory connection
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="lrm-observation-transport-review:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          context="$(mktemp -d "$RUNNER_TEMP/lrm-observation-transport.XXXXXXXX")"
+          trap 'docker image rm "$tag" >/dev/null 2>&1 || true; rm -rf -- "$context"' EXIT
+          git archive HEAD:identity | tar -x -C "$context"
+          # Only the new test target; product .dockerignore remains untouched.
+          printf '%s\n' '!tests/' 'tests/*' '!tests/password_policy_observation_transport.rs' >> "$context/.dockerignore"
+          test -f "$context/tests/password_policy_observation_transport.rs"
+          docker build --platform linux/amd64 --tag "$tag" --file - "$context" <<'DOCKERFILE'
+          FROM rust:1.100.1-trixie
+          WORKDIR /src/identity
+          RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
+          COPY . /src/identity
+          RUN cargo fetch --locked --target x86_64-unknown-linux-gnu
+          DOCKERFILE
+          docker run --rm --pull=never --network=none --cap-drop=ALL --security-opt=no-new-privileges \
+            --cpus 4 --memory 8g --env CARGO_BUILD_JOBS=2 --entrypoint /bin/sh "$tag" -ec '
+              cargo test --locked --offline --test password_policy_observation_transport
+            '
