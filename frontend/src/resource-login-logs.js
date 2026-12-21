@@ -361,7 +361,7 @@ export function registerResourceLoginLogs() {
             this.filters = new FormData();
             this.state = {
               page: 1,
-              size: pageSize(),
+              size: this.state.size,
               sort: "occurred_at",
               order: "desc",
             };

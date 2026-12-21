@@ -42,8 +42,11 @@ try {
   });
   for (const [role, width, colorScheme] of [
     ["admin", 1440, "light"],
+    ["admin", 1440, "dark"],
     ["department_admin", 320, "dark"],
+    ["department_admin", 320, "light"],
     ["lab_admin", 390, "light"],
+    ["member", 390, "dark"],
     ["member", 320, "dark"],
   ]) {
     const context = await browser.newContext({
@@ -130,7 +133,7 @@ try {
             items: p === 1 ? selected : [selected[0]],
             total: url.searchParams.has("filter.result") ? selected.length : 26,
             page: p,
-            page_size: 25,
+            page_size: Number(url.searchParams.get("page_size") || 25),
           };
         }
       }
@@ -258,9 +261,27 @@ try {
     await result.getByRole("button").press("Enter");
     await waiting;
     assert.equal(await result.getAttribute("aria-sort"), "descending");
+    // A restricted browser may decline to remember the page-size preference.
+    // Clearing filters must still retain the current view's explicit choice.
+    await page.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === "labspace.pageSize") throw new DOMException("fixture storage unavailable", "QuotaExceededError");
+        return set.call(this, key, value);
+      };
+    });
+    const sizeControl = logs.getByRole("combobox", { name: "每页显示条数" });
+    waiting = waitLog();
+    await sizeControl.selectOption("10");
+    await waiting;
+    await page.waitForFunction(() => !document.querySelector("lab-resource-login-logs").hasAttribute("aria-busy"));
+    assert.equal(locator().params.page_size, "10");
     waiting = waitLog();
     await form.getByRole("button", { name: "清除筛选" }).click();
     await waiting;
+    await page.waitForFunction(() => !document.querySelector("lab-resource-login-logs").hasAttribute("aria-busy"));
+    assert.equal(locator().params.page_size, "10", "clear filters preserves current page size even if storage rejected it");
+    assert.equal(await sizeControl.inputValue(), "10");
     assert.equal(locator().params.q, undefined);
     assert.ok(
       !Object.keys(locator().params).some((k) => k.startsWith("filter")),
@@ -269,7 +290,7 @@ try {
     await form.locator('[data-log-more][aria-expanded="true"]').click();
     await logs.screenshot({
       style: ".skip:not(:focus){visibility:hidden!important}",
-      path: `${out}/${role}-${width}.png`,
+      path: `${out}/${role}-${width}-${colorScheme}.png`,
     });
     unavailable = true;
     const reload = logs.getByRole("button", { name: "刷新日志" });
@@ -309,7 +330,7 @@ try {
         .filter({ hasText: "保留期限已保存" })
         .waitFor();
       assert.equal(days, 30);
-      await settings.screenshot({ path: `${out}/retention.png` });
+      await settings.screenshot({ path: `${out}/retention-${width}-${colorScheme}.png` });
     } else {
       const calls = requests.filter(
         (r) => r.endpoint === "/admin/settings/resource-login-retention",

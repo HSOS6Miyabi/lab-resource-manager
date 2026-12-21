@@ -51,9 +51,9 @@ try {
   browser = await chromium.launch({
     headless: true, executablePath: process.env.CHROMIUM_BIN || undefined, args: ["--no-sandbox"],
   });
-  for (const width of [1440, 390, 320]) {
+  for (const [width,colorScheme] of [[1440,"light"],[1440,"dark"],[390,"light"],[390,"dark"],[320,"light"],[320,"dark"]]) {
     const context = await browser.newContext({
-      viewport: { width, height: 850 }, colorScheme: width === 390 ? "dark" : "light",
+      viewport: { width, height: 850 }, colorScheme,
       locale: "zh-CN", timezoneId: "Asia/Shanghai", reducedMotion: "reduce",
     });
     const page = await context.newPage();
@@ -72,6 +72,7 @@ try {
       requests.push({ path, method: request.method(), params: Object.fromEntries(url.searchParams) });
       let body = {}, status = 200;
       if (path === "/setup") body = { initialized: true };
+      else if (path === "/me/options") body = {avatar_policy:"none",default_shell:"/bin/bash",shells:["/bin/bash"]};
       else if (path === "/me") body = { id: 99, username: "fixture_admin", real_name: "测试管理员", role: "admin", has_avatar: false };
       else if (path === "/admin/departments")
         body = { items: [{ id: 1, name: "实验室" }], total: 1, page_size: 100 };
@@ -115,7 +116,7 @@ try {
     await noOverflow();
     await created.scrollIntoViewIfNeeded();
     await page.evaluate(() => document.activeElement?.blur());
-    await page.screenshot({ path: join(out, "audit-" + width + ".png"), animations: "disabled" });
+    await page.screenshot({ path: join(out, "audit-" + width + "-" + colorScheme + ".png"), animations: "disabled" });
 
     await created.getByRole("button", { name: "详情", exact: true }).click();
     const dialog = page.locator("#modal");
@@ -126,9 +127,48 @@ try {
     assert.match(details, /\b1\b/);
     assert.match(details, /\b17\b/);
     await noOverflow();
-    await page.screenshot({ path: join(out, "audit-detail-" + width + ".png"), animations: "disabled" });
+    await page.screenshot({ path: join(out, "audit-detail-" + width + "-" + colorScheme + ".png"), animations: "disabled" });
     await dialog.locator('[data-a="dismiss"]').click();
     await dialog.waitFor({ state: "hidden" });
+
+    // The audit grid has minute-precision end bounds; check the exact request
+    // jointly with ordinary conditions and ensure invalid ranges stay local.
+    await grid.getByRole("button", { name: /组合筛选/ }).click();
+    const from = grid.locator("#flt-from"), to = grid.locator("#flt-to");
+    const fromOnly = page.waitForResponse(response => {
+      const u = new URL(response.url());
+      return u.pathname === "/api/v1/admin/audit" && u.searchParams.get("filter.from") === "2026-12-19T13:01:00.000Z" && !u.searchParams.has("filter.to");
+    });
+    await from.fill("2026-12-19T21:01");
+    await fromOnly;
+    await page.waitForFunction(() => !document.querySelector('lab-data-grid[data-kind="audit"]').hasAttribute("aria-busy"));
+    const beforeInvalid = requests.filter(r => r.path === "/admin/audit").length;
+    await to.fill("2026-12-19T20:30");
+    await grid.getByRole("alert").filter({hasText: "起始时间不能晚于截止时间"}).waitFor();
+    assert.equal(requests.filter(r => r.path === "/admin/audit").length, beforeInvalid);
+    const combined = page.waitForResponse(response => {
+      const u = new URL(response.url());
+      return u.pathname === "/api/v1/admin/audit" && u.searchParams.get("filter.category") === "admin" && u.searchParams.get("filter.source_ip") === "203.0.113.10" && u.searchParams.get("filter.min_occurrences") === "2";
+    });
+    await from.fill("2026-12-19T20:00");
+    await grid.locator("#flt-category").selectOption("admin");
+    await grid.locator("#flt-source_ip").fill("203.0.113.10");
+    await grid.locator("#flt-min_occurrences").fill("2");
+    await combined;
+    await page.waitForFunction(() => !document.querySelector('lab-data-grid[data-kind="audit"]').hasAttribute("aria-busy"));
+    const params = requests.at(-1).params;
+    assert.deepEqual(params, { page: "1", page_size: "25", sort: "occurred_at", order: "desc", "filter.from": "2026-12-19T12:00:00.000Z", "filter.to": "2026-12-19T12:30:59.999Z", "filter.category": "admin", "filter.source_ip": "203.0.113.10", "filter.min_occurrences": "2" });
+    await noOverflow();
+    const sorted = page.waitForResponse(r => new URL(r.url()).searchParams.get("order") === "asc");
+    await grid.locator('[data-sort="occurred_at"]').click();
+    await sorted;
+    await page.waitForFunction(() => !document.querySelector('lab-data-grid[data-kind="audit"]').hasAttribute("aria-busy"));
+    assert.deepEqual(requests.at(-1).params, { ...params, order: "asc" });
+    const cleared = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/admin/audit");
+    await grid.getByRole("button", {name: "清除筛选"}).click();
+    await cleared;
+    await page.waitForFunction(() => !document.querySelector('lab-data-grid[data-kind="audit"]').hasAttribute("aria-busy"));
+    assert.deepEqual(requests.at(-1).params, {page: "1", page_size: "25", sort: "occurred_at", order: "desc"});
 
     const searched = page.waitForResponse((response) => {
       const url = new URL(response.url());
@@ -155,7 +195,7 @@ try {
       assert.equal(await grid.locator("tbody tr").count(),0);
       assert.equal(await grid.locator(".grid-pager").isVisible(),false);
     }
-    await page.screenshot({path:join(out,"audit-invalid-"+width+".png"),animations:"disabled"});
+    await page.screenshot({path:join(out,"audit-invalid-"+width+"-"+colorScheme+".png"),animations:"disabled"});
     await refresh("empty");
     assert.equal(await grid.locator(".grid-error").isVisible(),false);
     assert.equal(await grid.locator(".grid-count").textContent(),"共 0 条");
@@ -172,7 +212,7 @@ try {
     await noOverflow();
     assert.deepEqual(errors, []);
     await context.close();
-    console.log("PASS audit at " + width + "px");
+    console.log("PASS audit at " + width + "px " + colorScheme);
   }
 } finally {
   await browser?.close();
