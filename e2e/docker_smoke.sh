@@ -484,6 +484,20 @@ if sys.argv[3]:
         fixture_sql(f"UPDATE users SET state='active' WHERE id={policy_member} AND username='passwordpolicyci'")
         expected_status("/account-term/status", 401, recovery)
         print("PASS: isolated expired account recovery status/renewal, no normal session, sensitive routes denied, password policy and revocation preserved.")
+        # A generation cannot be revived by setting an old date or old alias
+        # back. Ordinary sessions remain governed by their existing policy.
+        for first_value, restored_value in [
+            (f"expires_on='{term}'", f"expires_on='{expired}'"),
+            ("email='synthetic-changed@example.invalid'", "email='passwordpolicyci@example.invalid'"),
+            ("password_force_change=true", "password_force_change=false"),
+        ]:
+            assert api("/account-term/login", valid_input, opener=recovery)["status"] == "expired"
+            fixture_sql(f"UPDATE users SET {first_value} WHERE id={policy_member} AND username='passwordpolicyci'")
+            expected_status("/account-term/status", 401, recovery)
+            fixture_sql(f"UPDATE users SET {restored_value} WHERE id={policy_member} AND username='passwordpolicyci'")
+            expected_status("/account-term/status", 401, recovery)
+        print("PASS: isolated restricted generations stay revoked after restoration of the prior expiry, email, or force setting.")
+
 
 PY
 

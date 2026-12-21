@@ -52,7 +52,7 @@ pub async fn setup(
     Ok(ok())
 }
 type Identity = (i64, String, Option<String>, bool, i64);
-type VerifiedLogin = (Identity, Option<zeroize::Zeroizing<String>>);
+type VerifiedLogin = (Identity, Option<zeroize::Zeroizing<String>>, Option<i64>);
 
 fn login_input(v: &Value) -> Result<(&str, String), Error> {
     // Keep the username field for old clients. Only the new email branch is
@@ -75,14 +75,29 @@ async fn verify_portal_credentials(
     throttle(s, format!("login:{}", ip.ip()), 180, 60)?;
     // Exact original ordinary lookup predicates; the recovery cohort ends
     // here unless it passes the same identity proof and a separate session gate.
-    let identity_sql = match (by_email, term_recovery) {
-        (true, false) => "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE lower(email)=lower($1) AND email_verified AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)",
-        (false, false) => "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE username=$1 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)",
-        (true, true) => "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE lower(email)=lower($1) AND email_verified AND state='active' AND expires_on < (now() AT TIME ZONE 'UTC')::date",
-        (false, true) => "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE username=$1 AND state='active' AND expires_on < (now() AT TIME ZONE 'UTC')::date",
+    let (u, recovery_epoch) = if term_recovery {
+        let identity_sql = if by_email {
+            "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch,term_recovery_epoch FROM users WHERE lower(email)=lower($1) AND email_verified AND state='active' AND expires_on < (now() AT TIME ZONE 'UTC')::date"
+        } else {
+            "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch,term_recovery_epoch FROM users WHERE username=$1 AND state='active' AND expires_on < (now() AT TIME ZONE 'UTC')::date"
+        };
+        type RenewalIdentity = (i64, String, Option<String>, bool, i64, i64);
+        let row: Option<RenewalIdentity> = sqlx::query_as(identity_sql)
+            .bind(identifier).fetch_optional(&s.pool).await?;
+        match row {
+            Some((id, name, hash, directory, epoch, recovery)) => (Some((id, name, hash, directory, epoch)), Some(recovery)),
+            None => (None, None),
+        }
+    } else {
+        let identity_sql = if by_email {
+            "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE lower(email)=lower($1) AND email_verified AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)"
+        } else {
+            "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE username=$1 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)"
+        };
+        let ordinary: Option<Identity> = sqlx::query_as(identity_sql)
+            .bind(identifier).fetch_optional(&s.pool).await?;
+        (ordinary, None)
     };
-    let u: Option<Identity> = sqlx::query_as(identity_sql)
-        .bind(identifier).fetch_optional(&s.pool).await?;
     // Successful lookups share the same login budget across both spellings.
     let missing_key;
     let throttle_key = if let Some((_, name, _, _, _)) = &u {
@@ -130,7 +145,7 @@ async fn verify_portal_credentials(
         return Err(Error::unauth());
     }
 
-    Ok((identity, maybe_provision))
+    Ok((identity, maybe_provision, recovery_epoch))
 }
 
 pub async fn login(
@@ -142,7 +157,7 @@ pub async fn login(
 
     let (identifier, pass) = login_input(&v)?;
     let by_email = identifier.contains('@');
-    let ((id, _, expected_hash, _, epoch), maybe_provision) =
+    let ((id, _, expected_hash, _, epoch), maybe_provision, _) =
         verify_portal_credentials(&s, ip, identifier, pass, false).await?;
     let t = token();
     let mut tx = s.pool.begin().await?;
@@ -445,7 +460,7 @@ async fn submit_renewal(s: App, id: i64, mut v: Value, recovery: Option<(Vec<u8>
                                       'lab_id',u.lab_id,'student_number',u.student_number,'enrollment_year',u.enrollment_year)
              FROM portal_term_recovery_sessions k JOIN users u ON u.id=k.user_id
              WHERE k.token_digest=$1 AND k.site_key=$2 AND u.id=$3 AND k.expires_at>now()
-             AND u.auth_epoch=k.auth_epoch AND u.state='active'
+             AND u.auth_epoch=k.auth_epoch AND u.term_recovery_epoch=k.term_recovery_epoch AND u.state='active'
              AND u.expires_on < (now() AT TIME ZONE 'UTC')::date
              AND (NOT u.require_verified_email OR u.email_verified)
              AND NOT EXISTS(SELECT 1 FROM portal_local_password_status p WHERE p.id=u.id AND p.password_change_required)
@@ -567,23 +582,24 @@ pub async fn term_login(
     Json(v): J,
 ) -> Result<Response, Error> {
     let (identifier, pass) = login_input(&v)?;
-    let ((id, _, _, _, epoch), _) = verify_portal_credentials(&s, ip, identifier, pass, true).await?;
+    let ((id, _, _, _, epoch), _, recovery_epoch) = verify_portal_credentials(&s, ip, identifier, pass, true).await?;
+    let recovery_epoch = recovery_epoch.ok_or_else(Error::unauth)?;
     let mut tx = s.pool.begin().await?;
     let expiry: String = sqlx::query_scalar(
-        "SELECT u.expires_on::text FROM users u WHERE u.id=$1 AND u.auth_epoch=$2
+        "SELECT u.expires_on::text FROM users u WHERE u.id=$1 AND u.auth_epoch=$2 AND u.term_recovery_epoch=$4
          AND u.state='active' AND u.expires_on < (now() AT TIME ZONE 'UTC')::date
          AND ($3::text IS NULL OR (u.email_verified AND lower(u.email)=lower($3)))
          AND (NOT u.require_verified_email OR u.email_verified)
          AND NOT EXISTS(SELECT 1 FROM portal_local_password_status p WHERE p.id=u.id AND p.password_change_required)
          FOR SHARE OF u",
-    ).bind(id).bind(epoch).bind(identifier.contains('@').then_some(identifier))
+    ).bind(id).bind(epoch).bind(identifier.contains('@').then_some(identifier)).bind(recovery_epoch)
      .fetch_optional(&mut *tx).await?.ok_or_else(Error::unauth)?;
     let t = token();
-    sqlx::query("INSERT INTO portal_term_recovery_sessions(token_digest,user_id,site_key,auth_epoch,expires_at)
-                 VALUES($1,$2,$3,$4,now()+interval '15 minutes')
+    sqlx::query("INSERT INTO portal_term_recovery_sessions(token_digest,user_id,site_key,auth_epoch,term_recovery_epoch,expires_at)
+                 VALUES($1,$2,$3,$4,$5,now()+interval '15 minutes')
                  ON CONFLICT(user_id,site_key) DO UPDATE SET token_digest=excluded.token_digest,
-                 auth_epoch=excluded.auth_epoch,expires_at=excluded.expires_at")
-        .bind(digest(&t)).bind(id).bind(site.key()).bind(epoch).execute(&mut *tx).await?;
+                 auth_epoch=excluded.auth_epoch,term_recovery_epoch=excluded.term_recovery_epoch,expires_at=excluded.expires_at")
+        .bind(digest(&t)).bind(id).bind(site.key()).bind(epoch).bind(recovery_epoch).execute(&mut *tx).await?;
     audit(&mut tx, Some(id), "auth.account_term_recovery", id).await?;
     tx.commit().await?;
     Ok(term_response(&site, json!({"expires_on": expiry, "status":"expired"}), Some(&t)))
@@ -596,7 +612,7 @@ async fn term_identity(s: &App, h: &HeaderMap) -> Result<(Site, Vec<u8>, i64, St
     let (id, expiry): (i64, String) = sqlx::query_as(
         "SELECT u.id,u.expires_on::text FROM portal_term_recovery_sessions k JOIN users u ON u.id=k.user_id
          WHERE k.token_digest=$1 AND k.site_key=$2 AND k.expires_at>now()
-         AND u.auth_epoch=k.auth_epoch AND u.state='active'
+         AND u.auth_epoch=k.auth_epoch AND u.term_recovery_epoch=k.term_recovery_epoch AND u.state='active'
          AND u.expires_on < (now() AT TIME ZONE 'UTC')::date
          AND (NOT u.require_verified_email OR u.email_verified)
          AND NOT EXISTS(SELECT 1 FROM portal_local_password_status p WHERE p.id=u.id AND p.password_change_required)",
