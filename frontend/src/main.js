@@ -619,8 +619,9 @@ document.addEventListener("click", async (e) => {
     }
     if (a === "copy-invitation") {
       const input = b.closest("tr").querySelector("[data-invite-link]");
-      try { await navigator.clipboard.writeText(input.value); flash("邀请链接已复制"); }
-      catch { input.focus(); input.select(); flash("已选中链接，请手动复制"); }
+      const expired = b.hasAttribute("data-invite-expired");
+      try { await navigator.clipboard.writeText(input.value); flash(expired ? "链接已到期，已复制，仅供记录。" : "邀请链接已复制"); }
+      catch { input.focus(); input.select(); flash(expired ? "链接已到期，已选中，仅供记录；请手动复制。" : "已选中链接，请手动复制"); }
       return;
     }
     if (a === "reload") return render();
