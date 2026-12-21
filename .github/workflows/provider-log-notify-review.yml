@@ -1,0 +1,39 @@
+name: Log notification recovery model (isolated review only)
+on:
+  push:
+    branches: [review/lab-provider-log-notify-wvm-20261221]
+    paths:
+      - '.github/workflows/provider-log-notify-review.yml'
+      - 'sso/provider/log-notification-model.mjs'
+permissions:
+  contents: read
+jobs:
+  model:
+    if: github.repository == 'HSOS6Miyabi/lab-resource-manager' && github.ref == 'refs/heads/review/lab-provider-log-notify-wvm-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Real private PostgreSQL notification and acknowledgement model
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="lrm-log-notify-review:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          context="$(mktemp -d "$RUNNER_TEMP/lrm-log-notify-context.XXXXXXXX")"
+          trap 'docker image rm "$tag" >/dev/null 2>&1 || true; rm -rf -- "$context"' EXIT
+          git archive HEAD sso/provider/package.json sso/provider/package-lock.json sso/provider/log-notification-model.mjs | tar -x -C "$context"
+          docker build --platform linux/amd64 --tag "$tag" --file - "$context" <<'DOCKERFILE'
+          FROM timescale/timescaledb:2.29.1-pg17@sha256:981e3016a2810fec47515e3828ad70ae97b84f4c9ef63d032180b54f61566fd6
+          USER root
+          RUN apk add --no-cache nodejs npm
+          WORKDIR /fixture
+          COPY sso/provider/package.json sso/provider/package-lock.json ./
+          RUN npm ci --no-audit --no-fund --registry=https://registry.npmjs.org/
+          COPY sso/provider/log-notification-model.mjs ./
+          DOCKERFILE
+          docker run --rm --pull=never --network=none --user postgres --read-only \
+            --cap-drop=ALL --security-opt=no-new-privileges --cpus 2 --memory 4g --shm-size=128m \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=1g --env HOME=/tmp --env TMPDIR=/tmp \
+            --entrypoint /usr/bin/node "$tag" /fixture/log-notification-model.mjs
