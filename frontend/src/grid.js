@@ -85,8 +85,8 @@ const defs = {
     cols: [
       al.id,
       col("department_name", "所属部门", {
-        fmt: (v,o) => esc(v) + (o.url ? '<div class="field invite-link-field"><input type="text" class="invite-url" name="invitation_link" data-invite-link readonly aria-label="邀请链接" spellcheck="false" autocomplete="off" value="' +
-          esc(appendPrefill(invitationUrl(o.url), o.suggestions || {}).href) + '"></div>' : ""),
+        fmt: (v,o) => esc(v) + (o.url ? '<div class="field invite-link-field"><textarea rows="2" class="invite-url" name="invitation_link" data-invite-link readonly aria-label="邀请链接" spellcheck="false" autocomplete="off">' +
+          esc(appendPrefill(invitationUrl(o.url), o.suggestions || {}).href) + '</textarea></div>' : ""),
       }),
       col("uses","已使用次数",{numeric:true}),
       col("created_at", "创建时间", { fmt: dateFmt }),

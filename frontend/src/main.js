@@ -906,12 +906,14 @@ document.addEventListener("click", async (e) => {
           ? b.closest("section")?.querySelector("[name=oidc_callback_urls]")
           : dialog.querySelector("[data-copy-value]");
       if (!input) throw Error("可复制内容已关闭。");
+      const invitation = input.matches("textarea.invite-url");
       try {
         await navigator.clipboard.writeText(input.value);
-        flash("已复制");
+        flash(invitation ? "邀请链接已复制" : "已复制");
       } catch {
+        if (invitation) input.focus();
         input.select();
-        flash("已选中，请使用系统复制操作");
+        flash(invitation ? "已选中链接，请手动复制" : "已选中，请使用系统复制操作");
       }
     } else if (a === "resource-token-confirm" && isGlobalAdmin(user)) {
       const panel = b.closest("[data-resource-token]");
@@ -979,8 +981,9 @@ async function issueInvitation(data, autoCopy, suggestions = {}, current = begin
           "</p>"
         : "<p>永久有效，撤销后失效。</p>") +
       field("invitation_link", "邀请链接", {
+        type: "textarea",
         value: u.href,
-        attrs: 'readonly spellcheck="false" autocomplete="off" data-copy-value',
+        attrs: 'class="invite-url" readonly spellcheck="false" autocomplete="off" data-copy-value',
       }) +
       button("copy-visible-value", "复制邀请链接", "primary"),
   );

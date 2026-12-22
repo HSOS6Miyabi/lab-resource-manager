@@ -641,8 +641,13 @@ lab-data-grid .invite-link-field {
   margin: var(--space-related) 0 0;
   font-size: 1rem;
 }
-lab-data-grid .invite-link-field input {
+textarea.invite-url {
   min-width: 0;
+  min-height: 44px;
+  max-height: 11rem;
+  field-sizing: content;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   user-select: all;
 }
 
