@@ -220,7 +220,7 @@ fn envelope(from: &str, to: &str, c: Content<'_>) -> Result<Message> {
     let from: Mailbox = from.parse().map_err(|_| E::Address)?;
     let mut plain = zeroize::Zeroizing::new(format!("{}\n\n{}\n", c.title, c.body));
     let mut html = zeroize::Zeroizing::new(format!(
-        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{}</title><style>@media(max-width:560px){{.lab-wrap{{padding:12px !important}} .lab-card{{padding:20px !important}}}}</style></head><body style="margin:0;background:#eff5f4;color:#193630;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;font-size:16px;line-height:1.55;-webkit-text-size-adjust:100%"><div class="lab-wrap" style="min-width:0;padding:26px 16px"><main class="lab-card" style="box-sizing:border-box;width:100%;max-width:540px;margin:0 auto;background:#ffffff;padding:28px;border:1px solid #d8e6e2;border-radius:12px;overflow-wrap:anywhere"><p style="margin:0 0 12px;color:#22695c;font-size:14px">实验室 · 资源管理</p><h1 style="margin:0 0 12px;font-size:22px;line-height:1.35">{}</h1><p style="margin:0 0 16px">{}</p>"#,
+        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><title>{}</title><style>@media(max-width:560px){{.lab-wrap{{padding:12px !important}} .lab-card{{padding:20px !important}}}} @media(prefers-color-scheme:dark){{.lab-mail{{background:#12231f !important;color:#e5f2ef !important}} .lab-card{{background:#1b302b !important;border-color:#415f56 !important}} .lab-brand{{color:#9ddbd0 !important}}.lab-cta{{background:#91dfc8 !important;color:#102821 !important}}}}</style></head><body class="lab-mail" style="margin:0;background:#eff5f4;color:#193630;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;font-size:16px;line-height:1.55;-webkit-text-size-adjust:100%"><div class="lab-wrap" style="min-width:0;padding:26px 16px"><main class="lab-card" style="box-sizing:border-box;width:100%;max-width:540px;margin:0 auto;background:#ffffff;padding:28px;border:1px solid #d8e6e2;border-radius:12px;overflow-wrap:anywhere"><p class="lab-brand" style="margin:0 0 12px;color:#22695c;font-size:14px">实验室 · 资源管理</p><h1 style="margin:0 0 12px;font-size:22px;line-height:1.35">{}</h1><p style="margin:0 0 16px">{}</p>"#,
         c.title, c.title, c.body
     ));
     for (label, value) in c.rows {
@@ -229,7 +229,7 @@ fn envelope(from: &str, to: &str, c: Content<'_>) -> Result<Message> {
     }
     if let Some((label, url)) = c.link {
         plain.push_str(&format!("\n{label}：{url}\n"));
-        html.push_str(&format!("<a style=\"display:inline-block;background:#176552;color:white;padding:10px 16px;border-radius:8px\" href=\"{}\">{label}</a>",esc(url.as_str())));
+        html.push_str(&format!("<a class=\"lab-cta\" style=\"display:inline-block;background:#176552;color:white;padding:10px 16px;border-radius:8px\" href=\"{}\">{label}</a>",esc(url.as_str())));
     }
     html.push_str("</main></div></body></html>");
     Message::builder()
@@ -408,6 +408,52 @@ mod tests {
         let (plain, html) = decoded_fixture_multipart(Template::Test);
         assert!(plain.contains("SMTP 测试成功"));
         assert!(!html.contains("href="), "Transport-only test has no CTA");
+    }
+
+
+    // Emit only fixed synthetic MIME renderings for local browser inspection.
+    #[test]
+    fn mail_multipart_synthetic_visual_matrix() {
+        let url = "https://example.invalid/synthetic?mode=fixture&source=look#cta";
+        let long_reason = format!(
+            "资料需补充\r\n<导师> & 材料\n{}{}",
+            "较长中文说明。".repeat(20),
+            "LongUnbrokenSynthetic".repeat(13)
+        );
+        let fixtures = [
+            ("new", Template::NewApplication { url }),
+            ("approval", Template::InitialApproval {
+                username: "合成示例", initial_password: "not-a-real-password", login_url: url,
+            }),
+            ("decline", Template::Decline { reason: &long_reason, url }),
+            ("renewal-ok", Template::Renewal { accepted: true, expires_on: "2028-01-01", url }),
+            ("renewal-no", Template::Renewal { accepted: false, expires_on: "2028-01-01", url }),
+            ("expiry", Template::Expiry { expires_on: "2028-01-01", url }),
+            ("invite", Template::InviteLink { url }),
+            ("verify", Template::VerifyEmail { url }),
+            ("reset", Template::ResetPassword { url }),
+            ("transport", Template::Test),
+        ];
+        let output = std::env::var_os("LAB_FIXTURE_MAIL_MATRIX").map(std::path::PathBuf::from);
+        for (name, template) in fixtures {
+            let (plain, html) = decoded_fixture_multipart(template);
+            assert!(html.contains(r#"content="light dark""#));
+            assert!(html.contains("prefers-color-scheme:dark"));
+            assert!(!plain.contains("prefers-color-scheme"));
+            if name == "decline" {
+                assert!(plain.contains("说明：资料需补充\n<导师> & 材料"));
+                assert!(html.contains("资料需补充<br>&lt;导师&gt; &amp; 材料<br>"));
+                assert!(!html.contains("<导师>"));
+            }
+            if let Some(dir) = &output {
+                use std::io::Write as _;
+                for (suffix, body) in [("txt", plain), ("html", html)] {
+                    std::fs::OpenOptions::new().create_new(true).write(true)
+                        .open(dir.join(format!("{name}.{suffix}"))).expect("new fixture output")
+                        .write_all(body.as_bytes()).expect("write synthetic fixture only");
+                }
+            }
+        }
     }
 
     #[test]
