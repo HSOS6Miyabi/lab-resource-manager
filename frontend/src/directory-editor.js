@@ -14,15 +14,22 @@ const sections = [
   ["POSIX", {uidNumber:"用户编号 UID", gidNumber:"组编号 GID", homeDirectory:"主目录", loginShell:"登录 Shell", gecos:"账号说明（GECOS）"}],
   ["Samba", {sambaSID:"SMB SID", sambaPrimaryGroupSID:"主组 SID", sambaGroupType:"组类型", sambaHomePath:"网络主目录",sambaHomeDrive:"网络驱动器",sambaProfilePath:"配置文件路径",sambaLogonScript:"登录脚本"}],
   ["目录资料", {displayName:"显示名称",sn:"姓",givenName:"名",title:"职务",employeeNumber:"员工编号",telephoneNumber:"电话",mobile:"手机",postalAddress:"地址",description:"说明",departmentNumber:"部门编号 / 入学年份",employeeType:"人员类别",homePhone:"家庭电话","apple-birthday":"生日（LDAP Generalized Time）"}],
-  ["密码有效期（天）", {shadowMin:"最短使用期限",shadowMax:"最长使用期限",shadowWarning:"提前提醒",shadowInactive:"过期宽限期"}],
+  ["LDAP 目录密码期限（天）", {shadowMin:"密码最短使用期限",shadowMax:"密码最长使用期限",shadowWarning:"密码到期前提醒",shadowInactive:"密码过期宽限期"}],
   ["SSH 公钥", {sshPublicKey:"每行一条 OpenSSH 公钥"}],
 ];
+const statusLabels = {
+  shadowExpire: "目录账号到期属性（shadowExpire）",
+  shadowLastChange: "目录密码最近修改属性（shadowLastChange）",
+  pwdChangedTime: "目录密码修改时间属性（pwdChangedTime）",
+  pwdAccountLockedTime: "目录账号锁定记录（pwdAccountLockedTime）",
+  pwdPolicySubentry: "目录密码策略引用（pwdPolicySubentry）",
+};
 export function renderFields({fields,shells=[],creating=false,groups=[],status={}}) {
   const passwordInfo=status.objectClass?.some(x=>x.toLowerCase()==="sambasamaccount")
     ? (status.sambaPwdLastSet?.length ? "SMB 密码最近更新时间（UTC）"+formatTimestamp(status.sambaPwdLastSet[0]) : "暂无 SMB 密码更新时间。请在门户修改密码以初始化 SMB 凭据。")
     : "";
   const rows=Object.entries(status).filter(([,v])=>v.length).map(([k,v])=>
-    "<dt>"+esc(k)+"</dt><dd>"+v.map(x=>esc(x)).join("<br>")+"</dd>").join("");
+    "<dt>"+esc(Object.hasOwn(statusLabels,k)?statusLabels[k]:k)+"</dt><dd>"+v.map(x=>esc(x)).join("<br>")+"</dd>").join("");
   return (passwordInfo ? '<p class="muted">'+esc(passwordInfo)+'</p>' : "") + sections.map(([title,labels]) => {
     const inputs = Object.entries(labels).filter(([k])=>Object.hasOwn(fields,k)).map(([k,label])=>{
       if (["displayName","sn","givenName","employeeType"].includes(k) ||
@@ -50,7 +57,9 @@ export function renderFields({fields,shells=[],creating=false,groups=[],status={
       }
       return field(k,label,opt);
     }).join("");
-    return inputs ? '<fieldset><legend>'+title+'</legend><div class="directory-fields">'+inputs+'</div></fieldset>' : "";
+    const guidance = Object.hasOwn(labels,"shadowMax")
+      ? '<p class="muted">这些是 LDAP 目录密码属性，不是门户账号服务截止日期。实际密码状态以目录的策略判定为准。</p>' : "";
+    return inputs ? '<fieldset><legend>'+title+'</legend>'+guidance+'<div class="directory-fields">'+inputs+'</div></fieldset>' : "";
   }).join("") + (rows ? '<details><summary>目录标识、组成员关系与账号状态</summary><dl style="overflow-wrap:anywhere">'+rows+'</dl></details>' : "");
 }
 function panel(title, body) {

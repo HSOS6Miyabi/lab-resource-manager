@@ -63,7 +63,7 @@ function durationField(prefix,value) {
 export function globalPasswordPolicyPanel(policy) {
   const head='<hr class="divider"><section class="stack" data-global-password-policy aria-labelledby="global-password-policy-title">'+
     '<h3 id="global-password-policy-title">本地登录密码策略</h3>'+
-    '<p class="muted">只适用于本地密码账号。目录账号使用其 LDAP 权威策略，不在这里重复配置；账号有效期仍独立设置。</p>';
+    '<p class="muted">只适用于本地密码账号。目录账号使用其 LDAP 权威策略，不在这里重复配置。本设置不会改变账号的服务截止日期。</p>';
   if (!policy || policy.unavailable || policy.savedButUnread ||
       !(policy.password_max_age_days===null || validDays(policy.password_max_age_days)))
     return head+availability(policy)+"</section>";
@@ -80,7 +80,7 @@ function userStatus(policy) {
   const required=policy.password_change_required===true;
   const status=required?(policy.password_change_reason==="expired"?"已过期，须设置新密码":"须设置新密码"):
     policy.password_change_required===false?"当前无需强制修改":"状态未确认";
-  return '<div class="stack" aria-live="polite"><p>当前状态：<strong>'+esc(status)+'</strong></p>'+
+  return '<div class="stack" aria-live="polite"><p>登录密码状态：<strong>'+esc(status)+'</strong></p>'+
     '<p>实际最后改密时间：'+esc(timestampLabel(policy.password_last_changed_at))+
     '；密码到期时间：'+esc(timestampLabel(policy.password_expires_at))+"</p></div>";
 }
@@ -88,7 +88,7 @@ export function userPasswordPolicyPanel(uid,policy,managed=false) {
   const head='<hr class="divider"><section class="stack" data-user-password-policy="'+esc(uid??"")+
     '" aria-labelledby="user-password-policy-title"><h3 id="user-password-policy-title">账号密码策略</h3>';
   if (managed || policy?.policy_authority==="ldap")
-    return head+'<p class="muted">此账号由 LDAP 目录管理。请使用本弹窗既有 LDAP 属性区的密码期限与策略，门户不会另建本地策略。</p></section>';
+    return head+'<p class="muted">此账号的密码规则以 LDAP 目录为准，与账号服务期限分开。可在 LDAP 目录区查看已有密码属性；门户不推断密码是否已过期或必须修改，也不在此配置本地密码策略。</p></section>';
   if (!uid)
     return head+'<p class="muted">新账号默认不要求强制修改密码；创建后可在此编辑其本地密码策略。</p></section>';
   if (policy?.policy_authority==="none")

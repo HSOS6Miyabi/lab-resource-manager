@@ -365,7 +365,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         value: v.enrollment_year ?? "",
         attrs: 'inputmode="numeric" pattern="[0-9]{4}" maxlength="4"',
       }) +
-      "</div><h3>账号状态与有效期</h3><div class=\"cols\">" +
+      "</div><h3>账号状态与服务期限</h3><div class=\"cols\">" +
       '<div class="account-status"><strong>账号状态</strong>' +
       '<label><input type="checkbox" role="switch" aria-label="启用账号" data-account-enabled' +
       (v.state === "disabled" ? "" : " checked") +
