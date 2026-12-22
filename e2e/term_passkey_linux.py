@@ -51,9 +51,10 @@ def confined():
     req(interfaces == {"lo"}, "requires loopback-only network namespace")
 
 def tool(name):
-    path = shutil.which(name)
+    path = shutil.which(name, path=ENV["PATH"])
     req(path is not None, f"missing required Linux tool: {name}")
-    return pathlib.Path(path).resolve()
+    # Debian pg_wrapper selects the PostgreSQL client from the invoked basename.
+    return pathlib.Path(path).absolute()
 
 def port():
     with socket.socket() as sock:
