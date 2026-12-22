@@ -15,9 +15,9 @@ const entries=[
 {id:3,department_name:'合成撤销部门',uses:1,created_at:'2026-12-01T00:00:00Z',expires_at:null,status:'revoked'},{id:4,department_name:'合成缺失期限',uses:0,created_at:'2026-12-01T00:00:00Z',status:'active'}];
 let browser;
 try{
-browser=await chromium.launch({executablePath:chrome,headless:true});
+browser=await chromium.launch({executablePath:chrome,headless:true,chromiumSandbox:true});
 for(const width of [320,390,1440]) for(const colorScheme of ["light","dark"]){
-const page=await browser.newPage({viewport:{width,height:850},hasTouch:width<700,colorScheme});page.setDefaultTimeout(7000);
+const page=await browser.newPage({viewport:{width,height:850},hasTouch:width<700,colorScheme,serviceWorkers:"block"});page.setDefaultTimeout(7000);
 await page.addInitScript(()=>{window.syntheticClipboard=[];window.syntheticCopyFail=false;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{if(window.syntheticCopyFail)throw Error('synthetic clipboard unavailable');if(window.pauseSyntheticClipboard)await new Promise(done=>window.resumeSyntheticClipboard=done);window.syntheticClipboard.push(value);}}});});
 let external=0;const errors=[],requests=[];page.on('pageerror',e=>errors.push(e.message));
 await page.route('**/*',async route=>{const req=route.request(),u=new URL(req.url());if(u.origin!==base){external++;return route.abort();}if(!u.pathname.startsWith('/api/v1/'))return route.continue();const p=u.pathname.slice(7);requests.push({p,method:req.method()});
