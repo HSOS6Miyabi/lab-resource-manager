@@ -64,8 +64,8 @@ def pass_case(title):
     print('PASS:',title,flush=True)
 
 admin=client(); member=client(); stranger=client()
-adminpw='Qa!'+secrets.token_urlsafe(18)
-pw='Q2!'+secrets.token_urlsafe(18)
+adminpw='Qa9!'+secrets.token_urlsafe(18)
+pw='Q2a!'+secrets.token_urlsafe(18)
 assert admin('GET','/setup')['initialized'] is False
 admin('POST','/setup',dict(bootstrap_token=(work/'.secrets/bootstrap-token').read_text().strip(),
           username='qaowner',real_name='QA Owner',email='qaowner@example.invalid',password=adminpw))
