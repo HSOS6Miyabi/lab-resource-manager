@@ -30,7 +30,7 @@ for(const width of [320,390,1440]) {
   if(p==='/setup')json={initialized:true};
   else if(p==='/me')json={id:1,username:'synthetic_admin',real_name:'合成管理员',role:'admin',has_avatar:false};
   else if(p==='/admin/departments')json={items:[{id:11,name:'合成部门'}],total:1,page:1,page_size:100};
-  else if(p==='/admin/invitations'&&method==='POST'){posts++;json={id:91,department_id:11,department_name:'合成部门',expires_at:future,url};}
+  else if(p==='/admin/invitations'&&method==='POST'){posts++;const request=req.postDataJSON();assert.equal(request.valid_days,7);assert.equal(request.suggestions.expires_on,'2026-12-30');assert.equal(request.department_id,11);json={id:91,department_id:11,department_name:'合成部门',expires_at:future,url};}
   else if(p==='/admin/invitations'&&method==='GET'){
    listReads++;json={items:[
     {id:81,department_name:'合成待到期',expires_at:future,url,status:'active',uses:0},
@@ -68,10 +68,33 @@ for(const width of [320,390,1440]) {
  await page.screenshot({path:resolve(out,'synthetic-list-invitation-'+width+'.png'),mask:[page.locator('textarea.invite-url')]});
  assert.equal(resolves,0);
  await page.clock.setFixedTime(createdAt);
- await page.locator('[data-action="invite-create"],[data-do="invite-create"],button:has-text("新建邀请")').first().click();
+ const opener=page.getByRole('button',{name:/新建邀请/}).first();
+ await opener.focus();
+ await page.keyboard.press('Enter');
  const dialog=page.locator('#modal');
+ await dialog.getByRole('heading',{name:'新建邀请链接'}).waitFor();
+ await page.keyboard.press('Escape');
+ await dialog.waitFor({state:'hidden'});
+ assert.equal(await opener.evaluate(x=>x===document.activeElement),true,'Escape should restore focus to the invitation opener');
+ assert.equal(posts,0,'cancellation does not create an invitation');
+ if(width<700) await opener.tap();
+ else await page.keyboard.press('Enter');
  await dialog.locator('[name=invite_department]').selectOption('11');
- await dialog.getByRole('button',{name:'生成邀请链接'}).click();
+ const prefill=dialog.locator('details[data-prefill-builder]');
+ const summary=prefill.locator('summary');
+ await summary.press('Enter');
+ await prefill.locator('[name=pf_term_mode]').selectOption('finite');
+ await summary.press('Enter');
+ assert.equal(await prefill.evaluate(x=>x.open),false);
+ const issue=dialog.getByRole('button',{name:'生成邀请链接'});
+ await issue.focus();
+ await page.keyboard.press('Enter');
+ assert.equal(posts,0,'invalid optional-prefill value must not create an invitation');
+ assert.equal(await prefill.evaluate(x=>x.open),true,'native validation should reveal the invalid optional-prefill field');
+ const date=prefill.locator('[name=pf_expires_on]');
+ assert.equal(await date.evaluate(x=>x===document.activeElement&&x.validity.valueMissing),true);
+ await date.fill('2026-12-30');
+ await issue.click();
  await dialog.getByRole('heading',{name:'邀请已生成'}).waitFor();
  const copy=dialog.getByRole('button',{name:'复制邀请链接'}), field=dialog.locator('textarea.invite-url');
  await copy.click(); assert.match(await page.locator('#toast').textContent(),/未核查撤销状态/);
@@ -98,6 +121,9 @@ for(const width of [320,390,1440]) {
  assert.ok(await dialog.getByRole('heading',{name:'邀请已生成'}).isVisible());
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
  await page.screenshot({path:resolve(out,'synthetic-status-invitation-'+width+'.png'),mask:[field]});
+ await dialog.getByRole('button',{name:'关闭'}).click();
+ await dialog.waitFor({state:'hidden'});
+ assert.equal(await opener.evaluate(x=>x===document.activeElement),true,'closing the result should restore focus to the invitation opener');
  await page.goto(url);await page.getByRole('heading',{name:'需要有效的邀请链接'}).waitFor();
  assert.equal(resolves,1);assert.equal(posts,1);assert.equal(external,0);assert.deepEqual(errors,[]);
  console.log(JSON.stringify({width,initial:true,fallbackSelected:true,expiredRecordOnly:true,expiredFallback:true,revocationExplicitUnknown:true,recipientRejected:true,external}));

@@ -101,6 +101,11 @@ async function loadLabs(d) {
   }
 }
 export function wireInviteBuilders(doc) {
+  // A collapsed section hides its invalid field from native focus/feedback.
+  doc.addEventListener("invalid", ({ target }) => {
+    const details = target.closest?.("details[data-prefill-builder]");
+    if (details) details.open = true;
+  }, true);
   doc.addEventListener(
     "toggle",
     ({ target: d }) => {
