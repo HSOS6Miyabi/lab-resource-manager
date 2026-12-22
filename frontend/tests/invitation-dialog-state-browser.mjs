@@ -19,7 +19,7 @@ for(const width of [320,390,1440]) {
  page.setDefaultTimeout(7000);
  await page.clock.setFixedTime(createdAt);
  await page.addInitScript(()=>{window.syntheticClipboard=[];window.syntheticCopyFail=false;Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{if(window.syntheticCopyFail)throw Error('synthetic clipboard unavailable');window.syntheticClipboard.push(value);}}});});
- let state='active',external=0,posts=0,resolves=0;const errors=[];page.on('pageerror',e=>errors.push(e.name));
+ let state='active',external=0,posts=0,resolves=0,listReads=0;const errors=[];page.on('pageerror',e=>errors.push(e.name));
  const token='d'.repeat(64),url=base+'/#apply='+token;
  await page.route('**/*',async route=>{
   const req=route.request(),u=new URL(req.url());
@@ -31,10 +31,43 @@ for(const width of [320,390,1440]) {
   else if(p==='/me')json={id:1,username:'synthetic_admin',real_name:'合成管理员',role:'admin',has_avatar:false};
   else if(p==='/admin/departments')json={items:[{id:11,name:'合成部门'}],total:1,page:1,page_size:100};
   else if(p==='/admin/invitations'&&method==='POST'){posts++;json={id:91,department_id:11,department_name:'合成部门',expires_at:future,url};}
+  else if(p==='/admin/invitations'&&method==='GET'){
+   listReads++;json={items:[
+    {id:81,department_name:'合成待到期',expires_at:future,url,status:'active',uses:0},
+    {id:82,department_name:'合成已撤销',expires_at:null,url,status:'revoked',uses:0},
+    {id:83,department_name:'合成永久',expires_at:null,url,status:'active',uses:0},
+   ],total:3,page:1,page_size:25};
+  }
   else if(p==='/public/invitations/resolve'){resolves++;status=410;json={error:{code:'invite_'+state,message:'合成失效'}};}
   return route.fulfill({status,json});
  });
  await page.goto(base+'/#/admin/invitations');
+ const row=label=>page.getByRole('row').filter({hasText:label});
+ const listCopy=label=>row(label).getByRole('button',{name:'复制链接'});
+ const latestToast=()=>page.locator('#toast').textContent();
+ const expiring=listCopy('合成待到期');
+ await expiring.waitFor();
+ const reads=listReads;
+ await page.clock.setFixedTime(createdAt+120_000);
+ await expiring.focus();
+ await page.keyboard.press('Enter');
+ assert.equal(await latestToast(),'链接已到期，已复制，仅供记录。');
+ await page.evaluate(()=>{window.syntheticCopyFail=true;});
+ await expiring.focus();
+ await page.keyboard.press('Enter');
+ assert.equal(await latestToast(),'链接已到期，已选中，仅供记录；请手动复制。');
+ const rowField=row('合成待到期').getByRole('textbox',{name:'邀请链接'});
+ assert.ok(await rowField.evaluate(x=>x===document.activeElement&&x.selectionStart===0&&x.selectionEnd===x.value.length));
+ await page.evaluate(()=>{window.syntheticCopyFail=false;});
+ await listCopy('合成已撤销').click();
+ assert.equal(await latestToast(),'链接已撤销，已复制，仅供记录。');
+ await listCopy('合成永久').click();
+ assert.match(await latestToast(),/未核查撤销状态/);
+ assert.equal(listReads,reads);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+ await page.screenshot({path:resolve(out,'synthetic-list-invitation-'+width+'.png'),mask:[page.locator('textarea.invite-url')]});
+ assert.equal(resolves,0);
+ await page.clock.setFixedTime(createdAt);
  await page.locator('[data-action="invite-create"],[data-do="invite-create"],button:has-text("新建邀请")').first().click();
  const dialog=page.locator('#modal');
  await dialog.locator('[name=invite_department]').selectOption('11');

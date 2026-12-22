@@ -255,7 +255,9 @@ function rowActions(k, o, readonly, labAdmin) {
       button("app-record", "编辑应用", "secondary", at)
     );
   if (k === "invitations")
-    return (o.url ? button("copy-invitation", "复制链接", "secondary", at + (o.status === "expired" ? ' data-invite-expired' : "")) : "") +
+    return (o.url ? button("copy-invitation", "复制链接", "secondary", at +
+      ' data-invite-status="' + esc(o.status) + '"' +
+      (o.expires_at == null ? "" : ' data-invite-expires-at="' + esc(o.expires_at) + '"')) : "") +
       button("invite-revoke", o.status === "active" ? "撤销邀请" : "删除", "danger", at);
   if (k === "departments")
     return (

@@ -642,9 +642,16 @@ document.addEventListener("click", async (e) => {
     }
     if (a === "copy-invitation") {
       const input = b.closest("tr").querySelector("[data-invite-link]");
-      const expired = b.hasAttribute("data-invite-expired");
-      try { await navigator.clipboard.writeText(input.value); flash(expired ? "链接已到期，已复制，仅供记录。" : "邀请链接已复制"); }
-      catch { input.focus(); input.select(); flash(expired ? "链接已到期，已选中，仅供记录；请手动复制。" : "已选中链接，请手动复制"); }
+      const expiresAt = Date.parse(b.dataset.inviteExpiresAt || "");
+      const feedback = copied => {
+        const stale = b.dataset.inviteStatus === "revoked" ? "已撤销" :
+          b.dataset.inviteStatus === "expired" || (Number.isFinite(expiresAt) && Date.now() >= expiresAt) ? "已到期" : "";
+        if (stale) return "链接" + stale + (copied ? "，已复制，仅供记录。" : "，已选中，仅供记录；请手动复制。");
+        return copied ? "链接已复制；未核查撤销状态，发送前请在邀请链接页确认。" :
+          "已选中链接，请手动复制；发送前请在邀请链接页确认仍可用。";
+      };
+      try { await navigator.clipboard.writeText(input.value); flash(feedback(true)); }
+      catch { input.focus(); input.select(); flash(feedback(false)); }
       return;
     }
     if (a === "reload") return render();
