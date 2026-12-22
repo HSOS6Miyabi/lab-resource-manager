@@ -80,17 +80,41 @@ def tls(tmp):
     context.load_cert_chain(leaf,tmp/"leaf.key")
     return ca, context, home
 
-def health(origin, ca, proc):
-    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),
+def health(origin, ca, proc, apiport):
+    direct=f"http://127.0.0.1:{apiport}/healthz"
+    tls=origin+"/healthz"
+    def probe(url, opener, label, budget):
+        deadline=time.monotonic()+budget
+        last="not-listening"
+        while time.monotonic()<deadline:
+            status=proc.poll()
+            if status is not None:
+                raise RuntimeError(f"API exited before {label} (exit {status})")
+            try:
+                with opener.open(url,timeout=2) as r:
+                    if r.status==200 and json.loads(r.read(1024))=={"status":"ok"}:
+                        print(f"PASS {label}",flush=True)
+                        return
+                    last=f"unexpected-health-response-{r.status}"
+            except urllib.error.HTTPError as e:
+                last=f"http-{e.code}"
+                e.close()
+            except urllib.error.URLError as e:
+                if isinstance(e.reason,ssl.SSLCertVerificationError):
+                    raise RuntimeError(f"{label} certificate verification failed (code {e.reason.verify_code})") from None
+                last=type(e.reason).__name__
+            except (TimeoutError, OSError) as e:
+                last=type(e).__name__
+            except ValueError:
+                last="malformed-health-json"
+            time.sleep(.25)
+        raise RuntimeError(f"{label} timed out (last classification: {last})")
+    # Match the formal Compose readiness budget without treating it as HTTPS success.
+    local=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    probe(direct,local,"real API loopback readiness",75)
+    strict=urllib.request.build_opener(urllib.request.ProxyHandler({}),
         urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca)))
-    for _ in range(100):
-        req(proc.poll() is None, "real API exited before HTTPS health gate")
-        try:
-            with opener.open(origin+"/healthz",timeout=1) as r:
-                if r.status == 200 and json.load(r)=={"status":"ok"}: return
-        except (OSError, urllib.error.URLError):
-            time.sleep(.15)
-    raise RuntimeError("strict loopback HTTPS health timed out")
+    probe(tls,strict,"strict loopback HTTPS health",8)
 
 class S(http.server.ThreadingHTTPServer):
     daemon_threads=True
@@ -185,7 +209,7 @@ def main():
                 try:p.wait(timeout=8)
                 except subprocess.TimeoutExpired:p.kill();p.wait()
         cleanup.callback(stop,proc)
-        health(origin,ca,proc)
+        health(origin,ca,proc,apiport)
         # Only generated synthetic identities via the real setup and admin routes.
         admin=Client(origin); pw=secrets.token_hex(16)+"Zp8!"
         uname="termpasskeyfixture"+str(secrets.randbelow(10**12))
