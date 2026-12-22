@@ -30,7 +30,7 @@ import {
 } from "./group-admin.js";
 import { grantPicker } from "./grant-picker.js";
 import { homeTemplateControl, wireHomeTemplate } from "./linux-home.js";
-import { isGlobalAdmin, isLabAdmin } from "./roles.js";
+import { isDepartmentAdmin, isGlobalAdmin, isLabAdmin } from "./roles.js";
 import { displayGrid, allItems } from "./grid.js";
 import { settingsForm, identityForm } from "./service-settings.js";
 import { avatarPolicyForm } from "./avatar-policy.js";
@@ -193,6 +193,7 @@ export async function reviewDialog(n, actor) {
                 required: true,
                 value: df.username,
                 attrs: 'autocapitalize="none" spellcheck="false"',
+                help: "建议名通常来自真实姓名的无声调拼音，拼音使用小写拉丁字母；姓名中的空白转为下划线，已被占用时建议名会追加数字。可手动修改。",
               }) +
               field("password", "初始密码", {
                 required: true,
@@ -295,7 +296,10 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
     out +=
       field("real_name", "真实姓名", { required: true, value: v.real_name }) +
       (!n
-        ? field("username", "用户名", { required: true }) +
+        ? field("username", "用户名", {
+            required: true,
+            help: "请手动填写 1 至 64 个字符，使用小写拉丁字母、数字、点、下划线或连字符，并以字母或数字开头。此处不自动使用姓名生成用户名。",
+          }) +
           field("password", "初始密码", {
             required: true,
             type: "password", attrs: 'autocomplete="new-password" minlength="12"',
@@ -373,6 +377,9 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       '><span data-state-caption></span></label><small data-state-help></small></div>' +
       termControl(n ? v.expires_on : null) + "</div>" +
       '<div class="directory-actions">' + roleAction +
+      (n && isDepartmentAdmin(actor) && v.role === "member" && !roleAction
+        ? '<p class="muted">仅可将已启用且已关联部门、课题组的成员设为课题组管理员。此处以已保存的账号信息为准。</p>'
+        : "") +
       (n && isGlobalAdmin(actor) ? button("directory-reset", "重置密码", "secondary", dataid(n)) : "") +
       '</div><div data-user-grants></div></section>' + directoryColumn(directory);
   } else {

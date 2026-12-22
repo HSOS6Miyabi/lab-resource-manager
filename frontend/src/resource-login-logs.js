@@ -2,7 +2,7 @@ import { ipCell, clientCell } from "./log-origin.js";
 import { checkLogTimeOrder, checkPositiveLogInt64, localLogTime, logWindowHint } from "./log-time.js";
 export { localLogTime } from "./log-time.js";
 import { personCell } from "./person-cell.js";
-import { pageSize, pager, updatePager } from "./pagination.js";
+import { captureLogPagerFocus, pageSize, pager, restoreLogPagerFocus, updatePager } from "./pagination.js";
 import { api, esc, field, form, heading, empty as emptyState, icon } from "./ui.js";
 
 const memberPath = "/me/resource-login-logs";
@@ -393,6 +393,7 @@ export function registerResourceLoginLogs() {
         error.hidden = true;
         count.textContent = "正在加载日志…";
         const pagination = find(".grid-pager");
+        const pageFocus = captureLogPagerFocus(pagination);
         pagination.inert = true;
         this.querySelectorAll("[data-log-sort-header]").forEach((th) => {
           const sorted = th.dataset.logSortHeader === this.state.sort;
@@ -459,6 +460,7 @@ export function registerResourceLoginLogs() {
           });
           pagination.inert = false;
           table.hidden = false;
+          if (pageFocus) restoreLogPagerFocus(pagination, pageFocus);
         } catch (e) {
           if (!this.isConnected || token !== this.generation) return;
           count.textContent = "";

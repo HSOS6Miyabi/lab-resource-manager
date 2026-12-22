@@ -6,7 +6,7 @@ const endpoint = "/admin/settings/posix-id-cursors";
 const min = 1000, max = 2_000_000_000;
 const rangeText = "请输入 1,000 至 2,000,000,000 之间的整数。";
 const keys = ["next_uid", "next_gid"];
-const labels = { next_uid: "UID", next_gid: "GID" };
+const labels = { next_uid: "新用户 UID", next_gid: "新建组 GID" };
 
 function parseField(raw) {
   const trimmed = raw.trim();
@@ -36,7 +36,7 @@ const markup =
   '<p class="muted">这不是 Samba SID/RID，也不是数据库内部编号。不会更改已有或导入的账号、组或编号。只有创建成功才推进对应编号；失败或复用已有组不会消耗编号。</p>' +
   '<p class="muted" data-posix-current>正在读取当前可用编号…</p>' +
   '<form data-posix-form novalidate><div class="posix-id-inputs">' +
-  field("next_uid", "下一个 UID") + field("next_gid", "下一个 GID") +
+  field("next_uid", "下一个新用户 UID") + field("next_gid", "下一个新建组 GID") +
   '</div><div class="form-actions">' +
   '<button class="primary" type="submit" disabled>保存分配编号</button>' +
   '<button class="secondary" type="button" data-posix-refresh>重新读取编号</button></div></form>' +

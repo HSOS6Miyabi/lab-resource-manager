@@ -228,9 +228,11 @@ async function editConnection(root, resourceId, status) {
         ([k, title]) =>
           '<div class="app-endpoint"><span>' +
           title +
-          '</span><div class="client-line"><code>' +
+          '</span><div class="client-line"><textarea class="public-copy-textbox" readonly rows="2" spellcheck="false" autocomplete="off" aria-label="' +
+          esc(title) +
+          '">' +
           esc(links[k]) +
-          "</code>" +
+          "</textarea>" +
           copy(k) +
           "</div></div>",
       )
