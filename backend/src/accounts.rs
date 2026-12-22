@@ -568,7 +568,7 @@ fn term_cookie(site: &Site, value: &str) -> String {
         site.cookie_path(), if site.secure() { "; Secure" } else { "" })
 }
 
-fn term_response(site: &Site, data: Value, cookie: Option<&str>) -> Response {
+pub(crate) fn term_response(site: &Site, data: Value, cookie: Option<&str>) -> Response {
     let mut response = Json(data).into_response();
     response.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     if let Some(value) = cookie {
@@ -585,24 +585,50 @@ pub async fn term_login(
     let ((id, _, _, _, epoch), _, recovery_epoch) = verify_portal_credentials(&s, ip, identifier, pass, true).await?;
     let recovery_epoch = recovery_epoch.ok_or_else(Error::unauth)?;
     let mut tx = s.pool.begin().await?;
+    let (expiry, t) = issue_term_session(&mut tx, &site, id, epoch, recovery_epoch,
+        TermIdentityProof::Password { email: identifier.contains('@').then_some(identifier) }).await?;
+    tx.commit().await?;
+    Ok(term_response(&site, json!({"expires_on": expiry, "status":"expired"}), Some(&t)))
+}
+
+pub(crate) enum TermIdentityProof<'a> {
+    Password { email: Option<&'a str> },
+    Passkey,
+}
+
+/// Call only after authoritative proof of identity. Recheck the restricted
+/// policy under the same transaction as its caller's credential verification.
+pub(crate) async fn issue_term_session(
+    tx: &mut Tx<'_>, site: &Site, id: i64, epoch: i64, recovery_epoch: i64,
+    proof: TermIdentityProof<'_>,
+) -> Result<(String, String), Error> {
+    let (verified_email_identifier, passkey_proof) = match proof {
+        TermIdentityProof::Password { email } => (email, false),
+        TermIdentityProof::Passkey => (None, true),
+    };
     let expiry: String = sqlx::query_scalar(
         "SELECT u.expires_on::text FROM users u WHERE u.id=$1 AND u.auth_epoch=$2 AND u.term_recovery_epoch=$4
          AND u.state='active' AND u.expires_on < (now() AT TIME ZONE 'UTC')::date
          AND ($3::text IS NULL OR (u.email_verified AND lower(u.email)=lower($3)))
          AND (NOT u.require_verified_email OR u.email_verified)
          AND NOT EXISTS(SELECT 1 FROM portal_local_password_status p WHERE p.id=u.id AND p.password_change_required)
+         AND (NOT $5::boolean OR (
+             NOT u.migrated AND NOT u.directory_managed
+             AND (u.password_hash IS NULL OR EXISTS(
+                 SELECT 1 FROM portal_local_password_status p WHERE p.id=u.id AND NOT p.password_change_required
+             ))
+         ))
          FOR SHARE OF u",
-    ).bind(id).bind(epoch).bind(identifier.contains('@').then_some(identifier)).bind(recovery_epoch)
-     .fetch_optional(&mut *tx).await?.ok_or_else(Error::unauth)?;
+    ).bind(id).bind(epoch).bind(verified_email_identifier).bind(recovery_epoch).bind(passkey_proof)
+     .fetch_optional(&mut **tx).await?.ok_or_else(Error::unauth)?;
     let t = token();
     sqlx::query("INSERT INTO portal_term_recovery_sessions(token_digest,user_id,site_key,auth_epoch,term_recovery_epoch,expires_at)
                  VALUES($1,$2,$3,$4,$5,now()+interval '15 minutes')
                  ON CONFLICT(user_id,site_key) DO UPDATE SET token_digest=excluded.token_digest,
                  auth_epoch=excluded.auth_epoch,term_recovery_epoch=excluded.term_recovery_epoch,expires_at=excluded.expires_at")
-        .bind(digest(&t)).bind(id).bind(site.key()).bind(epoch).bind(recovery_epoch).execute(&mut *tx).await?;
-    audit(&mut tx, Some(id), "auth.account_term_recovery", id).await?;
-    tx.commit().await?;
-    Ok(term_response(&site, json!({"expires_on": expiry, "status":"expired"}), Some(&t)))
+        .bind(digest(&t)).bind(id).bind(site.key()).bind(epoch).bind(recovery_epoch).execute(&mut **tx).await?;
+    audit(tx, Some(id), "auth.account_term_recovery", id).await?;
+    Ok((expiry, t))
 }
 
 async fn term_identity(s: &App, h: &HeaderMap) -> Result<(Site, Vec<u8>, i64, String), Error> {

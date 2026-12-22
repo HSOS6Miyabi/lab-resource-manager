@@ -10,7 +10,7 @@ export function termRecoveryLoginPage(wrap = (body) => body) {
     '<form method="post" data-term-action="login">' +
     field("username", "用户名或已验证邮箱", { required: true, attrs: 'autocomplete="username" maxlength="254" autocapitalize="none" spellcheck="false"' }) +
     field("password", "密码", { type: "password", required: true, attrs: 'autocomplete="current-password" maxlength="200"' }) +
-    alert + submit("验证账户") + "</form>" + back());
+    alert + '<div class="form-actions">' + submit("验证账户") + "</div></form>" + back());
 }
 
 export function recoveryStatus(value) {
@@ -32,7 +32,7 @@ export function termRecoveryStatusPage(term, sent = false, wrap = (body) => body
     '<form method="post" data-term-action="logout">' + alert + submit("退出续期") + "</form>");
 }
 
-export function wireTermRecovery({container, mount, current, go, wrap, request = api}) {
+export function wireTermRecovery({container, mount, current, go, wrap, signal, wirePasskey, request = api}) {
   const alive = (node) => current() && (!node || node.isConnected);
   let term;
   const showStatus = (value, sent) => {
@@ -42,11 +42,15 @@ export function wireTermRecovery({container, mount, current, go, wrap, request =
     bind();
   };
   const bind = () => {
+    const loginForm = container.querySelector('form[data-term-action="login"]');
+    if (signal && wirePasskey && loginForm) wirePasskey(loginForm, signal, (status) => {
+      if (alive(loginForm)) showStatus(status);
+    }, {termRecovery: true});
     for (const form of container.querySelectorAll("form[data-term-action]"))
       form.onsubmit = async (event) => {
         event.preventDefault();
         const button = form.querySelector("button");
-        if (button.disabled || !alive(form)) return;
+        if (button.disabled || form.querySelector("[data-term-passkey]:disabled") || !alive(form)) return;
         button.disabled = true;
         const warning = form.querySelector("[role=alert]");
         warning.hidden = true;
@@ -86,7 +90,7 @@ export function wireTermRecovery({container, mount, current, go, wrap, request =
   void request(root + "/status").then((status) => {
     // Do not let a slower initialization overwrite a typed or submitted login.
     const form = container.querySelector('form[data-term-action="login"]');
-    if (alive(form) && form && !form.elements.username.value && !form.querySelector("button").disabled)
+    if (alive(form) && form && !form.elements.username.value && !form.querySelector("button").disabled && !form.querySelector("[data-term-passkey]:disabled"))
       showStatus(status);
   }).catch(() => { /* No prior restricted session: keep login visible. */ });
 }

@@ -254,7 +254,7 @@ async function render() {
       }
       mountPage(termRecoveryLoginPage(authShell));
       document.title = "账户到期续期 · 实验室资源中心";
-      wireTermRecovery({container:app, mount:mountPage, current:() => now === seq && location.hash === "#/account-term", go, wrap:authShell});
+      wireTermRecovery({container:app, mount:mountPage, current:() => now === seq && location.hash === "#/account-term", go, wrap:authShell, signal:passkeySignal, wirePasskey:wireLoginPasskeys});
       return;
     }
     if (
