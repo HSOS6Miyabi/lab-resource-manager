@@ -325,6 +325,56 @@ if sys.argv[3]:
     print("PASS: UTC closed log boundaries, historical override, counts/paging and department/member isolation; fixture pgstat calls=%d exec_ms=%.3f buffers=%d"
           %(post[0]-prior[0],float(post[1])-float(prior[1]),post[2]-prior[2]))
 
+    # Keep the precision sample outside both the earlier time range and its
+    # fixed 16-query pg_stat_statements measurement. Use only this fixture's rows.
+    minute=anchor.replace(second=0,microsecond=0)-dt.timedelta(minutes=2)
+    end_second=minute+dt.timedelta(seconds=59)
+    tail=end_second+dt.timedelta(microseconds=999999)
+    precision_other,_=log_user("precisionother",department,lab)
+    precision_resource=int(api("/admin/resources",{"name":"Precision Alternate Target",
+        "kind":"application","department_ids":[department]})["id"])
+
+    def precision_receipt(moment,who=test_member,res=first_resource,result="allowed"):
+        assert who in (test_member,precision_other) and res in (first_resource,precision_resource)
+        assert result in ("allowed","denied")
+        receipt=int(fixture_sql(f"""INSERT INTO resource_login_events
+          (recorded_at,occurred_at,first_occurred_at,user_id,username,user_department_id,user_lab_id,
+           resource_id,resource_name,resource_kind,source,kind,result,service)
+          SELECT '{stamp(moment-dt.timedelta(seconds=1))}','{stamp(moment)}',
+           '{stamp(moment-dt.timedelta(seconds=1))}',u.id,u.username,{department},{lab},r.id,r.name,
+           'application','sso_gate','authorization','{result}','oidc'
+          FROM users u CROSS JOIN resources r WHERE u.id={who} AND r.id={res} RETURNING id"""))
+        audit_id=int(fixture_sql(f"SELECT id FROM audit WHERE login_event_id={receipt}"))
+        return receipt,audit_id
+
+    on_minute=[precision_receipt(end_second+dt.timedelta(microseconds=delta))
+               for delta in (0,1,999000,999500,999999)]
+    precision_receipt(minute+dt.timedelta(minutes=1))  # next minute is excluded
+    inside=end_second+dt.timedelta(microseconds=999500)
+    precision_receipt(inside,who=precision_other)      # same time, wrong actor
+    precision_receipt(inside,res=precision_resource) # same time, wrong target
+    precision_receipt(inside,result="denied")        # same time, wrong result/action
+
+    # These are the same filter fields the audit grid submits. The ISO bound
+    # uses the UI's six-digit contract; compare actual receipt-backed audit IDs.
+    audit_precision={"filter.from":stamp(minute),"filter.to":stamp(tail),
+       "filter.actor_display":"lograngeown","filter.target_name":"Range Window Resource A",
+       "filter.action_label":"应用授权检查通过","sort":"occurred_at","order":"asc"}
+    audit_rows=log_view("/admin/audit",audit_precision)
+    assert audit_rows["total"]==5 and [row["id"] for row in audit_rows["items"]]==[x[1] for x in on_minute]
+    audit_tail=log_view("/admin/audit",dict(audit_precision,page=2,page_size=3))
+    assert audit_tail["total"]==5 and [row["id"] for row in audit_tail["items"]]==[x[1] for x in on_minute[3:]]
+
+    # Resource login does not expand a user-selected explicit second. The
+    # exact instant remains inclusive but even the next microsecond is out.
+    login_precision={"filter.from":stamp(minute),"filter.to":stamp(end_second),
+       "filter.username":"lograngeown","filter.resource_id":first_resource,
+       "filter.result":"allowed","sort":"occurred_at","order":"asc"}
+    for endpoint,client in ((admin_logs,browser),(mine_logs,member_client)):
+        exact=log_view(endpoint,login_precision,client)
+        assert exact["total"]==1 and [row["id"] for row in exact["items"]]==[on_minute[0][0]]
+    print("PASS: audit end minute preserves final PostgreSQL microseconds; resource login explicit second stays exact.")
+
     # Protect the fixture from touching anything outside its verified disposable
     # API/PG containers. Real HTTP creates and deletes a single synthetic file.
     resource = int(api("/admin/resources",
