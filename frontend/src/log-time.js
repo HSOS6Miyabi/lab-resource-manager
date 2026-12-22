@@ -15,7 +15,11 @@ export function localLogTime(value, endOfMinute = false) {
   ) {
     throw Error("请输入有效的本地日期和时间。");
   }
-  if (endOfMinute && value.length === 16) date.setTime(date.getTime() + 59999);
+  if (endOfMinute && value.length === 16) {
+    // Audit uses an inclusive upper bound; PostgreSQL stores microseconds.
+    date.setTime(date.getTime() + 59000);
+    return date.toISOString().replace(/\.000Z$/, ".999999Z");
+  }
   return date.toISOString();
 }
 
