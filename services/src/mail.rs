@@ -92,6 +92,12 @@ fn esc(x: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
+fn render_detail(value: &str) -> String {
+    esc(value)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "<br>")
+}
 fn link(raw: &str) -> Result<Url> {
     let u = Url::parse(raw).map_err(|_| E::Address)?;
     let host = u.host_str().ok_or(E::Address)?;
@@ -219,7 +225,7 @@ fn envelope(from: &str, to: &str, c: Content<'_>) -> Result<Message> {
     ));
     for (label, value) in c.rows {
         plain.push_str(&format!("{label}：{value}\n"));
-        html.push_str(&format!("<p><strong>{label}</strong><br><span style=\"font-family:monospace;overflow-wrap:anywhere\">{}</span></p>",esc(value)));
+        html.push_str(&format!("<p><strong>{label}</strong><br><span style=\"font-family:monospace;overflow-wrap:anywhere\">{}</span></p>",render_detail(value)));
     }
     if let Some((label, url)) = c.link {
         plain.push_str(&format!("\n{label}：{url}\n"));
@@ -329,6 +335,81 @@ mod tests {
         assert!(link("javascript:alert(1)").is_err());
         assert!(link("http://example.invalid/").is_err());
     }
+    /// Parse the native builder's emitted MIME and decode each transfer
+    /// encoding. Never create an SMTP client or read test credentials.
+    fn decoded_fixture_multipart(t: Template<'_>) -> (String, String) {
+        let c = render(&Default::default(), t).unwrap();
+        let subject = c.title;
+        let bytes = envelope("sender@example.invalid", "recipient@example.invalid", c)
+            .unwrap()
+            .formatted();
+        let parsed = mailparse::parse_mail(&bytes).expect("valid synthetic MIME");
+        assert_eq!(
+            mailparse::MailHeaderMap::get_first_value(parsed.headers.as_slice(), "Subject").as_deref(),
+            Some(subject)
+        );
+        assert_eq!(parsed.ctype.mimetype, "multipart/alternative");
+        assert_eq!(parsed.subparts.len(), 2);
+        assert_eq!(parsed.subparts[0].ctype.mimetype, "text/plain");
+        assert_eq!(parsed.subparts[1].ctype.mimetype, "text/html");
+        (
+            parsed.subparts[0].get_body().unwrap().replace("\r\n", "\n"),
+            parsed.subparts[1].get_body().unwrap(),
+        )
+    }
+
+    #[test]
+    fn mail_multipart_decline_preserves_visual_lines_and_literal_text() {
+        let reason = "资料需补充\r\n<导师> & 材料\n第二项";
+        let (plain, html) = decoded_fixture_multipart(Template::Decline {
+            reason,
+            url: "https://example.invalid/#applications",
+        });
+        // SMTP canonicalizes the wire newline to CRLF; compare logical plain
+        // lines, not transfer-encoded bytes or incidental header folding.
+        assert_eq!(
+            plain.trim_end_matches('\n'),
+            "申请审批结果\n\n本次申请未获批准。\n说明：资料需补充\n<导师> & 材料\n第二项\n\n查看申请：https://example.invalid/#applications"
+        );
+        assert!(html.contains("资料需补充<br>&lt;导师&gt; &amp; 材料<br>第二项"));
+        assert!(!html.contains("<导师>"));
+        assert!(!plain.contains("<br>"));
+        // Optional single artifact contains only the fixed, synthetic HTML
+        // above. A native runner can load it in Chromium via a local file.
+        if let Some(path) = std::env::var_os("LAB_FIXTURE_DECLINE_HTML") {
+            use std::io::Write;
+            std::fs::OpenOptions::new().create_new(true).write(true)
+                .open(path).expect("new fixture output").write_all(html.as_bytes())
+                .expect("write only synthetic fixture HTML");
+        }
+    }
+
+    #[test]
+    fn mail_multipart_all_templates_keep_exact_safe_link_in_both_parts() {
+        let target = "https://example.invalid/portal?case=synthetic&mode=fixture#sample";
+        for case in [
+            Template::NewApplication { url: target },
+            Template::InitialApproval {
+                username: "synthetic", initial_password: "sample-only", login_url: target,
+            },
+            Template::Decline { reason: "sample-only", url: target },
+            Template::Renewal { accepted: true, expires_on: "2028-01-01", url: target },
+            Template::Renewal { accepted: false, expires_on: "2028-01-01", url: target },
+            Template::Expiry { expires_on: "2028-01-01", url: target },
+            Template::InviteLink { url: target },
+            Template::VerifyEmail { url: target },
+            Template::ResetPassword { url: target },
+        ] {
+            let (plain, html) = decoded_fixture_multipart(case);
+            assert_eq!(plain.matches(target).count(), 1);
+            assert_eq!(html.matches(&format!("href=\"{}\"", esc(target))).count(), 1);
+            assert!(!html.contains(target), "HTML attribute must escape ampersand");
+        }
+        let (plain, html) = decoded_fixture_multipart(Template::Test);
+        assert!(plain.contains("SMTP 测试成功"));
+        assert!(!html.contains("href="), "Transport-only test has no CTA");
+    }
+
     #[test]
     fn secrets_only_in_initial_approval() {
         let p = NotificationPrefs {
