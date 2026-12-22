@@ -907,13 +907,19 @@ document.addEventListener("click", async (e) => {
           : dialog.querySelector("[data-copy-value]");
       if (!input) throw Error("可复制内容已关闭。");
       const invitation = input.matches("textarea.invite-url");
+      const invitationExpired = () => input.dataset.inviteExpiresAt !== undefined &&
+        Date.now() >= Number(input.dataset.inviteExpiresAt);
       try {
         await navigator.clipboard.writeText(input.value);
-        flash(invitation ? "邀请链接已复制" : "已复制");
+        flash(invitation ? (invitationExpired()
+          ? "链接已到期，已复制，仅供记录。"
+          : "链接已复制；未核查撤销状态，发送前请在邀请链接页确认。") : "已复制");
       } catch {
         if (invitation) input.focus();
         input.select();
-        flash(invitation ? "已选中链接，请手动复制" : "已选中，请使用系统复制操作");
+        flash(invitation ? (invitationExpired()
+          ? "链接已到期，已选中，仅供记录；请手动复制。"
+          : "已选中链接，请手动复制；发送前请在邀请链接页确认仍可用。") : "已选中，请使用系统复制操作");
       }
     } else if (a === "resource-token-confirm" && isGlobalAdmin(user)) {
       const panel = b.closest("[data-resource-token]");
@@ -972,18 +978,19 @@ async function issueInvitation(data, autoCopy, suggestions = {}, current = begin
     } catch {}
   }
   if (!current()) return;
+  const expiresAt = typeof v.expires_at === "string" ? Date.parse(v.expires_at) : NaN;
   modal(
     "邀请已生成",
-    "<p>复制后请只发送给受邀人。可在邀请链接页再次复制。</p>" +
-      (v.expires_at
-        ? "<p>有效期至：" +
-          esc(new Date(v.expires_at).toLocaleString("zh-CN")) +
-          "</p>"
-        : "<p>永久有效，撤销后失效。</p>") +
+    "<p>只发送给受邀人。弹框不会随撤销更新，发送前请在邀请链接页确认仍可用。</p>" +
+      (Number.isFinite(expiresAt)
+        ? "<p>有效期至：" + esc(new Date(expiresAt).toLocaleString("zh-CN")) + "</p>"
+        : v.expires_at === null ? "<p>永久有效，撤销后失效。</p>"
+        : "<p>有效期未确认。</p>") +
       field("invitation_link", "邀请链接", {
         type: "textarea",
         value: u.href,
-        attrs: 'class="invite-url" readonly spellcheck="false" autocomplete="off" data-copy-value',
+        attrs: 'class="invite-url" readonly spellcheck="false" autocomplete="off" data-copy-value' +
+          (Number.isFinite(expiresAt) ? ' data-invite-expires-at="' + expiresAt + '"' : ""),
       }) +
       button("copy-visible-value", "复制邀请链接", "primary"),
   );
