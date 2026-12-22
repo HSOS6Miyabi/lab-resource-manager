@@ -36,7 +36,7 @@ chmod 0444 "$tmp/app" "$tmp/root"
 printf '#!/bin/sh\nset -eu\npsql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname lab -c "COMMENT ON DATABASE lab IS '\''%s'\'';"\n' "$marker" > "$tmp/20-mark.sh"
 chmod 0444 "$tmp/20-mark.sh"
 docker image tag "$TESTED_IMAGE_ID" "$base"
-printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends python3 chromium libnss3-tools openssl postgresql-client git && rm -rf /var/lib/apt/lists/*\n' "$base" |
+printf 'FROM %s\nUSER 0\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 chromium libnss3-tools openssl postgresql-client git && rm -rf /var/lib/apt/lists/*\nUSER 10001:10001\n' "$base" |
   docker build --pull=false --platform linux/amd64 -t "$image" -
 docker pull "$ts"
 docker run --detach --pull never --name "$runner" --label "lab.fixture=$label" --network none \
