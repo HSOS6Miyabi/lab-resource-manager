@@ -292,6 +292,18 @@ function cell(key, row) {
   }
 }
 
+export function revealFocusedLogSort(row, target) {
+  if (!target.matches("button:focus-visible") ||
+      row.scrollWidth <= row.clientWidth) return;
+  const rowBox = row.getBoundingClientRect();
+  const buttonBox = target.getBoundingClientRect();
+  const left = rowBox.left + row.clientLeft + 6;
+  const right = left + row.clientWidth - 12;
+  const delta = buttonBox.left < left ? buttonBox.left - left :
+    buttonBox.right > right ? buttonBox.right - right : 0;
+  if (delta) row.scrollBy({ left: delta, behavior: "instant" });
+}
+
 export function registerResourceLoginLogs() {
   if (customElements.get("lab-resource-login-logs")) return;
   customElements.define(
@@ -327,6 +339,9 @@ export function registerResourceLoginLogs() {
             .join("") +
           '</tr></thead><tbody role="rowgroup"></tbody></table></div>' +
           pager("日志分页");
+
+        const sortRow = this.querySelector(".login-log-table thead tr");
+        sortRow.addEventListener("focusin", ({ target }) => revealFocusedLogSort(sortRow, target));
         const f = this.querySelector("form");
         f.onsubmit = (event) => {
           event.preventDefault();
