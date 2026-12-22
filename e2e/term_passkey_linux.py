@@ -18,18 +18,40 @@ const ask=async(op,value)=>{
   if(!r.ok)throw new Error('Synthetic fixture callback failed: '+op);
   return r.value;
 };
-console.log=(...args)=>console.error(...args);
+console.log=()=>{};
+function category(e,stage) {
+  const message = typeof e?.message === 'string' ? e.message.slice(0,4096) : '';
+  if (stage === 'load-runner') {
+    return e?.name === 'SyntaxError' ? 'script-syntax' : 'script-load';
+  }
+  if (e?.name === 'AssertionError') return 'assertion';
+  if (stage === 'chromium-launch' || stage === 'browser-context') {
+    if (/No usable sandbox|Failed to move to new namespace|zygote.*(?:Operation not permitted|Check failed)|SUID sandbox helper|sandbox_host_linux|sandbox_linux/i.test(message)) return 'chromium-sandbox';
+    if (/error while loading shared libraries|executable doesn't exist|ENOENT|EACCES/i.test(message)) return 'chromium-runtime';
+  }
+  if (/\\bERR_CERT_[A-Z_]+\\b|\\bERR_SSL_[A-Z_]+\\b/.test(message)) return 'chromium-tls';
+  if (e?.name === 'TimeoutError' || /\\bTimeout \\d+ms exceeded\\b/.test(message)) return 'timeout';
+  if (/Unexpected options HTTP \\d+/.test(message)) return 'unexpected-http';
+  if (/Fixture RP mismatch|(?:^|\\s)(NotAllowedError|SecurityError|InvalidStateError|AbortError|NotSupportedError):/.test(message)) return 'webauthn-ceremony';
+  if (/Synthetic fixture callback failed/.test(message)) return 'fixture-callback';
+  return 'unexpected';
+}
+const allowedStages=new Set(['contract','disposable-db-guard','chromium-launch','browser-context','strict-document','secure-webauthn-context','virtual-authenticator','baseline-password','register-old','register-current','delete-old','deleted-key-rejection','surviving-key','expire-member','expired-normal-rejection','restricted-passkey','restricted-route-and-cookie','restricted-renewal','disabled-session-rejection','restored-restricted-login']);
+let stage='load-runner', cleanupFailed=false;
 try {
   const {realTermPasskeyLifecycle}=await import(pathToFileURL(config.runner));
   await realTermPasskeyLifecycle({...config,
+    stage: name => {if (!allowedStages.has(name)) throw Error('invalid fixture stage'); stage=name;},
+    cleanupFailed: () => {cleanupFailed=true;},
     assertSameDisposableProject: a=>ask('guard',a),
     expireSyntheticMember: a=>ask('expire',a),
     disableSyntheticMember: a=>ask('disable',a),
     enableSyntheticMember: a=>ask('enable',a),
     readSyntheticSessionCounts: a=>ask('counts',a)});
+  if (cleanupFailed) {stage='browser-cleanup'; throw Error('cleanup failed');}
   process.stdout.write('{"op":"done"}\\n');
 } catch(e) {
-  console.error('Synthetic R03 runner failed: '+e.name);
+  console.error('Synthetic R03 runner failed: stage='+stage+' class='+category(e,stage));
   process.exitCode=1;
 }
 process.stdin.destroy();
