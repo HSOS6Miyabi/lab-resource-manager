@@ -5,6 +5,7 @@ import {
   logFilterParams,
   retentionDays,
   resourceLoginLogsPage,
+  revealFocusedLogSort,
 } from "../src/resource-login-logs.js";
 
 const state = { page: 2, size: 25, sort: "occurred_at", order: "desc" };
@@ -82,4 +83,31 @@ test("audit minimum occurrence compatibility accepts positive leading zeros with
     assert.doesNotThrow(() => checkPositiveLogInt64(value, "最少次数", mode));
   for (const value of ["0000", "-1", "1.5", "abc", "0009223372036854775808"])
     assert.throws(() => checkPositiveLogInt64(value, "最少次数", mode), /最少次数.*正整数/);
+});
+
+test("only a keyboard-focused clipped log sort control scrolls its own header", () => {
+  const moves = [];
+  const row = {
+    scrollWidth: 520,
+    clientWidth: 300,
+    clientLeft: 1,
+    getBoundingClientRect: () => ({ left: 12 }),
+    scrollBy: (options) => moves.push(options),
+  };
+  const control = (left, right, visibleFocus = true) => ({
+    matches: (selector) => selector === "button:focus-visible" && visibleFocus,
+    getBoundingClientRect: () => ({ left, right }),
+  });
+  // The visible range is 19..307 after reserving the keyboard outline.
+  revealFocusedLogSort(row, control(270, 337));
+  revealFocusedLogSort(row, control(9, 42));
+  assert.deepEqual(moves, [
+    { left: 30, behavior: "instant" },
+    { left: -10, behavior: "instant" },
+  ]);
+  revealFocusedLogSort(row, control(19, 307));
+  revealFocusedLogSort(row, control(280, 337, false));
+  row.scrollWidth = row.clientWidth;
+  revealFocusedLogSort(row, control(280, 337));
+  assert.equal(moves.length, 2);
 });
