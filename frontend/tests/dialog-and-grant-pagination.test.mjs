@@ -17,6 +17,8 @@ globalThis.HTMLElement = class {
 const { reviewDialog, rejectDialog, invalidateDialogIntent } =
   await import("../src/admin.js");
 const { GrantPicker } = await import("../src/grant-picker.js");
+const { captureLogPagerFocus, restoreLogPagerFocus } =
+  await import('../src/pagination.js');
 css.deregister();
 
 const response = (data) =>
@@ -167,4 +169,54 @@ test("non-resource pickers keep their existing query contract", async () => {
   await fakePicker({ name: "group_ids" }).reload();
   assert.equal(paths[0].pathname, "/api/v1/admin/groups");
   assert.equal(paths[0].searchParams.has("filter.active"), false);
+});
+
+test("an asynchronous log pager restores keyboard controls without stealing focus", () => {
+  const originalDocument = globalThis.document;
+  const body = {};
+  let current;
+  const handle = (selector, hidden = false) => ({
+    disabled: false,
+    matches: (value) => value === selector,
+    closest: (value) => value === "[hidden]" && hidden ? {} : null,
+    getClientRects: () => [{}],
+    focus() { current = this; },
+  });
+  const size = handle("[data-page-size]");
+  const jump = handle("[data-jump]");
+  const go = handle("[data-go]");
+  const outside = handle("#outside");
+  const controls = new Map([["[data-page-size]", size], ["[data-jump]", jump], ["[data-go]", go]]);
+  const nav = {
+    hidden: false,
+    contains: (node) => [...controls.values()].includes(node),
+    querySelector: (selector) => controls.get(selector) || null,
+  };
+  globalThis.document = { body, get activeElement() { return current; } };
+  try {
+    for (const [control, key] of [[size, "size"], [jump, "jump"], [go, "go"]]) {
+      current = control;
+      const saved = captureLogPagerFocus(nav);
+      assert.equal(saved, key);
+      current = body;
+      restoreLogPagerFocus(nav, saved);
+      assert.equal(current, control);
+    }
+    for (const [selector, key] of [["[data-jump]", "jump"], ["[data-go]", "go"]]) {
+      controls.set(selector, handle(selector, true));
+      current = body;
+      restoreLogPagerFocus(nav, key);
+      assert.equal(current, size);
+    }
+    current = outside;
+    restoreLogPagerFocus(nav, "size");
+    assert.equal(current, outside);
+    assert.equal(captureLogPagerFocus(nav), null);
+    nav.hidden = true;
+    current = body;
+    restoreLogPagerFocus(nav, "jump");
+    assert.equal(current, body);
+  } finally {
+    globalThis.document = originalDocument;
+  }
 });
