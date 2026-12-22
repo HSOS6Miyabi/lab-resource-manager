@@ -845,7 +845,11 @@ document.addEventListener("click", async (e) => {
       await api("/admin/settings/storage/test", { method: "POST", body: {} });
       flash("存储连接测试通过");
     } else if (a === "copy-dept-invite" && isGlobalAdmin(user)) {
-      await issueInvitation({ department_id: Number(i) }, true);
+      const copied = await issueInvitation({ department_id: Number(i) }, true);
+      if (copied && b.isConnected && document.activeElement === document.body) {
+        b.disabled = false;
+        b.focus({ preventScroll: true });
+      }
     } else if (a === "prefill-dept-invite" && isGlobalAdmin(user)) {
       const dep = (b.closest("lab-data-grid")?.rows || []).find((row) => String(row.id) === String(i));
       if (!dep) throw Error("部门列表已变化，请刷新后重试。");
@@ -985,13 +989,14 @@ async function issueInvitation(data, autoCopy, suggestions = {}, current = begin
       if (!current()) return;
       if (dialog.open) close();
       flash("申请链接已复制");
-      return;
+      return true;
     } catch {}
   }
   if (!current()) return;
   const expiresAt = typeof v.expires_at === "string" ? Date.parse(v.expires_at) : NaN;
-  modal(
+  const result = modal(
     "邀请已生成",
+    (autoCopy ? '<p role="status">未能自动复制，已选中链接，可手动复制。</p>' : "") +
     "<p>只发送给受邀人。弹框不会随撤销更新，发送前请在邀请链接页确认仍可用。</p>" +
       (Number.isFinite(expiresAt)
         ? "<p>有效期至：" + esc(new Date(expiresAt).toLocaleString("zh-CN")) + "</p>"
@@ -1005,6 +1010,7 @@ async function issueInvitation(data, autoCopy, suggestions = {}, current = begin
       }) +
       button("copy-visible-value", "复制邀请链接", "primary"),
   );
+  if (autoCopy) result.querySelector("textarea.invite-url").select();
 }
 async function fileDialog(n, current = beginDialogIntent()) {
   if (!current()) return;
