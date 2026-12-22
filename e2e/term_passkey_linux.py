@@ -65,15 +65,18 @@ def tls(tmp):
     ca=tmp/"ca.pem"; leaf=tmp/"localhost.pem"; home=tmp/"chrome"
     db=home/".pki/nssdb"; db.mkdir(parents=True,mode=0o700)
     (tmp/"extension").write_text("subjectAltName=DNS:localhost\n"
-        "basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n")
+        "basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")
     openssl=tool("openssl")
     run([openssl,"req","-x509","-nodes","-newkey","rsa:2048","-days","1","-subj",
-         "/CN=Isolated Lab synthetic R03 CA","-addext","basicConstraints=critical,CA:TRUE",
+         "/CN=Isolated Lab synthetic R03 CA","-addext","basicConstraints=critical,CA:TRUE,pathlen:0",
+         "-addext","keyUsage=critical,keyCertSign,cRLSign","-addext","subjectKeyIdentifier=hash",
          "-keyout",tmp/"ca.key","-out",ca])
     run([openssl,"req","-nodes","-newkey","rsa:2048","-subj","/CN=localhost","-out",tmp/"leaf.csr","-keyout",tmp/"leaf.key"])
     run([openssl,"x509","-req","-in",tmp/"leaf.csr","-CA",ca,"-CAkey",tmp/"ca.key",
          "-set_serial","1","-days","1","-extfile",tmp/"extension","-out",leaf])
-    run([openssl,"verify","-verify_hostname","localhost","-CAfile",ca,leaf])
+    run([openssl,"verify","-x509_strict","-purpose","sslserver","-verify_hostname","localhost","-CAfile",ca,leaf])
     run([tool("certutil"),"-N","--empty-password","-d",f"sql:{db}"])
     run([tool("certutil"),"-A","-n","Lab synthetic R03 CA","-t","C,,","-i",ca,"-d",f"sql:{db}"])
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -112,8 +115,10 @@ def health(origin, ca, proc, apiport):
     # Match the formal Compose readiness budget without treating it as HTTPS success.
     local=urllib.request.build_opener(urllib.request.ProxyHandler({}))
     probe(direct,local,"real API loopback readiness",75)
+    context=ssl.create_default_context(cafile=ca)
+    context.verify_flags |= ssl.VERIFY_X509_STRICT
     strict=urllib.request.build_opener(urllib.request.ProxyHandler({}),
-        urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca)))
+        urllib.request.HTTPSHandler(context=context))
     probe(tls,strict,"strict loopback HTTPS health",8)
 
 class S(http.server.ThreadingHTTPServer):
