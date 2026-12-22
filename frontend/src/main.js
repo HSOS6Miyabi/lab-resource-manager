@@ -858,6 +858,10 @@ document.addEventListener("click", async (e) => {
         ? await allItems("/admin/departments")
         : [];
       if (!current() || !b.isConnected) return;
+      // The async toolbar handler disabled the opener; native dialog focus
+      // restoration needs the enabled opener focused before showModal().
+      b.disabled = false;
+      b.focus({ preventScroll: true });
       modal(
         "新建邀请链接",
         form(
