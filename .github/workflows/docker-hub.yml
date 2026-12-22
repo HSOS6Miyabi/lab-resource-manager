@@ -105,6 +105,13 @@ jobs:
             node tests/term-recovery-browser.mjs
           fi
 
+      - name: Verify account-term passkeys over native HTTPS and TimescaleDB
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          TESTED_IMAGE_ID: ${{ steps.image.outputs.id }}
+        run: bash e2e/term_passkey_ci.sh
+
       - name: Smoke-test this image through the deployment and portal
         shell: bash
         run: bash e2e/docker_smoke.sh
