@@ -42,7 +42,10 @@ export function captureLogPagerFocus(nav) {
   if (!nav.contains(active)) return null;
   return active.matches("[data-page]") ? "number" :
     active.matches("[data-next]") ? "next" :
-    active.matches("[data-prev]") ? "prev" : null;
+    active.matches("[data-prev]") ? "prev" :
+    active.matches("[data-page-size]") ? "size" :
+    active.matches("[data-jump]") ? "jump" :
+    active.matches("[data-go]") ? "go" : null;
 }
 
 export function restoreLogPagerFocus(nav, previous) {
@@ -51,10 +54,13 @@ export function restoreLogPagerFocus(nav, previous) {
     number: ['[aria-current="page"]', "[data-next]", "[data-prev]"],
     next: ["[data-next]", "[data-prev]", '[aria-current="page"]'],
     prev: ["[data-prev]", "[data-next]", '[aria-current="page"]'],
+    size: [],
+    jump: ["[data-jump]"],
+    go: ["[data-go]"],
   };
   for (const selector of [...selectors[previous], "[data-page-size]"]) {
     const target = nav.querySelector(selector);
-    if (target && !target.disabled && target.getClientRects().length) {
+    if (target && !target.disabled && !target.closest("[hidden]") && target.getClientRects().length) {
       target.focus();
       return;
     }
