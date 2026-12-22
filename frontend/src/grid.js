@@ -3,7 +3,7 @@ import { checkLogTimeOrder, checkPositiveLogInt64, localLogTime, logWindowHint }
 import { appendPrefill } from "./invitation-prefill.js";
 import { invitationUrl } from "./app-location.js";
 import { actorLabel, actionLabel, targetLabel } from "./audit.js";
-import { pageSize, pager, updatePager } from "./pagination.js";
+import { captureLogPagerFocus, pageSize, pager, restoreLogPagerFocus, updatePager } from "./pagination.js";
 import { personCell } from "./person-cell.js";
 import { api, arr, esc, safeUrl, button, badge, empty, icon, levels } from "./ui.js";
 const col = (key, label, opt = {}) => ({ key, label, ...opt }),
@@ -579,9 +579,11 @@ export class DataGrid extends HTMLElement {
       url.set("filter.department_id", this.department);
     this.setAttribute("aria-busy", "true");
     const nav = this.querySelector(".grid-pager");
+    const pageFocus = this.dataset.kind === "audit" ? captureLogPagerFocus(nav) : null;
     nav.inert = true;
     const warn = this.querySelector(".grid-error");
     warn.hidden = true;
+    let validatingAuditFilters = this.dataset.kind === "audit";
     try {
       for (const [k, v] of Object.entries(this.filters))
         if (v) url.set("filter." + k, this.dataset.kind === "audit" && ["from", "to"].includes(k)
@@ -593,6 +595,7 @@ export class DataGrid extends HTMLElement {
         if (url.has("filter.min_occurrences"))
           checkPositiveLogInt64(url.get("filter.min_occurrences"), "最少次数", { allowLeadingZeros: true });
       }
+      validatingAuditFilters = false;
       const d = await api(this.def.path + "?" + url);
       if (token !== this.generation || !this.isConnected) return;
       if (
@@ -674,6 +677,7 @@ export class DataGrid extends HTMLElement {
         if (table.getBoundingClientRect().top < 0)
           table.scrollIntoView({ block: "start" });
       }
+      if (pageFocus) restoreLogPagerFocus(nav, pageFocus);
       this.querySelectorAll("[data-sort-th]").forEach((th) => {
         const selected = th.dataset.sortTh === this.sort;
         th.setAttribute(
@@ -695,7 +699,7 @@ export class DataGrid extends HTMLElement {
       nav.hidden = true;
       warn.hidden = false;
       warn.textContent = e.message;
-      this.querySelector(".grid-count").textContent = "加载失败";
+      this.querySelector(".grid-count").textContent = validatingAuditFilters ? "筛选条件无效" : "加载失败";
       this.querySelector("tbody").replaceChildren();
     } finally {
       if (token === this.generation) this.removeAttribute("aria-busy");

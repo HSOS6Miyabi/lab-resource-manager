@@ -35,6 +35,32 @@ export function pager(label) {
   </nav>`;
 }
 
+// Log views disable their pager during an asynchronous fetch. Browsers can
+// drop focus as soon as it becomes inert, before updatePager runs.
+export function captureLogPagerFocus(nav) {
+  const active = document.activeElement;
+  if (!nav.contains(active)) return null;
+  return active.matches("[data-page]") ? "number" :
+    active.matches("[data-next]") ? "next" :
+    active.matches("[data-prev]") ? "prev" : null;
+}
+
+export function restoreLogPagerFocus(nav, previous) {
+  if (!previous || document.activeElement !== document.body || nav.hidden) return;
+  const selectors = {
+    number: ['[aria-current="page"]', "[data-next]", "[data-prev]"],
+    next: ["[data-next]", "[data-prev]", '[aria-current="page"]'],
+    prev: ["[data-prev]", "[data-next]", '[aria-current="page"]'],
+  };
+  for (const selector of [...selectors[previous], "[data-page-size]"]) {
+    const target = nav.querySelector(selector);
+    if (target && !target.disabled && target.getClientRects().length) {
+      target.focus();
+      return;
+    }
+  }
+}
+
 export function updatePager(host, page, pages, size, change) {
   const nav = host.querySelector(".grid-pager");
   const get = (selector) => nav.querySelector(selector);
