@@ -378,8 +378,8 @@ lab-data-grid td[data-label="过期日期"] {
 .audit-details dt { color: var(--muted); }
 .audit-details dd { margin: 0; overflow-wrap: anywhere; }
 lab-data-grid[data-kind="audit"] .table-actions { min-width: 0; }
-lab-data-grid[data-kind="audit"] .table-actions button { min-height: 36px; }
 @container (min-width: 46rem) {
+  lab-data-grid[data-kind="audit"] .table-actions button { min-height: 36px; }
   lab-data-grid[data-kind="audit"] th:first-child { width: 185px; }
   lab-data-grid[data-kind="audit"] th:last-child { width: 80px; }
   lab-data-grid[data-kind="audit"] td { padding-block: 4px; overflow-wrap: anywhere; }
