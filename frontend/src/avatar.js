@@ -1,22 +1,29 @@
 import { button, esc, field } from "./ui.js";
-export const avatarControls =
-  '<div class="avatar-flow"><p class="muted">在本机裁剪后只上传 256 × 256 的 AVIF，不会上传原图。</p><div class="field"><label for="avatar-input">选择头像图片</label><input type="file" id="avatar-input" accept="image/*"></div><div id="avatar-crop" hidden><canvas id="avatar-preview" width="256" height="256" aria-label="头像裁剪预览，可拖动调整位置"></canvas><p class="muted">拖动预览调整位置，或使用下方滑块。</p><div class="slider-list">' +
-  [
-    ["z", "缩放", 1, 4, 1],
-    ["x", "水平位置", 0, 1, 0.5],
-    ["y", "垂直位置", 0, 1, 0.5],
-  ]
-    .map(([n, l, a, b, v]) =>
-      field(n, l, {
-        type: "range",
-        value: v,
-        attrs: 'min="' + a + '" max="' + b + '" step="0.01"',
-      }),
-    )
-    .join("") +
-  "</div>" +
-  button("avatar-save", "保存头像", "primary") +
-  '</div><div class="form-error" role="alert" tabindex="-1" hidden></div></div>';
+export function avatarControlsFor(prefix = "") {
+  return (
+    '<div class="avatar-flow"><p class="muted">在本机裁剪后只上传 256 × 256 的 AVIF，不会上传原图。</p><div class="field"><label for="avatar-input">选择头像图片</label><input type="file" id="avatar-input" accept="image/*"></div><div id="avatar-crop" hidden><canvas id="avatar-preview" width="256" height="256" aria-label="头像裁剪预览，可拖动调整位置"></canvas><p class="muted">拖动预览调整位置，或使用下方滑块。</p><div class="slider-list">' +
+    [
+      ["z", "缩放", 1, 4, 1],
+      ["x", "水平位置", 0, 1, 0.5],
+      ["y", "垂直位置", 0, 1, 0.5],
+    ]
+      .map(([n, l, a, b, v]) =>
+        field(n, l, {
+          type: "range",
+          fieldId: prefix + n,
+          value: v,
+          attrs: 'min="' + a + '" max="' + b + '" step="0.01"',
+        }),
+      )
+      .join("") +
+    "</div>" +
+    button("avatar-save", "保存头像", "primary") +
+    '</div><div class="form-error" role="alert" tabindex="-1" hidden></div></div>'
+  )
+    .replaceAll('id="avatar-', 'id="' + prefix + "avatar-")
+    .replaceAll('for="avatar-', 'for="' + prefix + "avatar-");
+}
+export const avatarControls = avatarControlsFor();
 let bmp, worker, cancelEncode;
 export function cleanAvatar() {
   bmp?.close();

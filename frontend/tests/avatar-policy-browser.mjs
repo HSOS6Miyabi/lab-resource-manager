@@ -58,6 +58,43 @@ try{
   const missing=await fetch(origin+"/__avatar-policy-fixture-missing__.ico");assert.equal(missing.status,404);
   assert.equal((await fetch(origin+"/")).status,200);
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_BIN||undefined,headless:true});
+  // The prompt can open over Profile, which already contains its own crop form.
+  // Keep each label tied to the control in its own form across both layouts.
+  for (const [width, colorScheme, mode] of [[320, "dark", "required"], [1440, "light", "recommended"]]) {
+    const f = await pageFixture({width, colorScheme, mode});
+    await open(f, "profile");
+    const prompt = f.page.locator(".avatar-policy-dialog[open]");
+    await prompt.waitFor();
+    const png = await f.page.evaluate(() => {
+      const c = document.createElement("canvas"); c.width = c.height = 8;
+      c.getContext("2d").fillRect(0, 0, 8, 8);
+      return c.toDataURL().split(",")[1];
+    });
+    await prompt.locator('input[type="file"]').setInputFiles({
+      name: "synthetic-labels.png", mimeType: "image/png", buffer: Buffer.from(png, "base64"),
+    });
+    await prompt.locator("canvas").waitFor();
+    const profileCrop = await f.page.locator("#main .avatar-flow input[type=range]").count();
+    assert.equal(profileCrop, 3, "the profile form must coexist with the prompt");
+    for (const [name, label] of [["z", "缩放"], ["x", "水平位置"], ["y", "垂直位置"]]) {
+      const slider = prompt.locator('input[name="' + name + '"]');
+      assert.deepEqual(await slider.evaluate((e) => ({
+        unique: document.querySelectorAll('[id="' + e.id + '"]').length,
+        labels: Array.from(e.labels, label => label.textContent),
+        controls: Array.from(e.labels).every(label => label.control === e),
+      })), {unique: 1, labels: [label], controls: true});
+      assert.equal(await prompt.getByRole("slider", {name: label, exact: true}).count(), 1);
+    }
+    const zoom = prompt.getByRole("slider", {name: "缩放", exact: true});
+    const before = Number(await zoom.inputValue());
+    await zoom.focus();
+    await zoom.press("ArrowRight");
+    assert.ok(Number(await zoom.inputValue()) > before);
+    assert.equal(await f.page.locator('#main .avatar-flow input[name="z"]').inputValue(), String(before));
+    assert.equal(f.stats().uploads, 0);
+    console.log(`PASS distinct avatar crop labels and keyboard ${width} ${colorScheme} ${mode}`);
+    await closeFixture(f);
+  }
   // Unknown/absent settings must not silently preselect the permissive default.
   for(const [width,colorScheme,policy] of [[320,"dark",undefined],[1440,"light","unexpected"]]){
     const f=await pageFixture({width,colorScheme,hasAvatar:true,role:"admin"});

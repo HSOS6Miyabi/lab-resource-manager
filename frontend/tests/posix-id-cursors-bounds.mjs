@@ -84,9 +84,9 @@ try {
       await page.getByRole("button", { name: "认证接入", exact: true }).click();
       const section = page.getByRole("region", { name: "下一个自动分配的 UID / GID", exact: true });
       await section.getByText(/LDAP 对新用户 UID 有更严限制（默认下限 10,000）/).waitFor();
-      await section.getByText(/^当前可用： UID 1000000、GID 1000000。$/).waitFor();
-      const uid = section.getByRole("textbox", { name: "下一个 UID", exact: true });
-      const gid = section.getByRole("textbox", { name: "下一个 GID", exact: true });
+      await section.getByText(/^当前可用： 新用户 UID 1000000、新建组 GID 1000000。$/).waitFor();
+      const uid = section.getByRole("textbox", { name: "下一个新用户 UID", exact: true });
+      const gid = section.getByRole("textbox", { name: "下一个新建组 GID", exact: true });
       const save = section.getByRole("button", { name: "保存分配编号", exact: true });
       const fill = async (u, g) => { await uid.fill(String(u)); await gid.fill(String(g)); };
       const submitted = async (u, g) => {
@@ -106,7 +106,7 @@ try {
       assert.equal(await section.getByText("请输入 1,000 至 2,000,000,000 之间的整数。", { exact: true }).count(), 2);
 
       assert.equal(await submitted(1000, 2000000000), 200);
-      await section.getByText(/^当前可用： UID 1000、GID 2000000000。$/).waitFor();
+      await section.getByText(/^当前可用： 新用户 UID 1000、新建组 GID 2000000000。$/).waitFor();
       assert.deepEqual(requests.at(-1), { next_uid: 1000, next_gid: 2000000000 });
 
       assert.equal(await submitted(65534, 65534), 200);
@@ -123,7 +123,7 @@ try {
       assert.ok(!(await alert.innerText()).includes("internal-fixture-detail"));
       assert.equal(await uid.inputValue(), "2000000000");
       assert.equal(await gid.inputValue(), "1000");
-      await section.getByText(/^当前可用： UID 65535、GID 65535。$/).waitFor();
+      await section.getByText(/^当前可用： 新用户 UID 65535、新建组 GID 65535。$/).waitFor();
       assert.equal(await page.locator('#f-prefix').inputValue(), "S-1-5-21-11-22-33");
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
       assert.equal(requests.length, 3);

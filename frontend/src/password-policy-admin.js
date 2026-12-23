@@ -54,12 +54,21 @@ export async function loadUserPasswordPolicy(uid) {
   try { return await api(userPasswordPolicyEndpoint(uid)); }
   catch { return {unavailable:true}; }
 }
-function durationField(prefix,value) {
+function durationField(prefix,value,mode) {
   return field("password_policy_days","密码有效天数",{
-    fieldId:prefix+"-days",type:"number",value:value??"",attrs:'min="1" max="999999" step="1"',
-    help:"仅当选择指定天数时生效，不设置默认天数。"
+    fieldId:prefix+"-days",type:"number",value:value??"",
+    attrs:'min="1" max="999999" step="1"'+(mode==="days"?"":" disabled"),
+    help:"仅选择「指定天数」时可编辑，不设置默认天数。"
   });
 }
+globalThis.document?.addEventListener("change",event=>{
+  const mode=event.target,form=mode?.form;
+  if(mode?.name!=="password_policy_mode"||
+      !form?.matches('[data-f="global-password-policy"],[data-f="user-password-policy"]'))return;
+  // An inactive draft stays available when switching back, but does not block a different mode.
+  const days=form.elements.namedItem("password_policy_days");
+  if(days)days.disabled=mode.value!=="days";
+});
 export function globalPasswordPolicyPanel(policy) {
   const head='<hr class="divider"><section class="stack" data-global-password-policy aria-labelledby="global-password-policy-title">'+
     '<h3 id="global-password-policy-title">本地登录密码策略</h3>'+
@@ -74,7 +83,7 @@ export function globalPasswordPolicyPanel(policy) {
     form("global-password-policy",'<div class="cols">'+
       field("password_policy_mode","全局密码有效期",{fieldId:"global-password-mode",type:"select",value:mode,
         options:[["unlimited","不限期"],["days","指定天数"]],help:"不限期不会因密码年龄要求修改，也不会默认强制任何账号改密。"})+
-      durationField("global-password",max)+"</div>","保存本地密码策略")+"</section>";
+      durationField("global-password",max,mode)+"</div>","保存本地密码策略")+"</section>";
 }
 function userStatus(policy) {
   const required=policy.password_change_required===true;
@@ -103,7 +112,7 @@ export function userPasswordPolicyPanel(uid,policy,managed=false) {
       field("password_policy_mode","此账号密码有效期",{fieldId:"user-password-mode",type:"select",value:mode,
        options:[["inherit","继承全局设置"],["unlimited","显式不限期"],["days","指定天数"]],
        help:"继承、明确不限期、指定天数是三种不同的策略，与账号有效期无关。"})+
-      durationField("user-password",age>0?age:null)+
+      durationField("user-password",age>0?age:null,mode)+
       field("password_force_change","下次登录必须设置新密码",{fieldId:"user-password-force",type:"select",
         value:String(policy.password_force_change),options:[["false","不额外要求"],["true","必须修改"]],
         help:"独立于密码年龄。仅在管理员明确要求时启用，完成经验证的正常改密后清除。"})+

@@ -14,6 +14,11 @@ const st = { pending: "待审批", approved: "已通过", rejected: "未通过" 
   at = { new: "首次申请", renewal: "延期申请" },
   rl = { member: "成员", lab_admin: "课题组管理员", department_admin: "部门管理员", admin: "全局管理员" },
   enabled = { true: "已启用", false: "已停用" };
+const invitationStates = { active: "可用", expired: "已到期", used: "已使用", revoked: "已撤销" };
+const inviteContextId = (id) => "invite-row-context-" + esc(id);
+const inviteContext = (o) => "所属部门：" + (o.department_name || "未记录") +
+  "；邀请编号 " + o.id + "；列表状态：" +
+  (Object.hasOwn(invitationStates, o.status) ? invitationStates[o.status] : "未知");
 const al = {
   id: col("id", "编号", { numeric: true }),
   name: col("name", "名称"),
@@ -85,7 +90,10 @@ const defs = {
     cols: [
       al.id,
       col("department_name", "所属部门", {
-        fmt: (v,o) => esc(v) + (o.url ? '<div class="field invite-link-field"><textarea rows="2" class="invite-url" name="invitation_link" data-invite-link readonly aria-label="邀请链接" spellcheck="false" autocomplete="off">' +
+        fmt: (v,o) => esc(v) + (o.url ? '<div class="field invite-link-field">' +
+          '<span hidden id="' + inviteContextId(o.id) + '">' + esc(inviteContext(o)) + '</span>' +
+          '<textarea rows="2" class="invite-url" name="invitation_link" data-invite-link readonly aria-label="邀请链接" aria-describedby="' +
+          inviteContextId(o.id) + '" spellcheck="false" autocomplete="off">' +
           esc(appendPrefill(invitationUrl(o.url), o.suggestions || {}).href) + '</textarea></div>' : ""),
       }),
       col("uses","已使用次数",{numeric:true}),
@@ -97,15 +105,7 @@ const defs = {
           ["expired", "已到期"],
           ["revoked", "已撤销"],
         ],
-        fmt: (v) =>
-          esc(
-            {
-              active: "可用",
-              expired: "已到期",
-              used: "已使用",
-              revoked: "已撤销",
-            }[v] || v,
-          ),
+        fmt: (v) => esc(Object.hasOwn(invitationStates, v) ? invitationStates[v] : v),
       }),
     ],
     name: "邀请",
@@ -256,7 +256,7 @@ function rowActions(k, o, readonly, labAdmin) {
     );
   if (k === "invitations")
     return (o.url ? button("copy-invitation", "复制链接", "secondary", at +
-      ' data-invite-status="' + esc(o.status) + '"' +
+      ' aria-describedby="' + inviteContextId(o.id) + '" data-invite-status="' + esc(o.status) + '"' +
       (o.expires_at == null ? "" : ' data-invite-expires-at="' + esc(o.expires_at) + '"')) : "") +
       button("invite-revoke", o.status === "active" ? "撤销邀请" : "删除", "danger", at);
   if (k === "departments")
@@ -560,13 +560,13 @@ export class DataGrid extends HTMLElement {
     badge.textContent = String(count);
     badge.hidden = !count;
   }
-  apply() {
+  apply(previousPagerFocus = null) {
     this.updateToolbar();
     clearTimeout(this.delay);
     this.writeUrl();
-    this.refresh();
+    this.refresh(previousPagerFocus);
   }
-  async refresh() {
+  async refresh(previousPagerFocus = null) {
     const token = ++this.generation;
     const url = new URLSearchParams({
       page: String(this.page),
@@ -579,7 +579,7 @@ export class DataGrid extends HTMLElement {
       url.set("filter.department_id", this.department);
     this.setAttribute("aria-busy", "true");
     const nav = this.querySelector(".grid-pager");
-    const pageFocus = this.dataset.kind === "audit" ? captureLogPagerFocus(nav) : null;
+    const pageFocus = captureLogPagerFocus(nav) ?? previousPagerFocus;
     nav.inert = true;
     const warn = this.querySelector(".grid-error");
     warn.hidden = true;
@@ -612,7 +612,7 @@ export class DataGrid extends HTMLElement {
         );
       if (this.page > pages) {
         this.page = pages;
-        return this.apply();
+        return this.apply(pageFocus);
       }
       this.querySelector(".grid-count").textContent = "共 " + total + " 条";
       this.querySelector("tbody").innerHTML = rows.length
@@ -701,6 +701,8 @@ export class DataGrid extends HTMLElement {
       warn.textContent = e.message;
       this.querySelector(".grid-count").textContent = validatingAuditFilters ? "筛选条件无效" : "加载失败";
       this.querySelector("tbody").replaceChildren();
+      if (this.dataset.kind !== "audit" && pageFocus && this.isConnected && document.activeElement === document.body)
+        this.querySelector(".refresh-grid")?.focus({ preventScroll: true });
     } finally {
       if (token === this.generation) this.removeAttribute("aria-busy");
     }

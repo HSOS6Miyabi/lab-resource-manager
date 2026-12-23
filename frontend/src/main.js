@@ -810,18 +810,26 @@ document.addEventListener("click", async (e) => {
         input.focus();
       }
     } else if (a === "copy-password") {
-      const inp = dialog.querySelector("[name=password]");
+      const form = b.closest("form[data-f=approve]");
+      const inp = form?.elements.namedItem("password");
+      const status = form?.querySelector("[data-initial-password-copy-status]");
+      if (!inp || !status || !dialog.open) return;
+      const value = inp.value;
+      const current = () => dialog.open && form.isConnected && inp.value === value;
+      status.textContent = "";
       if (navigator.clipboard?.writeText) {
         try {
-          await navigator.clipboard.writeText(inp.value);
-          flash("已复制初始密码");
+          await navigator.clipboard.writeText(value);
+          if (current()) status.textContent = "已复制初始密码";
+          return;
         } catch {
-          inp.select();
-          flash("已选中密码，可使用系统复制操作");
+          // A focused, selected input lets users copy without the clipboard API.
         }
-      } else {
+      }
+      if (current()) {
+        inp.focus();
         inp.select();
-        flash("已选中密码，可使用系统复制操作");
+        status.textContent = "已选中初始密码，可以手动复制。";
       }
     } else if (a === "unlink-oidc") {
       modal(

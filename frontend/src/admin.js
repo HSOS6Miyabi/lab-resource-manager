@@ -210,7 +210,7 @@ export async function reviewDialog(n, actor) {
                 "ghost",
                 dataid(n),
               ) +
-              "</div>") +
+              '<span class="muted" role="status" aria-atomic="true" data-initial-password-copy-status></span></div>') +
           '<fieldset class="approval-profile"><legend>申请资料</legend>' +
           (fixed && h.lab_id ? hide("lab_id", h.lab_id) + '<p>课题组：' + esc(h.lab_name) + '</p>' : '') +
           requestFields(labs, h, fixed, true) + '</fieldset>' +

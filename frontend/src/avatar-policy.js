@@ -1,4 +1,4 @@
-import { avatarControls, cleanAvatar, wireAvatar } from "./avatar.js";
+import { avatarControlsFor, cleanAvatar, wireAvatar } from "./avatar.js";
 import { button, field, form } from "./ui.js";
 import "./avatar-policy.css";
 
@@ -100,7 +100,7 @@ export function createAvatarPolicyPrompt({ readPolicy, readUser }) {
       (required ? button('logout', '退出登录', 'secondary') : button('avatar-policy-dismiss', '关闭', 'secondary', 'aria-label="关闭头像提示"')) +
       '</div><p id="avatar-policy-description" class="muted">' +
       (required ? '管理员要求在网页工作台设置个人头像。请选择图片并保存成功后继续。退出登录会结束本次会话，不会跳过头像设置。' : '管理员建议设置个人头像，便于在资源中心识别你。你也可以稍后在个人设置中完成。') +
-      '</p>' + avatarControls.replaceAll('id="avatar-', 'id="policy-avatar-').replaceAll('for="avatar-', 'for="policy-avatar-');
+      '</p>' + avatarControlsFor('policy-');
     const dismiss = () => {
       if (required || active !== session || dialog !== element) return;
       active.dismissed = true;

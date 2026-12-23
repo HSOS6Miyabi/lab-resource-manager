@@ -47,6 +47,24 @@ try{
   assert.equal(await local.getByLabel("下次登录必须设置新密码").inputValue(),"false");
   assert.equal(await ldap.locator("form").count(),0);
   assert.equal(await page.locator("form form").count(),0);
+  // A draft invalid for "specific days" must not invalidate an unrelated mode.
+  for(const [panel,modeLabel,ignoredMode] of [
+    [global,"全局密码有效期","unlimited"],[local,"此账号密码有效期","inherit"],
+  ]){
+    const mode=panel.getByLabel(modeLabel),days=panel.getByLabel("密码有效天数");
+    await mode.selectOption("days");
+    await days.fill("1000000");
+    assert.equal(await days.evaluate(node=>node.form.checkValidity()),false);
+    await mode.selectOption(ignoredMode);
+    assert.equal(await days.evaluate(node=>node.form.checkValidity()),true,"inactive days must not block a different mode");
+    assert.equal(await days.isDisabled(),true);
+    assert.equal(await days.evaluate(node=>new FormData(node.form).has(node.name)),false);
+    await mode.selectOption("days");
+    assert.equal(await days.isEnabled(),true);
+    assert.equal(await days.inputValue(),"1000000","do not erase an editable draft when toggling modes");
+    assert.equal(await days.evaluate(node=>node.form.checkValidity()),false);
+    await mode.selectOption(ignoredMode);
+  }
   await global.getByLabel("全局密码有效期").selectOption("days");
   await global.getByLabel("密码有效天数").fill("90");
   await global.getByTestId("submit-global-password-policy").click();
