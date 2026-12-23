@@ -314,6 +314,25 @@ const statusName = {
   approved: "已通过",
   rejected: "未通过",
 };
+function submissionTimeLabel(value) {
+  if (typeof value !== "string" || !value.trim()) return "提交时间：未记录";
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.exec(value);
+  if (match) {
+    const [year, month, day, hour, minute, second] = match.slice(1).map(Number);
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    const date = new Date(value);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] &&
+        hour < 24 && minute < 60 && second < 60 && !isNaN(+date)) {
+      const offset = -date.getTimezoneOffset();
+      const zone = "UTC" + (offset < 0 ? "-" : "+") +
+        String(Math.floor(Math.abs(offset) / 60)).padStart(2, "0") + ":" +
+        String(Math.abs(offset) % 60).padStart(2, "0");
+      return "提交时间（本地时区）：" + date.toLocaleString("zh-CN", { hour12: false }) + " " + zone;
+    }
+  }
+  return "提交时间（原值）：" + value;
+}
 export function histItem(h) {
   h = {
     ...h.snapshot,
@@ -331,7 +350,7 @@ export function histItem(h) {
     "</h3><p>" +
     esc(h.real_name) +
     " · " +
-    esc(h.created_at ?? "") +
+    esc(submissionTimeLabel(h.created_at)) +
     '</p><details><summary class="summary">查看当时填写的内容</summary><p>申请邮箱：' +
     esc(h.email) +
     "</p><p>学号：" +

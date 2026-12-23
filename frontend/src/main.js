@@ -225,7 +225,7 @@ function finishLogin() {
   go(managerLanding(user));
 }
 
-async function render() {
+async function render(settingsTabFocus = null) {
   passkeyPage?.abort();
   passkeyPage = new AbortController();
   const { signal: passkeySignal } = passkeyPage;
@@ -310,6 +310,8 @@ async function render() {
       out = shell(user, path, await memberPage(path, user));
     }
     if (now !== seq) return;
+    const restoreSettingsTab = path === "admin/settings" && settingsTabFocus?.tab === tab &&
+      document.activeElement === settingsTabFocus.origin;
     mountPage(out);
     const portraits = app.querySelectorAll(".profile-entry .monogram, [data-profile-avatar]");
     if (portraits.length && user?.has_avatar !== false) {
@@ -349,7 +351,9 @@ async function render() {
           );
       };
     window.scrollTo(0, 0);
-    document.querySelector("#main")?.focus({ preventScroll: true });
+    const selectedSettingsTab = restoreSettingsTab && [...app.querySelectorAll('[data-a="settings-tab"][aria-pressed="true"]')]
+      .find(button => button.dataset.tab === tab);
+    (selectedSettingsTab || document.querySelector("#main"))?.focus({ preventScroll: true });
     if (path === "profile") {
       wireProfile(now);
       wireProfilePasskeys(app.querySelector("[data-passkeys]"), passkeySignal);
@@ -626,7 +630,7 @@ document.addEventListener("click", async (e) => {
   }
   if (a === "settings-tab") {
     tab = b.dataset.tab;
-    render();
+    render({tab, origin: b});
     return;
   }
   b.disabled = true;

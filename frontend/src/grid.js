@@ -292,6 +292,33 @@ function rowActions(k, o, readonly, labAdmin) {
       : "")
   );
 }
+// Preserve keyboard position when a current ordinary list row is replaced.
+// Never select/copy invitation text or restore a destructive action by name.
+function rowFocusIntent(grid) {
+  if (!["groups", "resources", "invitations"].includes(grid.dataset.kind)) return null;
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLElement) || !grid.querySelector("tbody")?.contains(focused)) return null;
+  if (focused.matches("textarea[data-invite-link]")) {
+    const copy = focused.closest("tr")?.querySelector('button[data-a="copy-invitation"][data-id]');
+    return copy ? { invitation: true, id: copy.dataset.id } : {};
+  }
+  if (focused.matches("button[data-a][data-id]") &&
+      ["edit-groups", "edit-resources", "resource-record", "manage-files"].includes(focused.dataset.a)) {
+    return { action: focused.dataset.a, id: focused.dataset.id, type: focused.dataset.type, label: focused.textContent };
+  }
+  return {};
+}
+function restoreRowFocus(grid, intent) {
+  if (!intent || document.activeElement !== document.body || !grid.isConnected) return;
+  const controls = [...grid.querySelectorAll("tbody button[data-a][data-id]")];
+  const matching = controls.filter(button => !button.disabled && button.dataset.id === intent.id &&
+    (intent.invitation ? button.dataset.a === "copy-invitation" :
+      intent.action && button.dataset.a === intent.action && button.dataset.type === intent.type &&
+      button.textContent === intent.label));
+  const target = matching.length === 1 && (intent.invitation ?
+    matching[0].closest("tr")?.querySelector("textarea[data-invite-link]") : matching[0]);
+  (target || grid.querySelector(".refresh-grid"))?.focus({ preventScroll: true });
+}
 export class DataGrid extends HTMLElement {
   connectedCallback() {
     const k = this.dataset.kind;
@@ -615,6 +642,7 @@ export class DataGrid extends HTMLElement {
         return this.apply(pageFocus);
       }
       this.querySelector(".grid-count").textContent = "共 " + total + " 条";
+      const rowFocus = rowFocusIntent(this);
       this.querySelector("tbody").innerHTML = rows.length
         ? rows
             .map(
@@ -678,6 +706,7 @@ export class DataGrid extends HTMLElement {
           table.scrollIntoView({ block: "start" });
       }
       if (pageFocus) restoreLogPagerFocus(nav, pageFocus);
+      restoreRowFocus(this, rowFocus);
       this.querySelectorAll("[data-sort-th]").forEach((th) => {
         const selected = th.dataset.sortTh === this.sort;
         th.setAttribute(
@@ -700,7 +729,9 @@ export class DataGrid extends HTMLElement {
       warn.hidden = false;
       warn.textContent = e.message;
       this.querySelector(".grid-count").textContent = validatingAuditFilters ? "筛选条件无效" : "加载失败";
+      const rowFocus = rowFocusIntent(this);
       this.querySelector("tbody").replaceChildren();
+      restoreRowFocus(this, rowFocus);
       if (this.dataset.kind !== "audit" && pageFocus && this.isConnected && document.activeElement === document.body)
         this.querySelector(".refresh-grid")?.focus({ preventScroll: true });
     } finally {
