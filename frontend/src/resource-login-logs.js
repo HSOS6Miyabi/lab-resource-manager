@@ -220,17 +220,17 @@ function searchControls(admin) {
   );
 }
 
-function timestamp(value) {
+export function timestamp(value) {
   const date = new Date(typeof value === "string" ? value : NaN);
-  return isNaN(+date)
-    ? empty
-    : '<time datetime="' +
-        esc(date.toISOString()) +
-        '" title="' +
-        esc(date.toISOString()) +
-        '">' +
-        esc(timeFormat.format(date)) +
-        "</time>";
+  if (isNaN(+date)) return empty;
+  // PostgreSQL can supply microseconds; Date is only used to normalize the zone
+  // and render the compact local label, not to replace the exact fraction.
+  const fraction = /\.(\d{4,6})(?:Z|[+-]\d{2}:\d{2})$/.exec(value)?.[1];
+  const iso = date.toISOString();
+  const exact = fraction ? iso.replace(/\.\d{3}Z$/, "." + fraction + "Z") : iso;
+  return '<time datetime="' + esc(iso) + '" title="' + esc(exact) + '"' +
+    (fraction ? ' data-exact-time="' + esc(exact) + '"' : "") + ">" +
+    esc(timeFormat.format(date)) + "</time>";
 }
 
 function cell(key, row) {
