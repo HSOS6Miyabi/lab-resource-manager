@@ -339,7 +339,11 @@ async fn listing(s: &App, h: &HeaderMap, scope: Scope, filters: Filters) -> R {
                     .ok()
                     .filter(|n| *n > 0)
                     .ok_or_else(|| Error::bad("编号无效"))?;
-                if field=="id" {query.push(" AND abs(e.id)=").push_bind(id);}
+                // The public filter takes a positive receipt ID. Historical portal
+                // rows are projected under its negative alias; keep both exact.
+                if field=="id" {
+                    query.push(" AND e.id IN (").push_bind(id).push(",").push_bind(-id).push(")");
+                }
                 else {query.push(" AND e.").push(field).push("=").push_bind(id);}
             }
             "username" | "resource_name" => {

@@ -293,6 +293,21 @@ if sys.argv[3]:
     assert local["total"]==1 and local["items"][0]["id"]==inserted[1]
     assert log_view(mine_logs,props,member_client)["total"]==1
     assert log_view(mine_logs,dict(props,**{"filter.resource_id":first_resource}),foreign_client)["total"] == 0
+    # The same positive filter matches a normal resource receipt and also
+    # the negative projection of a portal receipt without crossing viewer scopes.
+    exact_positive=log_view(admin_logs,dict(props,**{"filter.id":inserted[1]}))
+    assert exact_positive["total"]==1 and [row["id"] for row in exact_positive["items"]]==[inserted[1]]
+    assert log_view(mine_logs,dict(props,**{"filter.id":inserted[1]}),foreign_client)["total"]==0
+    portal_receipt=int(fixture_sql(f"""SELECT id FROM audit WHERE actor_id={test_member}
+        AND action='auth.login' ORDER BY occurred_at DESC,id DESC LIMIT 1"""))
+    portal_filters={"filter.id":portal_receipt,"filter.source":"portal","page":1,"page_size":1}
+    exact_portal=log_view(mine_logs,portal_filters,member_client)
+    assert exact_portal["total"]==1 and [row["id"] for row in exact_portal["items"]]==[-portal_receipt]
+    assert log_view(mine_logs,dict(portal_filters,page=2),member_client)["total"]==1
+    assert log_view(mine_logs,dict(portal_filters,page=2),member_client)["items"]==[]
+    assert log_view(mine_logs,portal_filters,foreign_client)["total"]==0
+    print("PASS: positive and projected negative receipt IDs retain exact filtering, viewer scope and pagination.")
+
     # Audit mirror preserves authorization and exact same UTC endpoint inclusion.
     ap={"filter.action":"app.check.allowed","filter.category":"gate","sort":"occurred_at","order":"desc",**from_to}
     audit=log_view("/admin/audit",ap)
