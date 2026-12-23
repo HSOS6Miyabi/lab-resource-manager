@@ -358,6 +358,16 @@ export function histItem(h) {
     "</details></div></article>"
   );
 }
+// Only a presentation hint for a date already shown by the portal. Neither
+// this local-clock label nor a renewal request changes resource authorization.
+function memberTermAccessNotice(term, showRenewal = false) {
+  if (term.status !== "期限已过") return "";
+  return (
+    '<section class="card account-term-status" aria-label="账号期限说明"><div class="term-summary"><strong>账号期限已过</strong>' +
+    (showRenewal ? link("renew", "申请延期", "secondary") : "") +
+    '</div><p class="muted">可在当前控制台申请延期。资源和应用登录状态以服务端为准；提交延期不会立即恢复相关登录权限。</p></section>'
+  );
+}
 export async function memberPage(path, u) {
   if (path === "resource-login-logs") return resourceLoginLogsPage(false);
   if (path === "renew") {
@@ -418,6 +428,7 @@ export async function memberPage(path, u) {
   if (path === "apps")
     return (
       heading("APPLICATIONS", "我的应用", "查看你获准使用的应用和登录说明。") +
+      memberTermAccessNotice(accountTermStatus(u.expires_on), true) +
       '<section class="card" aria-label="我的应用">' +
       displayGrid("memberApps") +
       "</section>"
@@ -429,6 +440,7 @@ export async function memberPage(path, u) {
       '<span class="portal-expiry">账号期限：<strong>' + esc(term.label) +
       '</strong> · ' + esc(term.status) +
       '<small>按 UTC 日期显示，实际状态以服务端为准。</small></span>') +
+    memberTermAccessNotice(term) +
     (u.suggest_password_change
       ? '<div class="notice">迁移账号建议自行设置新密码，不影响登录。 ' +
         link("profile", "前往设置", "ghost") +
