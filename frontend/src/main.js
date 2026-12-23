@@ -225,7 +225,8 @@ function finishLogin() {
   go(managerLanding(user));
 }
 
-async function render(settingsTabFocus = null) {
+async function render() {
+  const settingsTabFocus = arguments[0] ?? null;
   passkeyPage?.abort();
   passkeyPage = new AbortController();
   const { signal: passkeySignal } = passkeyPage;
