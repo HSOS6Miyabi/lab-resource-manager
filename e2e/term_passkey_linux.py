@@ -84,7 +84,7 @@ def port():
         return sock.getsockname()[1]
 
 def tls(tmp):
-    ca=tmp/"ca.pem"; leaf=tmp/"localhost.pem"; home=tmp/"chrome"
+    ca=tmp/"ca.pem"; leaf=tmp/"localhost.pem"; home=tmp/"chrome" if not pathlib.Path("/browser").is_dir() else pathlib.Path("/browser")
     db=home/".pki/nssdb"; db.mkdir(parents=True,mode=0o700)
     (tmp/"extension").write_text("subjectAltName=DNS:localhost\n"
         "basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
@@ -269,7 +269,15 @@ def main():
                         f"(SELECT count(*) FROM portal_term_recovery_sessions WHERE user_id={uid});")
                 normal,restricted=map(int,row.split("|"));return {"ordinary":normal,"restricted":restricted}
             raise RuntimeError("unrecognized synthetic callback")
-        config=dict(runner=str(runner),origin=origin,prefix="",project=project,username=uname,password=pw,
+        endpoint=None
+        if home==pathlib.Path("/browser"):
+            (home/"ready").touch()
+            for _ in range(300):
+                if (home/"ws").exists():break
+                time.sleep(.1)
+            endpoint=(home/"ws").read_text().strip()
+            req(urllib.parse.urlsplit(endpoint).hostname in ("localhost","127.0.0.1","::1"),"browser must be local")
+        config=dict(endpoint=endpoint,runner=str(runner),origin=origin,prefix="",project=project,username=uname,password=pw,
             chromiumExecutable=str(tool("chromium")),chromiumEnv=chromium_env)
         node=subprocess.Popen([tool("node"),bridge],env=chromium_env,text=True,
             stdin=subprocess.PIPE,stdout=subprocess.PIPE)
@@ -284,6 +292,7 @@ def main():
             try:send({"ok":True,"value":callback(msg["op"],msg.get("value"))})
             except Exception as e:
                 send({"ok":False});raise RuntimeError("synthetic callback failed: "+msg["op"]) from e
+        if endpoint: (home/"finished").touch()
         req(node.wait(timeout=8)==0 and done,"native browser lifecycle did not complete")
         print("PASS exact R03 real Rust, TimescaleDB, strict TLS and Chromium")
 

@@ -362,6 +362,42 @@ def journey(work, project, image, ldap_image):
     member = int(sql("SELECT id FROM users WHERE username='locknew' AND directory_managed AND password_hash IS NULL"))
     verify_directory_term_offline(origin=origin, project=project, call=call, sql=sql, client=client,
                                    username="locknew", user_id=member, fixture_password=pw)
+    # Exercise the image's real UDS client and LDAP bind after the offline case.
+    extra = work/"compose.identity-test.yaml"
+    extra.write_text("""services:
+  api:
+    environment:
+      LAB_IDENTITY_SOCKET: /tmp/identity-test/service.sock
+      LAB_IDENTITY_TOKEN_FILE: /run/secrets/identity-test
+      LAB_IDENTITY_CA: /run/directory-ca.pem
+      LAB_IDENTITY_PASSWORD_CHANGE_MODE: directory-managed-smb
+    volumes:
+      - ./.secrets/identity-test:/run/secrets/identity-test:ro
+""")
+    compose.extend(["-f",str(extra)])
+    restart(1637)
+    command("exec","-T","api","mkdir","-m","700","/tmp/identity-test")
+    command("exec","-T","-d","api","/usr/local/bin/lab-identity")
+    wait_for(lambda:command("exec","-T","api","sh","-c","if test -S /tmp/identity-test/service.sock; then echo yes; fi")=="yes","identity socket",10)
+    login = dict(username="locknew",password=pw)
+    restricted = client()
+    call(restricted,"POST","/auth/login",login,status=401)
+    assert call(restricted,"POST","/account-term/login",login)["status"]=="expired"
+    call(restricted,"GET","/me/resources",status=401)
+    future = (dt.datetime.now(dt.timezone.utc).date()+dt.timedelta(days=30)).isoformat()
+    request = call(restricted,"POST","/account-term/renew",dict(expires_on=future,reason="Directory renewal"))
+    assert request["status"]=="pending"
+    assert call(alice,"POST",f"/admin/applications/{request['id']}/approve",dict(expires_on=future))["ok"]
+    call(restricted,"GET","/account-term/status",status=401)
+    normal = client()
+    assert call(normal,"POST","/auth/login",login)["id"]==member
+    assert any(row["id"]==shared for row in call(normal,"GET","/me/resources")["items"])
+    changed = secrets.token_urlsafe(22)+"Aa9!"
+    assert call(normal,"POST","/me/password",dict(current_password=pw,new_password=changed))["ok"]
+    call(normal,"GET","/me",status=401)
+    call(normal,"POST","/auth/login",login,status=401)
+    assert call(normal,"POST","/auth/login",dict(username="locknew",password=changed))["id"]==member
+    print("PASS: LDAPS bind, expired renewal, approval, resource access, directory password change and sign-in.",flush=True)
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["tls"]:

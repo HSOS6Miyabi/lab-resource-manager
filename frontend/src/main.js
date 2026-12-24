@@ -1,3 +1,4 @@
+import { wireKeys } from "./api-keys.js";
 import { termRecoveryLoginPage, wireTermRecovery } from "./term-recovery.js";
 import { userChanges } from "./user-form.js";
 import { directoryDialog } from "./directory-editor.js";
@@ -368,6 +369,7 @@ async function render() {
     (selectedSettingsTab || document.querySelector("#main"))?.focus({ preventScroll: true });
     if (path === "profile") {
       wireProfile(now);
+      wireKeys(app.querySelector("[data-personal-keys]"),passkeySignal);
       wireProfilePasskeys(app.querySelector("[data-passkeys]"), passkeySignal);
       wireCapabilities(now);
     }

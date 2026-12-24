@@ -11,7 +11,7 @@ export async function realTermPasskeyLifecycle(f) {
   f.stage('disposable-db-guard');
   assert.equal(await f.assertSameDisposableProject({origin,prefix,project}),true);
   f.stage('chromium-launch');
-  const browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:f.chromiumExecutable,env:f.chromiumEnv});
+  const browser=f.endpoint ? await chromium.connect(f.endpoint) : await chromium.launch({headless:true,chromiumSandbox:true,executablePath:f.chromiumExecutable,env:f.chromiumEnv});
   async function arm() {
     f.stage('browser-context');
     const ctx=await browser.newContext({ignoreHTTPSErrors:false,serviceWorkers:'block'});

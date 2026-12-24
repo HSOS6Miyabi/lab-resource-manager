@@ -149,6 +149,107 @@ else:
     raise AssertionError("Invalid avatar policy accepted")
 assert api("/me/options") == original_options
 print("PASS: real isolated PostgreSQL avatar policy default, all three persistent settings, invalid value rejected, other options and established user unchanged.")
+
+# Exercise personal API keys, scoped automation and MCP against synthetic users.
+automation_department = int(api("/admin/departments", {"name":"Synthetic automation department"})["id"])
+automation_lab = int(api("/admin/labs", {"name":"Synthetic automation group", "department_id":automation_department})["id"])
+automation_resource = int(api("/admin/resources", {"name":"Synthetic automation visible resource",
+    "kind":"application", "department_ids":[automation_department]})["id"])
+automation_password = secrets.token_urlsafe(18) + "Qa7!"
+automation_member = api("/admin/users", {"username":"automationqa", "password":automation_password,
+    "real_name":"Synthetic Automation Member", "email":"automationqa@example.invalid",
+    "department_id":automation_department, "lab_id":automation_lab, "role":"member", "resource_ids":[automation_resource]})
+member_browser = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+member_session = api("/auth/login", {"username":"automationqa", "password":automation_password}, opener=member_browser)
+assert member_session["role"] == "member" and api("/me", opener=member_browser)["username"] == "automationqa"
+
+admin_key = api("/me/api-keys", {"name":"Synthetic automation admin", "days":2,
+    "scopes":["resources", "applications", "reject"]})
+assert admin_key["key"].startswith("lrm_") and len(admin_key["key"]) == 68
+admin_key_rows = api("/me/api-keys")["items"]
+assert any(row["id"] == admin_key["id"] and row["name"] == "Synthetic automation admin"
+           and row["scopes"] == ["applications", "reject", "resources"] for row in admin_key_rows)
+assert admin_key["key"] not in json.dumps(admin_key_rows) and all("key" not in row for row in admin_key_rows)
+
+def bearer_api(path, secret, payload):
+    request = urllib.request.Request(origin + "/api/v1" + path, data=json.dumps(payload).encode(), method="POST",
+        headers={"Content-Type":"application/json", "Origin":origin, "Authorization":"Bearer " + secret})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=8) as response:
+        return json.load(response)
+
+def bearer_status(path, secret, payload, expected):
+    try:
+        bearer_api(path, secret, payload)
+    except urllib.error.HTTPError as exc:
+        assert exc.code == expected, (path, exc.code, expected)
+    else:
+        raise AssertionError(f"{path}: expected HTTP {expected}")
+
+spec = api("/openapi.json")
+assert spec["openapi"] == "3.1.0" and spec["components"]["securitySchemes"]["personalKey"]["scheme"] == "bearer"
+assert {spec["paths"][f"/automation/{tool}"]["post"]["operationId"] for tool in
+        ("resources", "applications", "approve", "reject")} == {"resources", "applications", "approve", "reject"}
+admin_resources = bearer_api("/automation/resources", admin_key["key"], {"page":1, "page_size":10})
+assert admin_resources == api("/me/resources?page=1&page_size=10")
+initialized = bearer_api("/mcp", admin_key["key"], {"jsonrpc":"2.0", "id":1, "method":"initialize",
+    "params":{"protocolVersion":"2025-11-25"}})
+assert initialized["result"]["protocolVersion"] == "2025-11-25"
+admin_tools = bearer_api("/mcp", admin_key["key"], {"jsonrpc":"2.0", "id":2, "method":"tools/list"})
+assert {tool["name"] for tool in admin_tools["result"]["tools"]} == {"resources", "applications", "reject"}
+resource_call = bearer_api("/mcp", admin_key["key"], {"jsonrpc":"2.0", "id":3, "method":"tools/call",
+    "params":{"name":"resources", "arguments":{"page":1, "page_size":10}}})
+assert resource_call["result"]["structuredContent"] == admin_resources
+
+member_key = api("/me/api-keys", {"name":"Synthetic resource reader", "days":2, "scopes":["resources"]},
+                 opener=member_browser)
+assert member_key["key"].startswith("lrm_") and len(member_key["key"]) == 68
+member_key_rows = api("/me/api-keys", opener=member_browser)["items"]
+assert len(member_key_rows) == 1 and member_key_rows[0]["id"] == member_key["id"]
+assert member_key["key"] not in json.dumps(member_key_rows) and all("key" not in row for row in member_key_rows)
+member_resources = api("/me/resources?page=1&page_size=10", opener=member_browser)
+assert member_resources["total"] >= 1 and any(item["id"] == automation_resource for item in member_resources["items"])
+try:
+    api("/me/api-keys", {"name":"Synthetic invalid admin scope", "days":2, "scopes":["applications"]},
+        opener=member_browser)
+except urllib.error.HTTPError as exc:
+    assert exc.code == 403, exc.code
+else:
+    raise AssertionError("ordinary member issued an administrative API key")
+assert bearer_api("/automation/resources", member_key["key"], {"page":1, "page_size":10}) == api(
+    "/me/resources?page=1&page_size=10", opener=member_browser)
+for denied_tool in ("applications", "approve", "reject"):
+    bearer_status("/automation/" + denied_tool, member_key["key"], {"id":1, "reason":"Synthetic denied call"}, 403)
+member_tools = bearer_api("/mcp", member_key["key"], {"jsonrpc":"2.0", "id":4, "method":"tools/list"})
+assert [tool["name"] for tool in member_tools["result"]["tools"]] == ["resources"]
+member_denied = bearer_api("/mcp", member_key["key"], {"jsonrpc":"2.0", "id":5, "method":"tools/call",
+    "params":{"name":"applications", "arguments":{}}})
+assert member_denied["error"]["code"] == -32602 and member_denied["error"]["message"] == "Tool unavailable"
+
+api("/admin/settings", {"invite_email_policy":"self"}, method="PATCH")
+automation_invitation = api("/admin/invitations", {"department_id":automation_department, "valid_days":2})
+application_payload = {"invite_token":automation_invitation["token"], "real_name":"Synthetic Automation Applicant",
+    "email":"automation-applicant@example.invalid", "student_level":"graduate", "lab_id":automation_lab,
+    "expires_on":None, "reason":"Synthetic API key approval test"}
+anonymous_browser = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+assert api("/applications", application_payload, opener=anonymous_browser) == {"ok":True, "status":"submitted"}
+approval_page = bearer_api("/automation/applications", admin_key["key"], {"page":1, "page_size":50})
+matches = [row for row in approval_page["items"] if row.get("snapshot", {}).get("email") == application_payload["email"]]
+assert approval_page["total"] == 1 and len(matches) == 1 and matches[0]["status"] == "pending"
+assert bearer_api("/automation/reject", admin_key["key"], {"id":matches[0]["id"],
+    "reason":"Synthetic API key rejection"}) == {"ok":True}
+after_rejection = bearer_api("/automation/applications", admin_key["key"], {"page":1, "page_size":50})
+rejected = [row for row in after_rejection["items"] if row.get("snapshot", {}).get("email") == application_payload["email"]]
+assert len(rejected) == 1 and rejected[0]["status"] == "rejected"
+
+api("/me/api-keys/" + str(admin_key["id"]), {}, method="DELETE")
+api("/me/api-keys/" + str(member_key["id"]), {}, method="DELETE", opener=member_browser)
+assert all(row["id"] != admin_key["id"] for row in api("/me/api-keys")["items"])
+assert api("/me/api-keys", opener=member_browser)["items"] == []
+bearer_status("/automation/resources", admin_key["key"], {"page":1}, 401)
+bearer_status("/automation/resources", member_key["key"], {"page":1}, 401)
+print("PASS: personal key issuance/list/revocation, one-time key secrecy, member scope denial, resources parity, OpenAPI, MCP and API-key application rejection.")
+
 if sys.argv[3]:
     capture=sys.argv[3]
     api("/admin/settings/smtp",{"host":"127.0.0.1","port":32187,"mode":"local_capture","from":"lab@example.invalid"},method="PUT")

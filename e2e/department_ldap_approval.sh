@@ -27,6 +27,8 @@ sh "$work/init.sh" >/dev/null
 (
   cd "$work/.secrets"
   umask 077
+  openssl rand -hex 32 > identity-test
+  chmod 0444 identity-test
   openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj '/CN=Synthetic LDAP wait CA' \
     -keyout lock-ca.key -out lock-ca.pem >/dev/null 2>&1
   openssl req -new -newkey rsa:2048 -noenc -subj '/CN=slow-ldap' \

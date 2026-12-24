@@ -454,6 +454,7 @@ async fn submit_renewal(s: App, id: i64, mut v: Value, recovery: Option<(Vec<u8>
         return Err(Error::bad("延期不能变更部门"));
     }
     let mut tx = s.pool.begin().await?;
+    let restricted = recovery.is_some();
     if let Some((token_digest, site_key)) = recovery {
         let mut snapshot_fields = sqlx::query_scalar::<_, Value>(
             "SELECT jsonb_build_object('real_name',u.real_name,'email',u.email,'student_level',u.student_level,
@@ -476,7 +477,17 @@ async fn submit_renewal(s: App, id: i64, mut v: Value, recovery: Option<(Vec<u8>
         v = snapshot_fields;
     }
     let (dep,name):(Option<i64>,Option<String>)=sqlx::query_as("SELECT lab_membership(u.role,u.department_id),d.name FROM users u LEFT JOIN departments d ON d.id=lab_membership(u.role,u.department_id) WHERE u.id=$1 FOR SHARE OF u").bind(id).fetch_one(&mut *tx).await?;
-    let mut form = snapshot(&mut tx, &v, dep).await?;
+    let mut form = if restricted {
+        // Preserve existing directory records even when optional profile fields were never supplied.
+        v["expires_on"] = json!(requested_term(&v)?);
+        v["reason"] = json!(txt(&v, "reason", 6000)?);
+        v["lab_name"] = json!(sqlx::query_scalar::<_,String>(
+            "SELECT name FROM labs WHERE id=$1 AND department_id=$2")
+            .bind(v["lab_id"].as_i64()).bind(dep).fetch_optional(&mut *tx).await?);
+        v
+    } else {
+        snapshot(&mut tx, &v, dep).await?
+    };
     form["department_id"] = json!(dep);
     form["department_name"] = json!(name);
     let a:i64=sqlx::query_scalar("INSERT INTO applications(kind,owner_id,snapshot,department_id) VALUES('renewal',$1,$2,$3) RETURNING id").bind(id).bind(form).bind(dep).fetch_one(&mut *tx).await?;

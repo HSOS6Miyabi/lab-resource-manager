@@ -1,4 +1,5 @@
 mod accounts;
+mod automation;
 mod password_policy;
 mod session_cleanup;
 mod passkeys;
@@ -401,7 +402,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .fallback(|| async { Error::missing() });
     #[cfg(feature = "services")]
     let api = api.route("/admin/users/{id}/avatar", get(admin::user_avatar));
-    let api = api.merge(passkeys::routes());
+    let api = api.merge(passkeys::routes()).merge(automation::routes());
     #[cfg(feature = "sso")]
     let api = api.merge(federation::routes());
     let api = api.with_state(s.clone()).merge(extensions::routes(&s));

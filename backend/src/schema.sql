@@ -340,6 +340,23 @@ CREATE OR REPLACE TRIGGER directory_link_group AFTER UPDATE OF name,description
 CREATE OR REPLACE TRIGGER directory_link_import AFTER INSERT OR UPDATE OF group_id,gid_number
  ON directory_group_imports FOR EACH ROW EXECUTE FUNCTION enqueue_directory_link();
 
+CREATE TABLE IF NOT EXISTS portal_api_keys(
+ id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ user_id bigint NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ label text NOT NULL, token_digest bytea UNIQUE NOT NULL, site_key text NOT NULL,
+ auth_epoch bigint NOT NULL, identity_epoch bigint NOT NULL, scopes text[] NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS portal_api_keys_owner ON portal_api_keys(user_id,expires_at);
+CREATE OR REPLACE FUNCTION public.revoke_role_keys() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ DELETE FROM portal_api_keys WHERE user_id=OLD.id;
+ RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER portal_role_keys AFTER UPDATE ON public.users
+FOR EACH ROW WHEN ((OLD.role,OLD.department_id,OLD.lab_id) IS DISTINCT FROM (NEW.role,NEW.department_id,NEW.lab_id))
+EXECUTE FUNCTION public.revoke_role_keys();
+
 -- Only recovery sessions recognize this version; leave auth_epoch semantics untouched.
 CREATE OR REPLACE FUNCTION public.bump_term_recovery_epoch()
 RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$

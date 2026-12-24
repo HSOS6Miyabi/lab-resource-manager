@@ -39,11 +39,13 @@ docker image tag "$TESTED_IMAGE_ID" "$base"
 printf 'FROM %s\nUSER 0\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 chromium libnss3-tools openssl postgresql-client git && rm -rf /var/lib/apt/lists/*\nUSER 10001:10001\n' "$base" |
   docker build --pull=false --platform linux/amd64 -t "$image" -
 docker pull "$ts"
+mkdir -m 700 "$tmp/browser"
 docker run --detach --pull never --name "$runner" --label "lab.fixture=$label" --network none \
   --cap-drop ALL --security-opt no-new-privileges --shm-size 256m \
   --user "$uid:$gid" --env "LAB_TEST_SHA=$GITHUB_SHA" --env HOME=/tmp \
   --mount "type=bind,source=$PWD,target=/repo,readonly" \
   --mount "type=bind,source=$tmp/proof,target=/proof,readonly" \
+  --mount "type=bind,source=$tmp/browser,target=/browser" \
   --workdir /repo --entrypoint /usr/bin/sleep "$image" 600 >/dev/null
 # Confirm the final image's provider-stage Node and the exact frontend lock
 # installed by the prior npm CI step, under the runner UID and read-only mount.
@@ -76,6 +78,16 @@ docker exec --user postgres "$pg" sh -ec '
     test -r "$f" && test ! -w "$f"
   done
 '
+# Use hosted Chrome's sandbox in the fixture's loopback namespace. Only the
+# temporary browser home and WebSocket endpoint are shared with the launcher.
+pid=$(docker inspect -f '{{.State.Pid}}' "$runner")
+[[ "$pid" =~ ^[1-9][0-9]+$ && "$pid" != 1 ]]
+chrome=$(command -v google-chrome)
+sudo nsenter --target "$pid" --net -- /usr/bin/setpriv --reuid="$uid" --regid="$gid" --clear-groups \
+  /usr/bin/env -i PATH=/usr/bin:/bin HOME="$tmp/browser" CHROME="$chrome" \
+  "$(command -v node)" frontend/tests/term-chrome-server.mjs &
+launcher=$!
 docker exec "$runner" python3 -B /repo/e2e/term_passkey_linux.py \
   --checkout /repo --api /usr/local/bin/lab-resource-manager \
   --dist /usr/share/nginx/html --pg-proof /proof
+wait "$launcher"

@@ -1,4 +1,5 @@
 import { avatarControls } from "./avatar.js";
+import { keyPanel } from "./api-keys.js";
 import { profilePasskeys } from "./passkeys.js";
 import { esc, field, form, heading, icon } from "./ui.js";
 import { isGlobalAdmin, roleLabel } from "./roles.js";
@@ -9,6 +10,7 @@ const profileSections = [
   ["email", "邮箱", "mail", "更换用于找回密码和接收通知的邮箱。"],
   ["password", "登录密码", "shield", "更新资源中心的登录密码。"],
   ["passkeys", "通行密钥", "key", "管理用于登录资源中心的通行密钥。"],
+  ["api-keys", "个人 API 密钥", "key", "为自动化工具选择权限，有效期最长 90 天。"],
   ["ssh", "SSH 公钥", "key", "管理你用于登录已授权服务器的 SSH 公钥。"],
 ];
 
@@ -151,6 +153,7 @@ export function profileSettings(u) {
       ${section("password", password)}
       ${section("passkeys", profilePasskeys())}
       ${section("ssh", ssh)}
+      ${section("api-keys", keyPanel(u))}
     </div></div></div>`
   );
 }

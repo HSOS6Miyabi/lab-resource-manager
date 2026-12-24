@@ -218,7 +218,10 @@ try {
         .getByText("目录同步：门户已保存，等待目录同步", { exact: true })
         .waitFor();
       const quick = page.getByRole("navigation", { name: "个人设置快速定位" });
-      assert.equal(await quick.getByRole("button").count(), 5);
+      assert.equal(await quick.getByRole("button").count(), 7);
+      await quick.getByRole("button", { name: "个人 API 密钥" }).press("Enter");
+      assert.equal(await page.evaluate(() => document.activeElement.id), "profile-api-keys");
+      assert.equal(await page.locator("[data-personal-keys] input[name=scope]").count(), role==="member" ? 1 : 4);
       await quick.getByRole("button", { name: "SSH 公钥" }).press("Enter");
       assert.equal(
         await page.evaluate(() => document.activeElement.id),
