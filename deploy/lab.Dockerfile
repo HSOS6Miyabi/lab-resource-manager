@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.19
 FROM node:22-bookworm-slim AS frontend
 WORKDIR /src
 COPY frontend/package*.json ./
@@ -76,8 +75,15 @@ COPY --chmod=0755 deploy/web-entrypoint.sh /usr/local/bin/lab-web-entrypoint
 COPY identity/host/moepam-tty.sh /usr/local/share/lab/moepam-tty.sh
 COPY identity/host/lab-login-forwarder.service /usr/local/share/lab/lab-login-forwarder.service
 
+FROM debian:trixie-slim AS runtime-files
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+RUN --mount=type=bind,from=runtime,target=/runtime \
+    mkdir /rootfs \
+ && tar -C /runtime --exclude='*.py' --exclude='*.pyc' --exclude='*.pyo' --exclude='__pycache__' -cf - . \
+    | tar -C /rootfs -xpf -
+
 FROM scratch
-COPY --from=runtime --exclude=**/*.py --exclude=**/*.pyc --exclude=**/*.pyo --exclude=**/__pycache__ / /
+COPY --from=runtime-files /rootfs/ /
 RUN test -z "$(find / -xdev \( -name '*.py' -o -name '*.pyc' -o -name '*.pyo' -o -name 'libpython*.so*' -o -name '__pycache__' \) -print -quit)" \
  && test -x /usr/local/bin/lab-directory-editor && ! command -v python && ! command -v python3
 EXPOSE 8080
