@@ -372,3 +372,9 @@ FOR EACH ROW WHEN (
   (NEW.expires_on,NEW.state,NEW.username,NEW.email,NEW.email_verified,NEW.require_verified_email,
    NEW.password_hash,NEW.migrated,NEW.directory_managed)
 ) EXECUTE FUNCTION public.bump_term_recovery_epoch();
+
+CREATE TABLE IF NOT EXISTS login_protection_policy (
+    id integer PRIMARY KEY CHECK (id=1),
+    revision bigint NOT NULL DEFAULT 1,
+    policy jsonb NOT NULL
+);

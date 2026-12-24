@@ -21,6 +21,7 @@ import { invitationBuilder, wireInviteBuilders, readSuggestions } from "./invita
 import "./grid.css";
 import "./portal-design.css";
 import "./profile-settings.css";
+import "./login-protection.css";
 import { wireLoginPasskeys, wireProfilePasskeys } from "./passkeys.js";
 import {
   needsPasswordRenewal,

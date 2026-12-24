@@ -22,6 +22,7 @@ pub struct App {
     pub sites: crate::sites::Sites,
     #[cfg(feature = "sso")]
     pub secure: bool,
+    pub(crate) protection: Arc<Mutex<crate::login_protection::Protection>>,
     pub(crate) lim: Arc<Mutex<crate::traffic_limit::Limiter>>,
     pub hash_slots: Arc<tokio::sync::Semaphore>,
     pub dummy_hash: Arc<String>,
@@ -291,14 +292,14 @@ pub async fn audit(
     Ok(())
 }
 pub fn check_login_ip(s: &App, ip: std::net::SocketAddr) -> Result<(), Error> {
-    if s.lim.lock().map_err(|_| Error::internal())?.login_blocked(ip.ip(), Instant::now()) {
-        return Err(Error::new(429, "login_blocked", "登录失败次数过多，请在 15 分钟后重试"));
+    if s.protection.lock().map_err(|_| Error::internal())?.login_blocked(ip.ip(), Instant::now()) {
+        return Err(Error::new(429, "login_blocked", "此 IP 的登录失败次数过多，请稍后重试"));
     }
     Ok(())
 }
 
 pub fn login_failure(s: &App, ip: std::net::SocketAddr, error: Error) -> Error {
-    if let Ok(mut limiter) = s.lim.lock() {
+    if let Ok(mut limiter) = s.protection.lock() {
         limiter.failed_login(ip.ip(), Instant::now());
     }
     error

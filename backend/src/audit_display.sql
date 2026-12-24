@@ -16,6 +16,7 @@ SELECT a.id, a.occurred_at,a.occurrences,a.first_occurred_at, a.actor_id, a.acti
          WHEN '用户组' THEN grp.name
          WHEN '部门' THEN dep.name
          WHEN '邀请链接' THEN d.name
+         WHEN 'IP 地址' THEN a.target
          WHEN '系统设置' THEN event.setting
          WHEN '服务' THEN CASE a.target WHEN 'smtp' THEN '邮件服务' WHEN 'ldap' THEN 'LDAP 目录' ELSE a.target END
        END AS target_name
@@ -23,6 +24,8 @@ FROM audit_history a
 LEFT JOIN audit original ON original.id=a.id
 LEFT JOIN resource_login_events login ON login.id=original.login_event_id
 LEFT JOIN (VALUES
+  ('settings.login_protection','更新登录防护策略','系统设置','登录防护'),
+  ('settings.login_release','解除 IP 封禁','IP 地址',NULL),
   ('host.session.open','打开主机会话','资源',NULL),
   ('app.check.allowed','应用授权检查通过','资源',NULL),
   ('app.check.denied','应用授权检查被拒绝','资源',NULL),

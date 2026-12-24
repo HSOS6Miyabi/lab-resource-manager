@@ -1,3 +1,4 @@
+import "./login-protection.js";
 import { renderFields } from "./directory-editor.js";
 import { loadGlobalPasswordPolicy, loadUserPasswordPolicy, globalPasswordPolicyPanel, userPasswordPolicyPanel } from "./password-policy-admin.js";
 import { userDirectory, directoryColumn, bindUserForm } from "./user-form.js";
@@ -697,6 +698,7 @@ const tabs = {
   mail: "邮件通知",
   storage: "附件存储",
   identity: "认证接入",
+  "login-protection": "登录防护",
   "login-retention": "日志保留",
 };
 async function settingsPage(tab) {
@@ -720,7 +722,9 @@ async function settingsPage(tab) {
     "</nav>";
   let c;
   try {
-    if (tab === "login-retention") {
+    if (tab === "login-protection") {
+      c = "<lab-login-protection></lab-login-protection>";
+    } else if (tab === "login-retention") {
       c = await loginRetentionPanel();
     } else if (tab === "general") {
       const [s,passwordPolicy] = await Promise.all([api("/admin/settings"),loadGlobalPasswordPolicy()]);

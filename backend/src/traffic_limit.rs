@@ -24,23 +24,6 @@ pub(crate) struct Limiter {
 }
 
 impl Limiter {
-    pub(crate) fn login_blocked(&self, ip: std::net::IpAddr, now: Instant) -> bool {
-        self.buckets.get(format!("failed-login:{}", ip.to_canonical()).as_str())
-            .is_some_and(|bucket| bucket.hits >= 15 && now < bucket.expires)
-    }
-
-    pub(crate) fn failed_login(&mut self, ip: std::net::IpAddr, now: Instant) {
-        if self.login_blocked(ip, now) { return; }
-        let key = format!("failed-login:{}", ip.to_canonical());
-        if self.allow(key.clone(), 15, Duration::from_secs(300), now) {
-            if let Some(bucket) = self.buckets.get_mut(key.as_str()) {
-                if bucket.hits == 15 {
-                    bucket.expires = now + Duration::from_secs(900);
-                }
-            }
-        }
-    }
-
     pub(crate) fn allow(
         &mut self, key: String, limit: usize, window: Duration, now: Instant,
     ) -> bool {
@@ -97,22 +80,6 @@ mod tests {
     use super::*;
     use std::{sync::{Barrier, Mutex}, thread};
     const MINUTE: Duration = Duration::from_secs(60);
-
-    #[test]
-    fn failed_login_window_and_ban_expiry() {
-        let mut rates = Limiter::default();
-        let now = Instant::now();
-        let ip = "192.0.2.1".parse().unwrap();
-        for _ in 0..14 { rates.failed_login(ip, now); }
-        assert!(!rates.login_blocked(ip, now));
-        let last = now + 4 * MINUTE;
-        rates.failed_login(ip, last);
-        assert!(rates.login_blocked("::ffff:192.0.2.1".parse().unwrap(), last + 14 * MINUTE));
-        assert!(!rates.login_blocked("192.0.2.2".parse().unwrap(), last));
-        assert!(!rates.login_blocked(ip, last + 15 * MINUTE));
-        rates.failed_login(ip, last + 15 * MINUTE);
-        assert!(!rates.login_blocked(ip, last + 15 * MINUTE));
-    }
 
     #[test]
     fn boundary_and_exact_per_key_count() {

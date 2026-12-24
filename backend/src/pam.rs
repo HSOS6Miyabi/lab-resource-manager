@@ -178,6 +178,7 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/host/pam/auth", post(auth))
+        .route("/host/pam/login-protection", post(crate::login_protection::sync))
         .route("/host/pam/account", post(account))
         .route(
             "/host/pam/login-events",

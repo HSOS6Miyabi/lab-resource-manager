@@ -19,6 +19,7 @@ mod invitations;
 mod lab_admin;
 mod listing;
 mod log_window;
+mod login_protection;
 mod management;
 mod pam;
 mod posix_ids;
@@ -210,7 +211,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         svc.migrate().await?;
         svc
     };
+    let protection = login_protection::Protection::load(&pool).await
+        .map_err(|_| "无法读取登录防护策略")?;
     let s = App {
+        protection: Arc::new(std::sync::Mutex::new(protection)),
         pool,
         #[cfg(feature = "services")]
         svc,
@@ -307,6 +311,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/applications", post(accounts::apply))
         .route("/me", get(accounts::me).patch(accounts::profile))
         .route("/me/password", post(accounts::password))
+        .route("/admin/settings/login-protection", get(login_protection::get).put(login_protection::put))
+        .route("/admin/settings/login-protection/release", post(login_protection::release))
         .route("/admin/settings/password-policy", get(password_policy::read_global).put(password_policy::write_global))
         .route("/admin/users/{id}/password-policy", get(password_policy::read_user).put(password_policy::write_user))
         .route("/me/resources", get(listing::member_resources))
