@@ -58,7 +58,8 @@ identity_fixture="$work/live-ldaps/identity"
 install -d -m 0755 "$identity_fixture/tests" "$identity_fixture/fixtures"
 install -m 0444 "$root/identity/tests/live_directory.py" "$identity_fixture/tests/live_directory.py"
 install -m 0444 "$root/identity/fixtures/lab.example.ldif" "$identity_fixture/fixtures/lab.example.ldif"
-install -m 0444 "$root/identity/ldif_import.py" "$identity_fixture/ldif_import.py"
+install -d -m 0755 "$identity_fixture/tests/reference"
+install -m 0444 "$root/identity/tests/reference/ldif_import.py" "$identity_fixture/tests/reference/ldif_import.py"
 echo 'Verify isolated UID/GID provisioning over Unix socket and certificate-checked LDAPS'
 docker run --rm --pull=never --network=none --user=10001:10001 --read-only \
     --cap-drop=ALL --security-opt=no-new-privileges \

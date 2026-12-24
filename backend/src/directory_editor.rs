@@ -18,8 +18,7 @@ fn unavailable() -> Error {
 async fn ldap(req: Value) -> Result<Value, Error> {
     let data = serde_json::to_vec(&req).map_err(|_| Error::internal())?;
     let output = tokio::time::timeout(Duration::from_secs(12), async move {
-        let mut child = Command::new("/usr/bin/python3")
-            .args(["-IB", "/usr/local/lib/directory_editor.py"])
+        let mut child = Command::new("/usr/local/bin/lab-directory-editor")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

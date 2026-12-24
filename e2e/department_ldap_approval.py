@@ -44,7 +44,7 @@ def gate():
         serve_real_ldap(terminate)
 
 def serve_real_ldap(stop):
-    import ldap  # Production image's actual python-ldap; CA and private network only.
+    import ldap
     base = "dc=fixture,dc=invalid"
     root = "cn=fixture-root," + base
     editor = "cn=editor,dc=directory-editor"
@@ -305,6 +305,12 @@ def journey(work, project, image, ldap_image):
             "from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.stdin.read())",path),
             input=value,text=True,timeout=4,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
+    def directory_editor(request):
+        result = subprocess.run((*compose,"exec","-T","api","/usr/local/bin/lab-directory-editor"),
+            input=json.dumps(request),text=True,timeout=18,check=True,
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        return json.loads(result.stdout)
+
     restart(1636)
     assert call(alice,"GET","/me")["username"]=="lockadmina"
     assert call(bob,"GET","/me")["username"]=="lockadminb"
@@ -435,6 +441,35 @@ def journey(work, project, image, ldap_image):
     normal = client()
     assert call(normal,"POST","/auth/login",login)["id"]==member
     assert any(row["id"]==shared for row in call(normal,"GET","/me/resources")["items"])
+
+    uid = int(sql("SELECT uid_number FROM users WHERE username='locknew' AND directory_managed"))
+    directory_user = directory_editor({"kind":"user","op":"read","name":"locknew","number":uid})
+    assert directory_user["name"]=="locknew" and directory_user["revision"]
+    assert directory_user["fields"]["uidNumber"]==str(uid)
+    phone = "+1 202 555 0199"
+    assert directory_editor({"kind":"user","op":"write","name":"locknew","number":uid,
+        "revision":directory_user["revision"],"changes":{"telephoneNumber":phone}})=={"ok":True}
+    stale = directory_editor({"kind":"user","op":"write","name":"locknew","number":uid,
+        "revision":directory_user["revision"],"changes":{"title":"Stale synthetic value"}})
+    assert stale=={"error":"conflict"}, stale
+    directory_user = directory_editor({"kind":"user","op":"read","name":"locknew","number":uid})
+    assert directory_user["fields"]["telephoneNumber"]==phone
+    assert directory_user["fields"]["title"]==""
+    directory_group = directory_editor({"kind":"group","op":"read","name":"users","number":5210})
+    assert directory_group["fields"]["gidNumber"]=="5210"
+    assert directory_group["fields"]["sambaSID"]=="S-1-5-21-111-222-333-513"
+
+    locknewb_row = json.loads(sql("SELECT json_build_array(id,uid_number) FROM users "
+        "WHERE username='locknewb' AND directory_managed"))
+    locknewb_id, locknewb_uid = map(int,locknewb_row)
+    locknewb_directory = directory_editor({"kind":"user","op":"read","name":"locknewb",
+        "number":locknewb_uid})
+    admin_password = secrets.token_urlsafe(22)+"Aa9!"
+    assert call(root,"POST",f"/admin/users/{locknewb_id}/reset-password",
+        {"revision":locknewb_directory["revision"],"new_password":admin_password})["ok"]
+    call(client(),"POST","/auth/login",dict(username="locknewb",password=pw),status=401)
+    assert call(client(),"POST","/auth/login",dict(username="locknewb",password=admin_password))["id"]==locknewb_id
+
     changed = secrets.token_urlsafe(22)+"Aa9!"
     assert call(normal,"POST","/me/password",dict(current_password=pw,new_password=changed))["ok"]
     call(normal,"GET","/me",status=401)

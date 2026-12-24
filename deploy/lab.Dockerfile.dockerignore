@@ -39,7 +39,6 @@
 !frontend/public/**
 !deploy/
 !deploy/api-entrypoint.sh
-!deploy/directory_editor.py
 !deploy/render-ingress.sh
 !deploy/web-entrypoint.sh
 # Block accidental nested deployment materials even under an allowed source directory.
@@ -55,3 +54,6 @@
 **/dist/**
 **/artifacts
 **/artifacts/**
+**/*.py
+**/*.pyc
+**/__pycache__/**

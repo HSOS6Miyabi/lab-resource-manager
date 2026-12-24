@@ -1,7 +1,7 @@
 import asyncio,base64,contextlib,datetime,importlib.util,io,json,os,pathlib,stat,subprocess,sys,tempfile,time,types,unittest
 from unittest import mock
 ROOT=pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT));sys.path.insert(0,str(ROOT/'host'))
+sys.path.insert(0,str(ROOT/'tests'/'reference'))
 import ldif_import as m
 import lab_host as h
 RAW=(ROOT/'fixtures/lab.example.ldif').read_bytes()
@@ -55,7 +55,7 @@ class Migration(unittest.TestCase):
   with tempfile.TemporaryDirectory() as t:
    f=pathlib.Path(t)/'input';f.write_bytes(RAW);f.chmod(0o644)
    with self.assertRaises(m.Fault):m.read_private(f)
-   f.chmod(0o600);res=subprocess.run([sys.executable,str(ROOT/'ldif_import.py'),'preflight','--source',str(f),'--base',SUFFIX],capture_output=True)
+   f.chmod(0o600);res=subprocess.run([sys.executable,str(ROOT/'tests'/'reference'/'ldif_import.py'),'preflight','--source',str(f),'--base',SUFFIX],capture_output=True)
    self.assertEqual(res.returncode,0);self.assertNotIn(b'17EC',res.stdout+res.stderr);self.assertNotIn(b'ssha',res.stdout.lower());self.assertNotIn(b'alice',res.stdout)
  def test_ldap_wire_uses_atomic_tls_only(self):
   with tempfile.TemporaryDirectory() as d:
