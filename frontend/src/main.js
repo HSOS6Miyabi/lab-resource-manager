@@ -1,3 +1,4 @@
+import { termRecoveryLoginPage, wireTermRecovery } from "./term-recovery.js";
 import { userChanges } from "./user-form.js";
 import { directoryDialog } from "./directory-editor.js";
 import {globalPasswordPolicyEndpoint,userPasswordPolicyEndpoint,
@@ -245,6 +246,16 @@ async function render() {
     }
     if (initialized && path === "setup") {
       go("login");
+      return;
+    }
+    if (path === "account-term") {
+      if (needsPasswordRenewal(user)) {
+        mountPasswordRenewal();
+        return;
+      }
+      mountPage(termRecoveryLoginPage(authShell));
+      document.title = "账户到期续期 · 实验室资源中心";
+      wireTermRecovery({container:app, mount:mountPage, current:() => now === seq && location.hash === "#/account-term", go, wrap:authShell, signal:passkeySignal, wirePasskey:wireLoginPasskeys});
       return;
     }
     if (

@@ -24,8 +24,13 @@ async fn delete_batch(pool: &PgPool) -> Result<u64, sqlx::Error> {
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    let expired_term_sessions = sqlx::query(
+        "WITH expired AS (SELECT token_digest FROM portal_term_recovery_sessions WHERE expires_at<=now()
+                           ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED)
+         DELETE FROM portal_term_recovery_sessions s USING expired e WHERE s.token_digest=e.token_digest",
+    ).bind(BATCH_SIZE).execute(&mut *tx).await?.rows_affected();
     tx.commit().await?;
-    Ok(deleted.max(expired_passkey_flows))
+    Ok(deleted.max(expired_passkey_flows).max(expired_term_sessions))
 }
 
 pub fn start(pool: PgPool) {

@@ -87,6 +87,13 @@ CREATE OR REPLACE FUNCTION public.portal_password_policy_eval(
 $$;
 -- Do not treat absence from this local-only view as directory authorization.
 -- Directory-managed password status requires separately verified provider policy.
+CREATE OR REPLACE TRIGGER portal_term_recovery_password_policy_changed BEFORE UPDATE ON public.users
+FOR EACH ROW WHEN (
+  (OLD.password_force_change,OLD.password_age_override_days,OLD.password_last_changed_at,OLD.password_age_override_since)
+  IS DISTINCT FROM
+  (NEW.password_force_change,NEW.password_age_override_days,NEW.password_last_changed_at,NEW.password_age_override_since)
+) EXECUTE FUNCTION public.bump_term_recovery_epoch();
+
 CREATE OR REPLACE VIEW public.portal_local_password_status AS
  SELECT u.id,p.password_change_required,p.password_expires_at,p.password_change_reason
  FROM public.users u CROSS JOIN public.settings s

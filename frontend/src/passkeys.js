@@ -90,11 +90,12 @@ async function ceremony(prefix, payload, { signal, create = false, onOptions } =
     method: "POST", body: { flow_id, credential: publicCredential(credential, create) }, signal,
   });
 }
-export function wireLoginPasskeys(form, signal, onAuthenticated) {
+export function wireLoginPasskeys(form, signal, onAuthenticated, { termRecovery = false } = {}) {
   if (!form || !capable()) return;
   const anchor = form.querySelector(".form-actions");
   if (!anchor) return;
-  const control = button("使用通行密钥登录");
+  const control = button(termRecovery ? "使用通行密钥验证续期" : "使用通行密钥登录");
+  if (termRecovery) control.dataset.termPasskey = "";
   control.insertAdjacentHTML("afterbegin", '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="7" r="3.5"/><path d="M2 20v-2a6 6 0 0 1 10-4.5"/><circle cx="17.5" cy="11" r="3.5"/><path d="M17.5 14.5V21l2-1.5-1-1.5 1.5-1.5-2.5-2"/></svg>');
   const status = element("p", "", "muted");
   status.setAttribute("role", "status");
@@ -109,11 +110,11 @@ export function wireLoginPasskeys(form, signal, onAuthenticated) {
     event.stopPropagation();
   });
   control.addEventListener("click", async () => {
-    if (pending || signal.aborted) return;
+    if (pending || signal.aborted || (termRecovery && form.querySelector('button[type="submit"]:disabled'))) return;
     pending = control.disabled = true;
     message(status, "请在浏览器提示中使用通行密钥。");
     try {
-      const result = await ceremony("/auth/passkey", {}, { signal });
+      const result = await ceremony(termRecovery ? "/account-term/passkey" : "/auth/passkey", {}, { signal });
       if (!signal.aborted && form.isConnected) onAuthenticated(result);
     } catch (err) {
       if (!signal.aborted) message(status, errorText(err, "无法使用通行密钥，请重试或使用密码登录。"), true);
