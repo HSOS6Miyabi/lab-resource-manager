@@ -32,6 +32,29 @@ def post(action, body):
         conn.close()
 
 
+def login_panel(qr, username, host, url):
+    rows = qr.decode("ascii").splitlines()
+    # Each terminal cell covers two vertical QR modules.
+    rows.append(rows[-1])
+    steps = {
+        1: "实验室资源中心  /  SSH 登录",
+        3: username + "@" + host,
+        5: "1   手机扫码，或打开下方链接",
+        6: "    手机离屏幕远一些，",
+        7: "    让二维码完整出现在取景框内。",
+        10: "2   用上方账号登录资源中心",
+        13: "3   回到终端，按回车键继续",
+        16: "链接过期后，请重新连接 SSH",
+    }
+    lines = []
+    for i in range(0, len(rows) - 1, 2):
+        blocks = "".join(" ▀▄█"[(a == "#") + 2 * (b == "#")]
+                         for a, b in zip(rows[i][::2], rows[i + 1][::2]))
+        lines.append("  " + blocks + "   " + steps.get(i // 2, ""))
+    lines.extend(["", "  浏览器登录链接", url])
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
 def login(username, source):
     user = pwd.getpwnam(username)
     if user.pw_name != username or user.pw_uid < 1000 or user.pw_gid < 1:
@@ -55,15 +78,16 @@ def login(username, source):
     status, ticket = start(now)
     if status == 403 and abs(ticket - now) > 25:
         status, ticket = start(ticket)
-    if status != 200 or set(ticket) != {"state", "ticket"} or not all(
-            re.fullmatch("[A-Za-z0-9_-]{43}", v) for v in ticket.values()):
+    if (status != 200 or set(ticket) != {"state", "ticket"} or
+            not re.fullmatch("[A-Za-z0-9_-]{32}|[A-Za-z0-9_-]{43}", ticket["state"]) or
+            not re.fullmatch("[A-Za-z0-9_-]{43}", ticket["ticket"])):
         return False
     url = "https://" + ISSUER + PATH + ticket["state"]
     # Alphanumeric QR encoding keeps the symbol within an 80-column SSH terminal.
     qr_url = "HTTPS://" + ISSUER.upper() + PATH + ticket["state"]
     qr = subprocess.check_output(["/usr/bin/qrencode", "-t", "ASCIIi", "-m", "3"],
                                  input=qr_url.encode(), timeout=3)
-    sys.stdout.buffer.write(qr + url.encode() + b"\n")
+    sys.stdout.buffer.write(login_panel(qr, username, host, url))
     sys.stdout.buffer.flush()
     deadline = time.monotonic() + 90
     if sys.stdin.buffer.readline(2) != b"\n":

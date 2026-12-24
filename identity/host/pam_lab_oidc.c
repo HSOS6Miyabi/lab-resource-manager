@@ -14,14 +14,15 @@
 #define CLIENT "/usr/local/libexec/lab-ssh-oidc.py"
 
 static int converse(pam_handle_t *pamh, FILE *io) {
-    char line[512], *reply = NULL;
+    char line[512], display[8192] = {0}, *reply = NULL;
+    size_t used = 0;
     for (int i = 0; i < 64 && fgets(line, sizeof line, io); i++) {
         char *end = strchr(line, '\n');
         if (!end) return 0;
         *end = 0;
         if (!strncmp(line, "https://", 8)) {
             int result = pam_prompt(pamh, PAM_PROMPT_ECHO_OFF, &reply,
-                "%s\nSSH OIDC: Enter to wait for sign-in, or type skip to leave OIDC: ", line);
+                "\n%s%s\n\n  [Enter] 等待登录完成    [Ctrl+C] 取消连接    请勿输入密码\n  > ", display, line);
             int proceed = result == PAM_SUCCESS && reply && !*reply;
             if (reply) {
                 explicit_bzero(reply, strlen(reply));
@@ -29,7 +30,11 @@ static int converse(pam_handle_t *pamh, FILE *io) {
             }
             return proceed && send(fileno(io), "\n", 1, MSG_NOSIGNAL) == 1;
         }
-        if (pam_info(pamh, "%s", line) != PAM_SUCCESS) return 0;
+        size_t n = end - line;
+        if (used + n + 2 > sizeof display) return 0;
+        memcpy(display + used, line, n);
+        used += n;
+        display[used++] = '\n';
     }
     return 0;
 }

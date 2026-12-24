@@ -8,6 +8,13 @@ from unittest.mock import patch
 client = runpy.run_path(str(Path(__file__).parents[1] / "host/lab-ssh-oidc.py"))
 user = SimpleNamespace(pw_name="alice", pw_uid=1001, pw_gid=1002)
 
+panel = client["login_panel"]((b"##    ##\n" + b"  ######\n") * 19 + b"########\n",
+                               "alice", "IN13", "https://example.org/login").decode()
+assert panel.startswith("  ▀▄▄█")
+assert "手机离屏幕远一些" in panel and "alice@IN13" in panel
+assert "按回车键继续" in panel and panel.endswith("\nhttps://example.org/login\n")
+assert "#" not in panel
+
 
 def attempt(reply, result, local="", skew=False):
     posts = []

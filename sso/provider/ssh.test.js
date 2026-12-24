@@ -113,6 +113,7 @@ test("SSH OIDC binds the terminal and requires fresh authentication", async (t) 
       403,
     );
     const ticket = await (await post("start", proof)).json();
+    assert.equal(ticket.state.length, 32);
     assert.equal((await post("start", proof)).status, 403);
     assert.equal((await post("poll", ticket)).status, 202);
     assert.equal(
@@ -121,6 +122,17 @@ test("SSH OIDC binds the terminal and requires fresh authentication", async (t) 
     );
     cookies.set("lab_session", "old");
     let url = issuer + "/ssh/" + ticket.state;
+    const link = url;
+    assert.equal((await request(link, { method: "HEAD" })).status, 200);
+    let preview = link;
+    for (let j = 0; j < 6 && !preview.includes("#/login?"); j++) {
+      const page = await request(preview);
+      assert.ok(page.headers.has("location"));
+      preview = page.headers.get("location");
+    }
+    assert.match(preview, /#\/login\?/);
+    cookies.clear();
+    cookies.set("lab_session", "old");
     username = mode === "other" ? "bob" : "alice";
     for (let i = 0; i < 14; i++) {
       const res = await request(url);
@@ -144,6 +156,9 @@ test("SSH OIDC binds the terminal and requires fresh authentication", async (t) 
       (await post("poll", ticket)).status,
       mode === "ok" ? 200 : 202,
     );
-    if (mode === "ok") assert.equal((await post("poll", ticket)).status, 410);
+    if (mode === "ok") {
+      assert.equal((await post("poll", ticket)).status, 410);
+      assert.equal((await request(link)).status, 410);
+    }
   }
 });

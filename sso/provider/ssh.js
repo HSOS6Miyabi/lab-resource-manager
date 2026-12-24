@@ -51,6 +51,7 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
   const base = new URL(issuer).pathname + "/ssh";
   const redirect = issuer + "/ssh/callback";
   const sessions = new Map(),
+    attempts = new Map(),
     used = new Map();
   const secret = random();
   const key = createPublicKey({ key: jwk, format: "jwk" });
@@ -65,13 +66,14 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
   function prune() {
     for (const [k, v] of sessions)
       if (v.until <= Date.now()) sessions.delete(k);
+    for (const [k, v] of attempts)
+      if (v.session.done || v.session.until <= Date.now()) attempts.delete(k);
     for (const [k, v] of used) if (v <= Date.now()) used.delete(k);
   }
   function bound(req, state) {
     prune();
-    const s = sessions.get(state);
-    if (s && !s.done && cookie(req, "__Host-labssh") === s.browser && s.browser)
-      return s;
+    const s = attempts.get(state);
+    if (s && cookie(req, "__Host-labssh-" + state) === s.browser) return s;
   }
   function install(app) {
     app.post(base + "/start", express.json({ limit: "3kb" }), (req, res) => {
@@ -105,7 +107,7 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
         return res.sendStatus(403);
       if (sessions.size >= 512 || used.size >= 2048) return res.sendStatus(429);
       used.set(nonce, Date.now() + 65000);
-      const state = random(),
+      const state = randomBytes(24).toString("base64url"),
         ticket = random();
       sessions.set(state, {
         host,
@@ -114,6 +116,7 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
         gid,
         ip,
         ticket,
+        browsers: new Set(),
         until: Date.now() + lifetime,
       });
       res.json({ state, ticket });
@@ -159,26 +162,43 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
         !bound(req, state)
       )
         return res.sendStatus(403);
-      s.done = true;
-      res.clearCookie("__Host-labssh", { secure: true, path: "/" });
-      res.type("text").send("SSH 身份验证成功，请返回终端。");
+      s.session.done = true;
+      res.clearCookie("__Host-labssh-" + state, { secure: true, path: "/" });
+      res
+        .type("text")
+        .send("SSH 身份验证成功。请回到终端，若仍显示登录提示，请按回车键。");
     });
     app.get(base + "/:state", (req, res) => {
       prune();
-      const { state } = req.params,
-        s = sessions.get(state);
-      if (!s || s.done || s.browser)
-        return res.status(410).send("链接已打开或过期，请重新连接 SSH。");
-      s.browser = random();
-      s.verifier = random();
-      s.nonce = random();
-      s.previous = digest(cookie(req, "lab_session") || "");
-      res.cookie("__Host-labssh", s.browser, {
+      const session = sessions.get(req.params.state);
+      if (!session || session.done)
+        return res
+          .status(410)
+          .send("本次登录已结束或链接已过期，请重新连接 SSH。");
+      if (req.method === "HEAD") return res.status(200).end();
+      // A scanner may follow redirects before handing the link to a browser.
+      // Only a validated callback completes the shared terminal request.
+      const state = random();
+      const s = {
+        session,
+        browser: random(),
+        verifier: random(),
+        nonce: random(),
+        previous: digest(cookie(req, "lab_session") || ""),
+      };
+      if (session.browsers.size >= 16) {
+        const oldest = session.browsers.values().next().value;
+        attempts.delete(oldest);
+        session.browsers.delete(oldest);
+      }
+      session.browsers.add(state);
+      attempts.set(state, s);
+      res.cookie("__Host-labssh-" + state, s.browser, {
         secure: true,
         httpOnly: true,
         path: "/",
         sameSite: "lax",
-        maxAge: lifetime,
+        maxAge: session.until - Date.now(),
       });
       res.redirect(
         303,
@@ -212,7 +232,8 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
       s.started = true;
       await login(res, {
         interaction: i.uid,
-        ssh: s.username + "@" + s.host + " (" + s.ip + ")",
+        ssh:
+          s.session.username + "@" + s.session.host + " (" + s.session.ip + ")",
       });
       return;
     }
@@ -223,9 +244,9 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
       !u ||
       u.verification_required ||
       u.password_change_required ||
-      u.username !== s.username ||
-      String(u.uid_number) !== s.uid ||
-      String(u.gid_number) !== s.gid ||
+      u.username !== s.session.username ||
+      String(u.uid_number) !== s.session.uid ||
+      String(u.gid_number) !== s.session.gid ||
       u.state !== "active"
     )
       return;
@@ -234,8 +255,8 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
   }
   function account(sub) {
     prune();
-    const s = sessions.get(sub?.slice(4));
-    if (s && s.subject === sub && !s.done)
+    const s = attempts.get(sub?.slice(4));
+    if (s && s.subject === sub && !s.session.done)
       return { accountId: sub, claims: async () => ({ sub }) };
   }
   return { install, client, interact, account };
