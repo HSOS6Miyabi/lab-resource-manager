@@ -88,6 +88,7 @@ jobs:
               cargo check --release --locked --offline --manifest-path backend/Cargo.toml --all-features
               cargo check --release --locked --offline --manifest-path backend/Cargo.toml --no-default-features
               cargo check --release --locked --offline --manifest-path backend/Cargo.toml --no-default-features --features services
+              cargo test --bin lab-resource-manager --release --locked --offline --manifest-path backend/Cargo.toml passkeys::suggested_name_tests::term_recovery_
               cargo test --lib --release --locked --offline --manifest-path services/Cargo.toml
             '
 
@@ -103,6 +104,16 @@ jobs:
           export CHROMIUM_BIN="$(command -v google-chrome || command -v chromium)"
           test -x "$CHROMIUM_BIN"
           node tests/avatar-policy-browser.mjs
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            node tests/term-recovery-browser.mjs
+          fi
+
+      - name: Verify account-term passkeys over native HTTPS and TimescaleDB
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          TESTED_IMAGE_ID: ${{ steps.image.outputs.id }}
+        run: bash e2e/term_passkey_ci.sh
 
       - name: Smoke-test this image through the deployment and portal
         shell: bash

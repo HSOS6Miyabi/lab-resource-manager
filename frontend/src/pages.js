@@ -306,6 +306,7 @@ export async function authPage(path, token, suggestions = {}, verification = {})
       ) +
       '<div class="auth-foot">' +
       link("forgot", "忘记密码", "ghost") +
+      link("account-term", "账户到期续期", "ghost") +
       "</div>",
   );
 }

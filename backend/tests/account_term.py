@@ -105,6 +105,41 @@ def acceptance(root, token):
         sql(f"UPDATE users SET expires_on=CURRENT_DATE-1 WHERE id={uid}")
         m.call("GET", "/me", code=401)
         assert not hostlist()
+
+        # Recovery has a distinct cookie/table and never creates a portal session.
+        # This fixture is disposable, including the explicitly verified member.
+        sql(f"UPDATE users SET email_verified=true WHERE id={uid}")
+        fresh = Client(root)
+        fresh.call("POST", "/auth/login", dict(username="termmember", password=pw), 401)
+        fresh.call("GET", "/account-term/status", code=401)
+        fresh.call("POST", "/account-term/login",
+                   dict(username="termmember", password="invalid synthetic input"), 401)
+        before = sql(f"SELECT count(*) FROM sessions WHERE user_id={uid}")
+        recovery = Client(root)
+        login = recovery.call("POST", "/account-term/login",
+                                    dict(username="termmember", password=pw))
+        assert login == {"expires_on": date(-1), "status": "expired"}
+        assert recovery.call("GET", "/account-term/status") == login
+        assert sql(f"SELECT count(*) FROM sessions WHERE user_id={uid}") == before
+        assert sql(f"SELECT count(*) FROM portal_term_recovery_sessions WHERE user_id={uid}") == "1"
+        m.call("GET", "/account-term/status", code=401)
+        for payload in ["/me", "/me/resources", "/me/applications", "/me/ssh-keys", "/admin/users"]:
+            recovery.call("GET", payload, code=401)
+        assert not hostlist()
+        recovery.call("POST", "/account-term/renew", {**form, "expires_on": date(20)}, 422)
+        accepted = recovery.call("POST", "/account-term/renew", {"reason": "Synthetic renewal", "expires_on": date(20)})
+        assert accepted["status"] == "pending"
+        assert sql(f"SELECT expires_on::text FROM users WHERE id={uid}") == date(-1)
+        recovery.call("POST", "/account-term/logout", {})
+        recovery.call("GET", "/account-term/status", code=401)
+        assert sql(f"SELECT count(*) FROM portal_term_recovery_sessions WHERE user_id={uid}") == "0"
+        recovery.call("POST", "/account-term/login", dict(username="termmember", password=pw))
+        sql(f"UPDATE users SET state='disabled' WHERE id={uid}")
+        recovery.call("GET", "/account-term/status", code=401)
+        fresh.call("POST", "/account-term/login", dict(username="termmember", password=pw), 401)
+        sql(f"UPDATE users SET state='active' WHERE id={uid}")
+        recovery.call("GET", "/account-term/status", code=401)
+
         a.call("PATCH", path, {"expires_on": None})
         assert m.call("GET", "/me")["expires_on"] is None and hostlist() == {"termmember"}
         print("PASS: PATCH omitted/null/date; authority and finite renewal guard; expired session and host grant denied.")

@@ -55,6 +55,15 @@ CREATE INDEX IF NOT EXISTS ssh_keys_by_user ON ssh_keys(user_id,id);
 
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS auth_epoch BIGINT NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS portal_term_recovery_sessions(
+    token_digest BYTEA PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    site_key TEXT NOT NULL, auth_epoch BIGINT NOT NULL, expires_at TIMESTAMPTZ NOT NULL,
+    UNIQUE(user_id, site_key)
+);
+CREATE INDEX IF NOT EXISTS portal_term_recovery_sessions_expires_idx ON portal_term_recovery_sessions(expires_at);
+-- A prior lease without a captured version is not accepted.
+ALTER TABLE portal_term_recovery_sessions ADD COLUMN IF NOT EXISTS term_recovery_epoch BIGINT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS term_recovery_epoch BIGINT NOT NULL DEFAULT 0;
 CREATE OR REPLACE FUNCTION bump_credential_version() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
  IF OLD.password_hash IS DISTINCT FROM NEW.password_hash OR OLD.state IS DISTINCT FROM NEW.state THEN
   NEW.auth_epoch=GREATEST(NEW.auth_epoch,OLD.auth_epoch+1);
@@ -330,3 +339,18 @@ CREATE OR REPLACE TRIGGER directory_link_group AFTER UPDATE OF name,description
  ON resource_groups FOR EACH ROW EXECUTE FUNCTION enqueue_directory_link();
 CREATE OR REPLACE TRIGGER directory_link_import AFTER INSERT OR UPDATE OF group_id,gid_number
  ON directory_group_imports FOR EACH ROW EXECUTE FUNCTION enqueue_directory_link();
+
+-- Only recovery sessions recognize this version; leave auth_epoch semantics untouched.
+CREATE OR REPLACE FUNCTION public.bump_term_recovery_epoch()
+RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,public AS $$
+BEGIN
+  NEW.term_recovery_epoch := GREATEST(NEW.term_recovery_epoch, OLD.term_recovery_epoch + 1);
+  RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER portal_term_recovery_identity_changed BEFORE UPDATE ON public.users
+FOR EACH ROW WHEN (
+  (OLD.expires_on,OLD.state,OLD.username,OLD.email,OLD.email_verified,OLD.require_verified_email,
+   OLD.password_hash,OLD.migrated,OLD.directory_managed) IS DISTINCT FROM
+  (NEW.expires_on,NEW.state,NEW.username,NEW.email,NEW.email_verified,NEW.require_verified_email,
+   NEW.password_hash,NEW.migrated,NEW.directory_managed)
+) EXECUTE FUNCTION public.bump_term_recovery_epoch();

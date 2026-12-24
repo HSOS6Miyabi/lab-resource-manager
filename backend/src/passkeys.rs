@@ -16,6 +16,33 @@ const LIMIT: i64 = 20;
 const BODY_LIMIT: usize = 64 * 1024;
 const REGISTER: &str = "register";
 const LOGIN: &str = "login";
+
+#[derive(Clone, Copy)]
+enum LoginPurpose {
+    Portal,
+    TermRecovery,
+}
+
+impl LoginPurpose {
+    fn restricted(self) -> bool {
+        matches!(self, Self::TermRecovery)
+    }
+
+    fn binding(self, token: &str) -> Vec<u8> {
+        match self {
+            Self::Portal => digest(token),
+            Self::TermRecovery => digest(&format!("account-term-passkey:{token}")),
+        }
+    }
+
+    fn browser_cookie(self, site: &Site) -> String {
+        let base = browser_name(site);
+        match self {
+            Self::Portal => base,
+            Self::TermRecovery => format!("{base}_term"),
+        }
+    }
+}
 type H = Result<Response, Error>;
 
 #[derive(Deserialize)]
@@ -336,6 +363,7 @@ async fn take_flow(
     .ok_or_else(cannot_verify)
 }
 async fn begin_login(
+    Extension(purpose): Extension<LoginPurpose>,
     State(app): State<App>,
     Extension(site): Extension<Site>,
     ConnectInfo(ip): ConnectInfo<SocketAddr>,
@@ -354,7 +382,7 @@ async fn begin_login(
         .map_err(|_| Error::internal())?;
     options.mediation = None;
     let flow_id = token();
-    let browser = browser_name(&site);
+    let browser = purpose.browser_cookie(&site);
     let bound = cookie_token(&headers, &browser)
         .filter(|s| valid_token(s))
         .map(str::to_owned)
@@ -362,7 +390,7 @@ async fn begin_login(
     save_flow(
         &app,
         &flow_id,
-        &digest(&bound),
+        &purpose.binding(&bound),
         LOGIN,
         &site,
         &rp,
@@ -388,6 +416,7 @@ async fn begin_login(
     Ok(res)
 }
 async fn finish_login(
+    Extension(purpose): Extension<LoginPurpose>,
     State(app): State<App>,
     Extension(site): Extension<Site>,
     ConnectInfo(ip): ConnectInfo<SocketAddr>,
@@ -400,12 +429,12 @@ async fn finish_login(
         flow_id,
         credential,
     } = json_body(input)?;
-    let browser = browser_name(&site);
+    let browser = purpose.browser_cookie(&site);
     let bound = cookie_token(&headers, &browser)
         .filter(|s| valid_token(s))
         .ok_or_else(cannot_verify)?;
     let (owner, _, state, hint) =
-        take_flow(&app, &flow_id, &digest(bound), LOGIN, &site, &rp, None).await?;
+        take_flow(&app, &flow_id, &purpose.binding(bound), LOGIN, &site, &rp, None).await?;
     if owner.is_some() {
         return Err(cannot_verify());
     }
@@ -415,16 +444,17 @@ async fn finish_login(
         .identify_discoverable_authentication(&credential)
         .map_err(|_| cannot_verify())?;
     let mut tx = app.pool.begin().await?;
-    let (id, epoch) = sqlx::query_as::<_, (i64,i64)>(
-        "SELECT u.id,u.auth_epoch FROM portal_passkey_handle h
+    let (id, epoch, term_epoch) = sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT u.id,u.auth_epoch,u.term_recovery_epoch FROM portal_passkey_handle h
          JOIN users u ON u.id=h.user_id
          WHERE h.rp_id=$1 AND h.user_handle=$2 AND ($3::text IS NULL OR u.username=$3)
-           AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)
+           AND u.state='active' AND ($4 OR u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)
          FOR UPDATE OF u",
     )
     .bind(&rp)
     .bind(handle.to_string())
     .bind(hint)
+    .bind(purpose.restricted())
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(cannot_verify)?;
@@ -453,6 +483,20 @@ async fn finish_login(
     if key.update_credential(&proof).is_none() {
         return Err(cannot_verify());
     }
+    sqlx::query("UPDATE portal_passkey SET credential=$1,last_used_at=clock_timestamp(),verified_counter=greatest(verified_counter,$5)
+      WHERE user_id=$2 AND rp_id=$3 AND credential_id=$4")
+        .bind(serde_json::to_value(key).map_err(|_|Error::internal())?).bind(id).bind(&rp).bind(raw_id).bind(observed)
+        .execute(&mut *tx).await?;
+    if purpose.restricted() {
+        let (expiry, value) =
+            accounts::issue_term_session(
+                &mut tx, &site, id, epoch, term_epoch, accounts::TermIdentityProof::Passkey,
+            ).await?;
+        tx.commit().await?;
+        return Ok(accounts::term_response(
+            &site, json!({"expires_on": expiry, "status": "expired"}), Some(&value),
+        ));
+    }
     let t = token();
     let pin = digest(&t);
     sqlx::query(
@@ -471,10 +515,6 @@ async fn finish_login(
     .bind(epoch)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("UPDATE portal_passkey SET credential=$1,last_used_at=clock_timestamp(),verified_counter=greatest(verified_counter,$5)
-      WHERE user_id=$2 AND rp_id=$3 AND credential_id=$4")
-        .bind(serde_json::to_value(key).map_err(|_|Error::internal())?).bind(id).bind(&rp).bind(raw_id).bind(observed)
-        .execute(&mut *tx).await?;
     let user = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(p)||COALESCE((SELECT to_jsonb(pw)-'id' FROM portal_local_password_status pw WHERE pw.id=p.id),jsonb_build_object('password_change_required',false,'password_expires_at',NULL,'password_change_reason',NULL)) FROM public_users p WHERE id=$1")
         .bind(id)
         .fetch_one(&mut *tx)
@@ -713,6 +753,13 @@ async fn remove(
         .bind(&rp)
         .execute(&mut *tx)
         .await?;
+    // Revocation must also invalidate existing continuation sessions. This is
+    // conservative: it revokes this user's password-created term sessions too.
+    // The existing locked_user lock serializes issuance and deletion.
+    sqlx::query("DELETE FROM portal_term_recovery_sessions WHERE user_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     audit(&mut tx, Some(id), "auth.passkey.delete", key).await?;
     tx.commit().await?;
     Ok(ok())
@@ -720,8 +767,10 @@ async fn remove(
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/auth/passkey/options", post(begin_login))
-        .route("/auth/passkey/verify", post(finish_login))
+        .route("/auth/passkey/options", post(begin_login).layer(Extension(LoginPurpose::Portal)))
+        .route("/auth/passkey/verify", post(finish_login).layer(Extension(LoginPurpose::Portal)))
+        .route("/account-term/passkey/options", post(begin_login).layer(Extension(LoginPurpose::TermRecovery)))
+        .route("/account-term/passkey/verify", post(finish_login).layer(Extension(LoginPurpose::TermRecovery)))
         .route("/me/passkeys", get(list))
         .route("/me/passkeys/register/options", post(begin_register))
         .route("/me/passkeys/register/verify", post(finish_register))
@@ -769,6 +818,45 @@ mod suggested_name_tests {
         ] {
             assert_eq!(suggested_name(&headers), "此设备的通行密钥");
         }
+    }
+
+    #[test]
+    fn term_recovery_ceremonies_cannot_share_normal_browser_binding() {
+        for token in ["a", "test-only-longer-browser-token"] {
+            assert_eq!(LoginPurpose::Portal.binding(token), digest(token));
+            assert_ne!(LoginPurpose::Portal.binding(token), LoginPurpose::TermRecovery.binding(token));
+        }
+        assert!(!LoginPurpose::Portal.restricted());
+        assert!(LoginPurpose::TermRecovery.restricted());
+    }
+
+    #[test]
+    fn term_recovery_requires_exact_https_and_issues_only_the_scoped_cookie() {
+        let origin = "https://localhost:18443";
+        for base in ["/", "/fixture/lab"] {
+            let sites = crate::sites::Sites::config(origin, base, "[]", true).unwrap();
+            let site = sites.primary();
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ORIGIN, origin.parse().unwrap());
+            assert_eq!(require_site(site, Some(&headers)).unwrap().0, "localhost");
+            headers.append(header::ORIGIN, origin.parse().unwrap());
+            assert!(require_site(site, Some(&headers)).is_err());
+            headers.insert(header::ORIGIN, "https://localhost:18444".parse().unwrap());
+            assert!(require_site(site, Some(&headers)).is_err());
+
+            let resp = accounts::term_response(site, json!({"status":"expired"}), Some("fixture"));
+            assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+            let mut issued = resp.headers().get_all(header::SET_COOKIE).iter();
+            let cookie = issued.next().unwrap().to_str().unwrap();
+            assert!(issued.next().is_none());
+            assert!(cookie.starts_with(&format!("{}_term=fixture;", site.cookie_name())));
+            assert!(cookie.contains(&format!("; Path={}api/v1/account-term;", site.cookie_path())));
+            for attribute in ["; Max-Age=900", "; SameSite=Strict", "; HttpOnly", "; Secure"] {
+                assert!(cookie.contains(attribute));
+            }
+        }
+        let plain = crate::sites::Sites::config("http://localhost:18443", "/", "[]", false).unwrap();
+        assert!(require_site(plain.primary(), None).is_err());
     }
 
     #[test]
