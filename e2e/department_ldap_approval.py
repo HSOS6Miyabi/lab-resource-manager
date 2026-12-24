@@ -127,6 +127,7 @@ def serve_real_ldap(stop):
                     ])
                     admin.unbind_s()
                     Path("/tmp/ppolicy-force-reset-done").touch()
+                    stop.wait(120)
                     break
         finally:
             if child.poll() is None:
@@ -186,10 +187,11 @@ def journey(work, project, image, ldap_image):
         return urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
-    def call(agent, method, path, body=None, status=200):
+    def call(agent, method, path, body=None, status=200, *, key=None):
         request = urllib.request.Request(origin+"/api/v1"+path, method=method,
                     data=None if body is None else json.dumps(body).encode(), headers={
                         "Origin":origin, "Content-Type":"application/json",
+                        **({"Authorization":"Bearer "+key} if key else {}),
                     })
         try:
             with agent.open(request, timeout=18) as res:
@@ -413,7 +415,11 @@ def journey(work, project, image, ldap_image):
     future = (dt.datetime.now(dt.timezone.utc).date()+dt.timedelta(days=30)).isoformat()
     request = call(restricted,"POST","/account-term/renew",dict(expires_on=future,reason="Directory renewal"))
     assert request["status"]=="pending"
-    assert call(alice,"POST",f"/admin/applications/{request['id']}/approve",dict(expires_on=future))["ok"]
+    keys = [call(actor,"POST","/me/api-keys",dict(name="Synthetic renewal",days=1,
+            scopes=["applications","approve"])) for actor in (alice,bob)]
+    payload = dict(id=request["id"], expires_on=future)
+    call(client(),"POST","/automation/approve",payload,status=404,key=keys[1]["key"])
+    assert call(client(),"POST","/automation/approve",payload,key=keys[0]["key"])["ok"]
     call(restricted,"GET","/account-term/status",status=401)
     normal = client()
     assert call(normal,"POST","/auth/login",login)["id"]==member
