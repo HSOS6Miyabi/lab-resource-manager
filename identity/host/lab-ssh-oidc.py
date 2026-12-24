@@ -1,5 +1,6 @@
 """SSH terminal client. Called only by the sshd PAM conversation module."""
 import base64
+from email.utils import parsedate_to_datetime
 import http.client
 import ipaddress
 import json
@@ -22,6 +23,8 @@ def post(action, body):
         conn.request("POST", PATH + action, json.dumps(body),
                      {"Content-Type": "application/json"})
         res = conn.getresponse()
+        if action == "start" and res.status == 403 and res.getheader("Date"):
+            return 403, int(parsedate_to_datetime(res.getheader("Date")).timestamp())
         if res.status not in (200, 202):
             raise ValueError("SSH request unavailable")
         return res.status, json.loads(res.read(2048).decode("utf8"))
@@ -38,20 +41,28 @@ def login(username, source):
                line.split(":")[2] == str(user.pw_uid) for line in local):
             return False
     host = socket.gethostname().split(".")[0]
-    message = "|".join([host, username, str(user.pw_uid), str(user.pw_gid),
-                        str(ipaddress.ip_address(source)), str(int(time.time())),
-                        os.urandom(32).hex()])
-    proof = subprocess.check_output(
-        ["/usr/bin/openssl", "dgst", "-sha256", "-sign", KEY],
-        input=message.encode("ascii"), timeout=3)
-    status, ticket = post("start", {"message": message,
-                                  "signature": base64.b64encode(proof).decode()})
+    def start(timestamp):
+        message = "|".join([host, username, str(user.pw_uid), str(user.pw_gid),
+                            str(ipaddress.ip_address(source)), str(timestamp),
+                            os.urandom(32).hex()])
+        proof = subprocess.check_output(
+            ["/usr/bin/openssl", "dgst", "-sha256", "-sign", KEY],
+            input=message.encode("ascii"), timeout=3)
+        return post("start", {"message": message,
+                              "signature": base64.b64encode(proof).decode()})
+
+    now = int(time.time())
+    status, ticket = start(now)
+    if status == 403 and abs(ticket - now) > 25:
+        status, ticket = start(ticket)
     if status != 200 or set(ticket) != {"state", "ticket"} or not all(
             re.fullmatch("[A-Za-z0-9_-]{43}", v) for v in ticket.values()):
         return False
     url = "https://" + ISSUER + PATH + ticket["state"]
-    qr = subprocess.check_output(["/usr/bin/qrencode", "-t", "UTF8", "-m", "4"],
-                                 input=url.encode(), timeout=3)
+    # Alphanumeric QR encoding keeps the symbol within an 80-column SSH terminal.
+    qr_url = "HTTPS://" + ISSUER.upper() + PATH + ticket["state"]
+    qr = subprocess.check_output(["/usr/bin/qrencode", "-t", "ASCIIi", "-m", "3"],
+                                 input=qr_url.encode(), timeout=3)
     sys.stdout.buffer.write(qr + url.encode() + b"\n")
     sys.stdout.buffer.flush()
     deadline = time.monotonic() + 90
