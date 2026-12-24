@@ -228,6 +228,9 @@ impl ServiceState {
         sqlx::query("INSERT INTO service_settings(name,sealed) VALUES ($1,$2) ON CONFLICT(name) DO UPDATE SET sealed=excluded.sealed").bind(k).bind(self.seal(k,v)?).execute(&self.pool).await.map_err(db)?;
         Ok(())
     }
+    pub async fn email_verification_ready(&self) -> crate::Result<bool> {
+        Ok(self.prefs().await?.email_verification && self.setting::<SmtpConfig>("smtp").await?.is_some())
+    }
     async fn prefs(&self) -> crate::Result<NotificationPrefs> {
         Ok(self.setting("notifications").await?.unwrap_or_default())
     }

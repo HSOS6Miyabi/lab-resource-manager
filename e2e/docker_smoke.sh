@@ -158,8 +158,15 @@ print("PASS: real isolated PostgreSQL avatar policy default, all three persisten
 
 if sys.argv[3]:
     capture=sys.argv[3]
+    try:
+        api("/admin/settings",{"invite_email_policy":"required"},method="PATCH")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 422
+    else:
+        raise AssertionError("Required email verification needs SMTP")
     api("/admin/settings/smtp",{"host":"127.0.0.1","port":32187,"mode":"local_capture","from":"lab@example.invalid"},method="PUT")
     api("/admin/settings/notifications",{"email_verification":True},method="PUT")
+    api("/admin/settings",{"invite_email_policy":"required"},method="PATCH")
     def captured_mail():
         message = subprocess.check_output(["docker","exec",capture,"/usr/local/bin/node","-e",
             "fetch('http://127.0.0.1:32188/next').then(async r=>{if(!r.ok) throw Error('synthetic mail missing'); process.stdout.write(await r.text())}).catch(()=>process.exit(2))"],timeout=8)

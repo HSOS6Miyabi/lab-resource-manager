@@ -239,6 +239,16 @@ function showEmailVerification(signal) {
     button("check-verification", "检查验证状态", "secondary")
   ));
   const account = user;
+  const unavailable = () => {
+    if (signal.aborted) return;
+    const status = app.querySelector("[data-verification-status]");
+    if (status) status.textContent = "系统尚未启用验证邮件。请联系管理员开通邮件服务或核实你的邮箱。";
+    app.querySelector('form[data-f="change-email"] button[type="submit"]')?.setAttribute("disabled", "");
+  };
+  api("/public/mail-capabilities").then(
+    (r) => { if (r.email_verification === false) unavailable(); },
+    (e) => { if (e.status === 404) unavailable(); },
+  );
   let checking = false;
   const check = async () => {
     if (checking || signal.aborted || document.hidden) return;
