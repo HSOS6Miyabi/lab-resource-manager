@@ -34,7 +34,7 @@ export async function realTermPasskeyLifecycle(f) {
         body:body===undefined?undefined:JSON.stringify(body)});
       return {code:r.status,body:await r.json()};
     },{prefix,path,body,method});
-    const ceremony=(path,body,create=false)=>page.evaluate(async({prefix,path,body,create})=>{
+    const ceremony=(path,body,create=false,remember=false)=>page.evaluate(async({prefix,path,body,create,remember})=>{
       const post=(s,b)=>fetch(prefix+'/api/v1'+path+s,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
       const r=await post('/options',body);
       if(!r.ok) throw new Error('Unexpected options HTTP '+r.status);
@@ -45,9 +45,9 @@ export async function realTermPasskeyLifecycle(f) {
       const signal=AbortSignal.timeout(12000);
       const key=create?await navigator.credentials.create({publicKey:options,signal}):
         await navigator.credentials.get({publicKey:options,signal});
-      const response=await post('/verify',{flow_id,credential:key.toJSON()});
+      const response=await post('/verify',{flow_id,credential:key.toJSON(),...(remember?{remember_me:true}:{})});
       return {code:response.status,body:await response.json()};
-    },{prefix,path,body,create});
+    },{prefix,path,body,create,remember});
     return {ctx,request,ceremony};
   }
   const login={username,password};
@@ -72,7 +72,14 @@ export async function realTermPasskeyLifecycle(f) {
     // Separate normal session, genuine authentication with the surviving credential.
     f.stage('surviving-key');
     await primary.ctx.clearCookies();
-    assert.equal((await primary.ceremony('/auth/passkey',{username})).code,200);
+    for (const [remember,seconds] of [[false,43200],[true,2592000]]) {
+      assert.equal((await primary.ceremony('/auth/passkey',{username},false,remember)).code,200);
+      const cookies=await primary.ctx.cookies();
+      const session=cookies.find(c=>c.name.startsWith('lab_session') && c.expires>Date.now()/1000+3600);
+      assert.ok(session?.secure && session.httpOnly && Math.abs(session.expires-Date.now()/1000-seconds)<30);
+      assert.equal((await primary.request('/me')).code,200);
+      if (!remember) assert.equal((await primary.request('/auth/logout',{})).code,200);
+    }
     assert.equal((await ordinary.request('/auth/login',login)).code,200);
     assert.equal((await ordinary.request('/me')).code,200);
     await old.ctx.close();await ordinary.ctx.close();

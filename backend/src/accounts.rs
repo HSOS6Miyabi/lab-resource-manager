@@ -156,6 +156,10 @@ async fn verify_portal_credentials(
     Ok((identity, maybe_provision, recovery_epoch))
 }
 
+pub fn session_seconds(remember_me: bool) -> i32 {
+    if remember_me { 30 * 24 * 3600 } else { 12 * 3600 }
+}
+
 pub async fn login(
     State(s): State<App>,
     Extension(site): Extension<Site>,
@@ -164,6 +168,7 @@ pub async fn login(
 ) -> Result<Response, Error> {
 
     let (identifier, pass) = login_input(&v)?;
+    let lifetime = session_seconds(v["remember_me"] == true);
     let by_email = identifier.contains('@');
     let ((id, _, expected_hash, _, epoch), maybe_provision, _) =
         verify_portal_credentials(&s, ip, identifier, pass, false, false).await?;
@@ -176,10 +181,11 @@ pub async fn login(
     if still.is_none() {
         return Err(Error::unauth());
     }
-    sqlx::query("INSERT INTO sessions(token_digest,user_id,expires_at,site_key) VALUES($1,$2,now()+interval '12 hours',$3)")
+    sqlx::query("INSERT INTO sessions(token_digest,user_id,expires_at,site_key) VALUES($1,$2,now()+make_interval(secs => $4::int),$3)")
         .bind(digest(&t))
         .bind(id)
         .bind(site.key())
+        .bind(lifetime)
         .execute(&mut *tx)
         .await?;
     audit(&mut tx, Some(id), "auth.login", id).await?;
@@ -190,16 +196,16 @@ pub async fn login(
     let mut r = Json(user_json(&s, id).await?).into_response();
     r.headers_mut().insert(
         header::SET_COOKIE,
-        session_cookie(&s, &site, &t).parse().unwrap(),
+        session_cookie(&site, &t, lifetime).parse().unwrap(),
     );
     Ok(r)
 }
-pub fn session_cookie(_s: &App, site: &Site, token: &str) -> String {
+pub fn session_cookie(site: &Site, token: &str, lifetime: i32) -> String {
     format!(
         "{}={}; Max-Age={}; Path={}; SameSite=Strict; HttpOnly{}",
         site.cookie_name(),
         token,
-        if token.is_empty() { 0 } else { 43200 },
+        lifetime,
         site.cookie_path(),
         if site.secure() { "; Secure" } else { "" }
     )
@@ -217,7 +223,7 @@ pub async fn logout(
     let mut r = ok().into_response();
     r.headers_mut().insert(
         header::SET_COOKIE,
-        session_cookie(&s, &site, "").parse().unwrap(),
+        session_cookie(&site, "", 0).parse().unwrap(),
     );
     Ok(r)
 }

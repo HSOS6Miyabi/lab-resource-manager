@@ -192,7 +192,7 @@ async fn callback(
         .append(header::SET_COOKIE, mkcookie(&site, "", 0).parse().unwrap());
     r.headers_mut().append(
         header::SET_COOKIE,
-        crate::accounts::session_cookie(&s, &site, &t).parse().map_err(|_| Error::internal())?,
+        crate::accounts::session_cookie(&site, &t, crate::accounts::session_seconds(false)).parse().map_err(|_| Error::internal())?,
     );
     Ok(r)
 }

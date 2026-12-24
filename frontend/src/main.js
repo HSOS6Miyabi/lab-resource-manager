@@ -1111,6 +1111,7 @@ document.addEventListener("submit", async (e) => {
       return;
     }
     if (a === "login") {
+      o.remember_me = f.elements.namedItem("remember_me").checked;
       user = currentUser(await post("/auth/login", o));
       finishLogin();
       return;

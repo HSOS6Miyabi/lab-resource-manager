@@ -61,6 +61,8 @@ struct Register {
 struct Finalize<C> {
     flow_id: String,
     credential: C,
+    #[serde(default)]
+    remember_me: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -428,6 +430,7 @@ async fn finish_login(
     let Finalize {
         flow_id,
         credential,
+        remember_me,
     } = json_body(input)?;
     let browser = purpose.browser_cookie(&site);
     let bound = cookie_token(&headers, &browser)
@@ -498,14 +501,16 @@ async fn finish_login(
         ));
     }
     let t = token();
+    let lifetime = accounts::session_seconds(remember_me);
     let pin = digest(&t);
     sqlx::query(
         "INSERT INTO sessions(token_digest,user_id,expires_at,site_key)
-      VALUES($1,$2,now()+interval '12 hours',$3)",
+      VALUES($1,$2,now()+make_interval(secs => $4::int),$3)",
     )
     .bind(&pin)
     .bind(id)
     .bind(site.key())
+    .bind(lifetime)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -524,7 +529,7 @@ async fn finish_login(
     let mut response = Json(user).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        accounts::session_cookie(&app, &site, &t)
+        accounts::session_cookie(&site, &t, lifetime)
             .parse()
             .map_err(|_| Error::internal())?,
     );
@@ -817,6 +822,23 @@ mod suggested_name_tests {
             duplicate,
         ] {
             assert_eq!(suggested_name(&headers), "此设备的通行密钥");
+        }
+    }
+
+    #[test]
+    fn login_session_duration_follows_passkey_choice() {
+        let sites = crate::sites::Sites::config("https://localhost:18443", "/", "[]", true).unwrap();
+        for (choice, expected) in [(None, 43200), (Some(false), 43200), (Some(true), 2592000)] {
+            let mut input = json!({"flow_id":"test","credential":{}});
+            if let Some(value) = choice {
+                input["remember_me"] = json!(value);
+            }
+            let req = serde_json::from_value::<Finalize<Value>>(input).unwrap();
+            let seconds = accounts::session_seconds(req.remember_me);
+            assert_eq!(seconds, expected);
+            let cookie = accounts::session_cookie(sites.primary(), "fixture", seconds);
+            assert!(cookie.contains(&format!("; Max-Age={expected};")));
+            assert!(cookie.contains("SameSite=Strict; HttpOnly; Secure"));
         }
     }
 

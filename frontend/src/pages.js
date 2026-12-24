@@ -301,7 +301,8 @@ export async function authPage(path, token, suggestions = {}, verification = {})
             type: "password",
             required: true,
             attrs: 'autocomplete="current-password"',
-          }),
+          }) +
+          '<label class="remember-login"><input type="checkbox" name="remember_me" autocomplete="off">在此设备上保持登录 30 天</label>',
         "登录",
       ) +
       '<div class="auth-foot">' +

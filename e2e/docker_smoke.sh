@@ -189,6 +189,33 @@ if sys.argv[3]:
         return subprocess.check_output(["docker","exec",sys.argv[4],"sh","-ec",command,"sh",statement],
                                        timeout=8,encoding="utf-8").strip()
 
+    def imageqa_session_count():
+        return int(fixture_sql("SELECT count(*) FROM sessions WHERE user_id=(SELECT id FROM users WHERE username='imageqa')"))
+
+    def isolated_imageqa_login(remember_me, expected_seconds):
+        isolated = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        payload = {"username":"imageqa", "password":password}
+        if remember_me:
+            payload["remember_me"] = True
+        request = urllib.request.Request(origin + "/api/v1/auth/login", data=json.dumps(payload).encode(),
+            headers={"Content-Type":"application/json", "Origin":origin})
+        before = imageqa_session_count()
+        with isolated.open(request, timeout=8) as response:
+            assert json.load(response)["role"] == "admin"
+            set_cookie = response.headers.get("Set-Cookie", "")
+        max_age = re.search(r"(?:^|;\s*)Max-Age=(\d+)(?:;|$)", set_cookie)
+        assert max_age and int(max_age.group(1)) == expected_seconds, "Unexpected session lifetime"
+        assert imageqa_session_count() == before + 1
+        seconds_left = float(fixture_sql("SELECT extract(epoch FROM (expires_at-statement_timestamp())) FROM sessions WHERE user_id=(SELECT id FROM users WHERE username='imageqa') ORDER BY expires_at DESC LIMIT 1"))
+        assert expected_seconds - 10 <= seconds_left <= expected_seconds, (expected_seconds, seconds_left)
+        assert api("/auth/logout", {}, method="POST", opener=isolated) == {"ok":True}
+        assert imageqa_session_count() == before
+
+    isolated_imageqa_login(False, 43200)
+    isolated_imageqa_login(True, 2592000)
+    print("PASS: isolated password logins set 12-hour and 30-day cookie/database expirations; logout removes each session.")
+
     api("/admin/settings",{"invite_email_policy":"before"},method="PATCH")
     department = api("/admin/departments",{"name":"Synthetic mail verification department"})["id"]
     lab = api("/admin/labs",{"name":"Synthetic mail verification group","department_id":department})["id"]
