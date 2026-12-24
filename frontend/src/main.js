@@ -1589,6 +1589,12 @@ document.addEventListener("submit", async (e) => {
     }
   } catch (ex) {
     if (!current()) return;
+    if (a === "login" && ex.status === 401) {
+      failure(f, Error(o.username.includes("@")
+        ? "登录失败。请检查邮箱和密码，或改用用户名登录。多人共用的邮箱不能用于登录。"
+        : "登录失败。请检查用户名和密码。账号已到期时，请选择账户到期续期。"));
+      return;
+    }
     if (a === "login" && ex.status === 403 && ex.code === "directory_password_change_required" && f.isConnected) {
       f.reset();
       mountDirectoryRenewal(o.username);

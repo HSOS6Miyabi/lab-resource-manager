@@ -295,7 +295,7 @@ export async function authPage(path, token, suggestions = {}, verification = {})
         field("username", "用户名或邮箱", {
           required: true,
           attrs:
-            'autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="用户名或已验证邮箱"',
+            'autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="用户名或非共享邮箱"',
         }) +
           field("password", "密码", {
             type: "password",

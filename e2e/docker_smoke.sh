@@ -189,6 +189,26 @@ if sys.argv[3]:
         return subprocess.check_output(["docker","exec",sys.argv[4],"sh","-ec",command,"sh",statement],
                                        timeout=8,encoding="utf-8").strip()
 
+    def check_email_alias():
+        address = "qa-verified@example.invalid"
+        isolated = anonymous()
+        assert fixture_sql("UPDATE users SET email_verified=false WHERE username='imageqa' RETURNING email_verified") == "f"
+        try:
+            signed_in = api("/auth/login", {"username":address.upper(), "password":password}, opener=isolated)
+            assert signed_in["username"]=="imageqa" and not signed_in["email_verified"]
+            api("/auth/logout", {}, opener=isolated)
+            fixture_sql("UPDATE users SET directory_contact_only=true WHERE username='imageqa'")
+            try:
+                api("/auth/login", {"username":address, "password":password}, opener=isolated)
+            except urllib.error.HTTPError as exc:
+                assert exc.code==401
+            else:
+                raise AssertionError("Shared address accepted")
+        finally:
+            fixture_sql("UPDATE users SET directory_contact_only=false,email_verified=true WHERE username='imageqa'")
+
+    check_email_alias()
+
     def imageqa_session_count():
         return int(fixture_sql("SELECT count(*) FROM sessions WHERE user_id=(SELECT id FROM users WHERE username='imageqa')"))
 

@@ -77,7 +77,7 @@ async fn verify_portal_credentials(
     // here unless it passes the same identity proof and a separate session gate.
     let (u, recovery_epoch) = if term_recovery {
         let identity_sql = if by_email {
-            "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch,term_recovery_epoch FROM users WHERE lower(email)=lower($1) AND email_verified AND state='active' AND expires_on < (now() AT TIME ZONE 'UTC')::date"
+            "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch,term_recovery_epoch FROM users WHERE lower(email)=lower($1) AND NOT directory_contact_only AND state='active' AND expires_on < (now() AT TIME ZONE 'UTC')::date"
         } else {
             "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch,term_recovery_epoch FROM users WHERE username=$1 AND state='active' AND expires_on < (now() AT TIME ZONE 'UTC')::date"
         };
@@ -90,7 +90,7 @@ async fn verify_portal_credentials(
         }
     } else {
         let identity_sql = if by_email {
-            "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE lower(email)=lower($1) AND email_verified AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)"
+            "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE lower(email)=lower($1) AND NOT directory_contact_only AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)"
         } else {
             "SELECT id,username,password_hash,(migrated OR directory_managed),auth_epoch FROM users WHERE username=$1 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date)"
         };
@@ -176,7 +176,7 @@ pub async fn login(
     let mut tx = s.pool.begin().await?;
     // Recheck the alias under the same row lock that protects session
     // creation: a verification/address change can race password checking.
-    let still:Option<i64>=sqlx::query_scalar("SELECT id FROM users WHERE id=$1 AND auth_epoch=$2 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date) AND ($3::text IS NULL OR (email_verified AND lower(email)=lower($3))) FOR SHARE")
+    let still:Option<i64>=sqlx::query_scalar("SELECT id FROM users WHERE id=$1 AND auth_epoch=$2 AND state='active' AND (expires_on IS NULL OR expires_on>=(now() AT TIME ZONE 'UTC')::date) AND ($3::text IS NULL OR (NOT directory_contact_only AND lower(email)=lower($3))) FOR SHARE")
         .bind(id).bind(epoch).bind(by_email.then_some(identifier)).fetch_optional(&mut *tx).await?;
     if still.is_none() {
         return Err(Error::unauth());
@@ -646,14 +646,14 @@ pub(crate) async fn issue_term_session(
     tx: &mut Tx<'_>, site: &Site, id: i64, epoch: i64, recovery_epoch: i64,
     proof: TermIdentityProof<'_>,
 ) -> Result<(String, String), Error> {
-    let (verified_email_identifier, passkey_proof) = match proof {
+    let (email_identifier, passkey_proof) = match proof {
         TermIdentityProof::Password { email } => (email, false),
         TermIdentityProof::Passkey => (None, true),
     };
     let expiry: String = sqlx::query_scalar(
         "SELECT u.expires_on::text FROM users u WHERE u.id=$1 AND u.auth_epoch=$2 AND u.term_recovery_epoch=$4
          AND u.state='active' AND u.expires_on < (now() AT TIME ZONE 'UTC')::date
-         AND ($3::text IS NULL OR (u.email_verified AND lower(u.email)=lower($3)))
+         AND ($3::text IS NULL OR (NOT u.directory_contact_only AND lower(u.email)=lower($3)))
          AND (NOT u.require_verified_email OR u.email_verified)
          AND NOT EXISTS(SELECT 1 FROM portal_local_password_status p WHERE p.id=u.id AND p.password_change_required)
          AND (NOT $5::boolean OR (
@@ -663,7 +663,7 @@ pub(crate) async fn issue_term_session(
              ))
          ))
          FOR SHARE OF u",
-    ).bind(id).bind(epoch).bind(verified_email_identifier).bind(recovery_epoch).bind(passkey_proof)
+    ).bind(id).bind(epoch).bind(email_identifier).bind(recovery_epoch).bind(passkey_proof)
      .fetch_optional(&mut **tx).await?.ok_or_else(Error::unauth)?;
     let t = token();
     sqlx::query("INSERT INTO portal_term_recovery_sessions(token_digest,user_id,site_key,auth_epoch,term_recovery_epoch,expires_at)
