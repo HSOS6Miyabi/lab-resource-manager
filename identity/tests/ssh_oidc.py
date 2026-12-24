@@ -13,6 +13,7 @@ panel = client["login_panel"]((b"##    ##\n" + b"  ######\n") * 19 + b"########\
 assert panel.startswith("  ▀▄▄█")
 assert "手机离屏幕远一些" in panel and "alice@IN13" in panel
 assert "按回车键继续" in panel and panel.endswith("\nhttps://example.org/login\n")
+assert "或者将下面的链接粘贴到浏览器登录\nhttps://" in panel
 assert "#" not in panel
 
 

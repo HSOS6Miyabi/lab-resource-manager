@@ -39,7 +39,7 @@ def login_panel(qr, username, host, url):
     steps = {
         1: "实验室资源中心  /  SSH 登录",
         3: username + "@" + host,
-        5: "1   手机扫码，或打开下方链接",
+        5: "1   手机扫码",
         6: "    手机离屏幕远一些，",
         7: "    让二维码完整出现在取景框内。",
         10: "2   用上方账号登录资源中心",
@@ -51,7 +51,7 @@ def login_panel(qr, username, host, url):
         blocks = "".join(" ▀▄█"[(a == "#") + 2 * (b == "#")]
                          for a, b in zip(rows[i][::2], rows[i + 1][::2]))
         lines.append("  " + blocks + "   " + steps.get(i // 2, ""))
-    lines.extend(["", "  浏览器登录链接", url])
+    lines.extend(["", "  或者将下面的链接粘贴到浏览器登录", url])
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
