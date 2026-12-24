@@ -9,9 +9,31 @@
 #include <sys/wait.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #define CLIENT "/usr/local/libexec/lab-ssh-oidc.py"
+
+/* This optional check can only deny a request. The normal authentication
+   and account policies still run when the local guard is unavailable. */
+static int blocked(const char *ip, int interactive) {
+    struct sockaddr_un sa = {.sun_family=AF_UNIX, .sun_path="/run/lab-ssh-guard/auth.sock"};
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (fd < 0) return 0;
+    struct timeval timeout = {.tv_usec=200000};
+    char msg[128], result = 0;
+    int n = snprintf(msg, sizeof msg, "%c %ld %s", interactive ? 'k' : 'p', (long)getppid(), ip);
+    if (n > 0 && (size_t)n < sizeof msg &&
+        !setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof timeout) &&
+        !setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout) &&
+        !connect(fd,(struct sockaddr *)&sa,sizeof sa) &&
+        send(fd,msg,n,MSG_NOSIGNAL)==n) {
+        if (recv(fd,&result,1,0)!=1) result=0;
+    }
+    close(fd);
+    return result=='B' || result=='R';
+}
 
 static int converse(pam_handle_t *pamh, FILE *io) {
     char line[512], display[8192] = {0}, *reply = NULL;
@@ -46,9 +68,11 @@ PAM_EXTERN int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, cons
         pam_get_item(pamh, PAM_CONV, &conv) || !conv) return PAM_AUTH_ERR;
     /* OpenSSH's password conversation has no context. The interactive
        conversation runs with a per-request pam_ctxt in the PAM child. */
-    if (!((const struct pam_conv *)conv)->appdata_ptr) return PAM_IGNORE;
-    if (pam_get_user(pamh, &user, NULL) || !user || !*user ||
-        pam_get_item(pamh, PAM_RHOST, &remote) || !remote) return PAM_AUTH_ERR;
+    int interactive = ((const struct pam_conv *)conv)->appdata_ptr != NULL;
+    if (pam_get_item(pamh, PAM_RHOST, &remote) || !remote) return PAM_AUTH_ERR;
+    if (blocked(remote, interactive)) return PAM_AUTH_ERR;
+    if (!interactive) return PAM_IGNORE;
+    if (pam_get_user(pamh, &user, NULL) || !user || !*user) return PAM_AUTH_ERR;
 
     int fd[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fd)) return PAM_AUTH_ERR;

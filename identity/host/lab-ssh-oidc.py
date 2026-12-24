@@ -18,13 +18,15 @@ KEY = "/etc/lab-resource-manager/ssh-oidc.pem"
 
 
 def post(action, body):
-    conn = http.client.HTTPSConnection(ISSUER, timeout=5)
+    conn = http.client.HTTPSConnection(ISSUER, timeout=16 if action == "poll" else 5)
     try:
         conn.request("POST", PATH + action, json.dumps(body),
                      {"Content-Type": "application/json"})
         res = conn.getresponse()
         if action == "start" and res.status == 403 and res.getheader("Date"):
             return 403, int(parsedate_to_datetime(res.getheader("Date")).timestamp())
+        if res.status in (502, 503, 504):
+            raise ConnectionError("Identity service temporarily unavailable")
         if res.status not in (200, 202):
             raise ValueError("SSH request unavailable")
         return res.status, json.loads(res.read(2048).decode("utf8"))
@@ -92,8 +94,17 @@ def login(username, source):
     deadline = time.monotonic() + 90
     if sys.stdin.buffer.readline(2) != b"\n":
         return False
+    failures = 0
     while time.monotonic() < deadline:
-        status, data = post("poll", ticket)
+        try:
+            status, data = post("poll", dict(ticket, wait=True))
+            failures = 0
+        except (ConnectionError, socket.timeout, http.client.IncompleteRead):
+            failures += 1
+            if failures > 2:
+                return False
+            time.sleep(failures)
+            continue
         if status == 200:
             return data == {"ok": True, "username": username, "host": host,
                             "uid": str(user.pw_uid), "gid": str(user.pw_gid)}

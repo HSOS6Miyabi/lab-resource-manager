@@ -1,4 +1,5 @@
 import { terminal } from "./ssh.js";
+import { terminalStore } from "./terminal-store.js";
 import { denied } from "./access-page.js";
 import { accessContext } from "./store.js";
 import { isIP } from "node:net";
@@ -7,7 +8,25 @@ import { Provider, interactionPolicy } from "oidc-provider";
 import { randomUUID } from "node:crypto";
 import { escape } from "./saml.js";
 
-export function server({
+export function server(options) {
+  if (!options.ssh) return buildProvider(options);
+  const base = new URL(options.issuer).pathname;
+  const ordinary = buildProvider({...options, ssh: undefined});
+  const adapter = terminalStore();
+  const flows = new adapter("PortalLogin");
+  const ssh = buildProvider({...options, issuer: options.issuer + "/ssh",
+    clients: [], adapter, resumeBase: base, record: async()=>{}});
+  const app = express();
+  app.get(base + "/resume/:uid", async (req,res,next) => {
+    if (await flows.find(req.params.uid)) return ssh(req,res,next);
+    next();
+  });
+  app.use((req,res,next) => req.path.startsWith(base + "/ssh/")
+    ? ssh(req,res,next) : ordinary(req,res,next));
+  return app;
+}
+
+function buildProvider({
   issuer,
   clients,
   jwk,
@@ -18,6 +37,7 @@ export function server({
   saml,
   remember,
   ssh,
+  resumeBase = new URL(issuer).pathname,
   record=async()=>{},
 }) {
   const app = express();
@@ -37,7 +57,9 @@ export function server({
   const provider = new Provider(issuer, {
     adapter,
     jwks: { keys: [jwk] },
-    cookies: { keys: [cookieKey] },
+    cookies: { keys: [cookieKey], ...(ssh ? {names: {
+      session: "_ssh_session", interaction: "_ssh_interaction", resume: "_ssh_resume"
+    }} : {}) },
     clients: clients
       .filter((c) => c.protocol === "oidc")
       .map((c) => ({
@@ -129,12 +151,12 @@ export function server({
       secure: true,
       httpOnly: true,
       sameSite: "lax",
-      path: base + "/resume/" + uid,
+      path: resumeBase + "/resume/" + uid,
       maxAge: 300000,
     });
     res.redirect(303, origin + "/#/login?flow=" + uid + (payload.ssh ? "&ssh=" + encodeURIComponent(payload.ssh) : ""));
   }
-  app.get(base + "/resume/:uid", async (req, res) => {
+  app.get(resumeBase + "/resume/:uid", async (req, res) => {
     const uid = req.params.uid;
     if (!/^[a-f0-9-]{36}$/.test(uid)) return res.sendStatus(400);
     const flow = await pending.find(uid);
@@ -153,7 +175,7 @@ export function server({
     if (!id) return res.redirect(303, origin + "/#/login?flow=" + uid);
     await pending.consume(uid);
     res.clearCookie("lab_flow_" + uid, {
-      path: base + "/resume/" + uid,
+      path: resumeBase + "/resume/" + uid,
       secure: true,
       httpOnly: true,
       sameSite: "lax",

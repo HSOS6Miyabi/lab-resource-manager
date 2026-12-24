@@ -1,4 +1,3 @@
-import MemoryAdapter from "./node_modules/oidc-provider/lib/adapters/memory_adapter.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, randomBytes } from "node:crypto";
@@ -25,7 +24,18 @@ test("SSH OIDC binds the terminal and requires fresh authentication", async (t) 
   const app = server({
     issuer,
     jwk,
-    adapter: MemoryAdapter,
+    adapter: class {
+      constructor() {
+        return new Proxy(
+          {},
+          {
+            get() {
+              throw Error("SSH used persistent storage");
+            },
+          },
+        );
+      }
+    },
     clients: [],
     cookieKey: randomBytes(32).toString("hex"),
     session: async () => 42,
@@ -123,6 +133,8 @@ test("SSH OIDC binds the terminal and requires fresh authentication", async (t) 
     cookies.set("lab_session", "old");
     let url = issuer + "/ssh/" + ticket.state;
     const link = url;
+    const waiting =
+      mode === "ok" ? post("poll", { ...ticket, wait: true }) : undefined;
     assert.equal((await request(link, { method: "HEAD" })).status, 200);
     let preview = link;
     for (let j = 0; j < 6 && !preview.includes("#/login?"); j++) {
@@ -153,7 +165,7 @@ test("SSH OIDC binds the terminal and requires fresh authentication", async (t) 
       }
     }
     assert.equal(
-      (await post("poll", ticket)).status,
+      (await (waiting || post("poll", ticket))).status,
       mode === "ok" ? 200 : 202,
     );
     if (mode === "ok") {

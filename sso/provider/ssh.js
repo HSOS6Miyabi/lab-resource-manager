@@ -48,8 +48,8 @@ function exchange(issuer, port, form) {
 }
 
 export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
-  const base = new URL(issuer).pathname + "/ssh";
-  const redirect = issuer + "/ssh/callback";
+  const base = new URL(issuer).pathname;
+  const redirect = issuer + "/callback";
   const sessions = new Map(),
     attempts = new Map(),
     used = new Map();
@@ -63,7 +63,11 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
     grant_types: ["authorization_code"],
     response_types: ["code"],
   };
+  let nextPrune = 0;
   function prune() {
+    const now = Date.now();
+    if (now < nextPrune) return;
+    nextPrune = now + 1000;
     for (const [k, v] of sessions)
       if (v.until <= Date.now()) sessions.delete(k);
     for (const [k, v] of attempts)
@@ -73,7 +77,13 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
   function bound(req, state) {
     prune();
     const s = attempts.get(state);
-    if (s && cookie(req, "__Host-labssh-" + state) === s.browser) return s;
+    if (
+      s &&
+      !s.session.done &&
+      s.session.until > Date.now() &&
+      cookie(req, "__Host-labssh-" + state) === s.browser
+    )
+      return s;
   }
   function install(app) {
     app.post(base + "/start", express.json({ limit: "3kb" }), (req, res) => {
@@ -121,21 +131,46 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
       });
       res.json({ state, ticket });
     });
-    app.post(base + "/poll", express.json({ limit: "1kb" }), (req, res) => {
-      prune();
-      const { state, ticket } = req.body || {};
-      const s = sessions.get(state);
-      if (!s || s.ticket !== ticket) return res.sendStatus(410);
-      if (!s.done) return res.status(202).json({ ok: false });
-      sessions.delete(state);
-      res.json({
-        ok: true,
-        username: s.username,
-        uid: s.uid,
-        gid: s.gid,
-        host: s.host,
-      });
-    });
+    app.post(
+      base + "/poll",
+      express.json({ limit: "1kb" }),
+      async (req, res) => {
+        prune();
+        const { state, ticket } = req.body || {};
+        const s = sessions.get(state);
+        if (!s || s.ticket !== ticket || s.until <= Date.now())
+          return res.sendStatus(410);
+        if (s.wake) return res.sendStatus(409);
+        if (!s.done && req.body.wait === true) {
+          await new Promise((resolve) => {
+            const wake = () => {
+              clearTimeout(timer);
+              res.off("close", wake);
+              resolve();
+            };
+            const timer = setTimeout(
+              wake,
+              Math.min(12000, s.until - Date.now()),
+            );
+            s.wake = wake;
+            res.once("close", wake);
+          });
+          delete s.wake;
+          if (res.destroyed) return;
+          if (sessions.get(state) !== s || s.until <= Date.now())
+            return res.sendStatus(410);
+        }
+        if (!s.done) return res.status(202).json({ ok: false });
+        sessions.delete(state);
+        res.json({
+          ok: true,
+          username: s.username,
+          uid: s.uid,
+          gid: s.gid,
+          host: s.host,
+        });
+      },
+    );
     app.get(base + "/callback", async (req, res) => {
       const { state, code } = req.query,
         s = bound(req, state);
@@ -163,6 +198,7 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
       )
         return res.sendStatus(403);
       s.session.done = true;
+      s.session.wake?.();
       res.clearCookie("__Host-labssh-" + state, { secure: true, path: "/" });
       res
         .type("text")
@@ -171,7 +207,7 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
     app.get(base + "/:state", (req, res) => {
       prune();
       const session = sessions.get(req.params.state);
-      if (!session || session.done)
+      if (!session || session.done || session.until <= Date.now())
         return res
           .status(410)
           .send("本次登录已结束或链接已过期，请重新连接 SSH。");
@@ -256,7 +292,12 @@ export function terminal({ issuer, jwk, hosts, profile, port = 8080 }) {
   function account(sub) {
     prune();
     const s = attempts.get(sub?.slice(4));
-    if (s && s.subject === sub && !s.session.done)
+    if (
+      s &&
+      s.subject === sub &&
+      !s.session.done &&
+      s.session.until > Date.now()
+    )
       return { accountId: sub, claims: async () => ({ sub }) };
   }
   return { install, client, interact, account };

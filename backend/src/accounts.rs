@@ -72,6 +72,7 @@ async fn verify_portal_credentials(
     s: &App, ip: SocketAddr, identifier: &str, pass: String, term_recovery: bool, require_directory_reset: bool,
 ) -> Result<VerifiedLogin, Error> {
     let by_email = identifier.contains('@');
+    check_login_ip(s, ip)?;
     throttle(s, format!("login:{}", ip.ip()), 180, 60)?;
     // Exact original ordinary lookup predicates; the recovery cohort ends
     // here unless it passes the same identity proof and a separate session gate.
@@ -147,9 +148,12 @@ async fn verify_portal_credentials(
         verify(s, pass, h).await?
     };
     let Some(identity) = u else {
-        return Err(Error::unauth());
+        return Err(login_failure(s, ip, Error::unauth()));
     };
-    if !valid || require_directory_reset {
+    if !valid {
+        return Err(login_failure(s, ip, Error::unauth()));
+    }
+    if require_directory_reset {
         return Err(Error::unauth());
     }
 

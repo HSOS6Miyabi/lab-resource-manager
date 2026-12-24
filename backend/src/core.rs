@@ -290,6 +290,20 @@ pub async fn audit(
         .await?;
     Ok(())
 }
+pub fn check_login_ip(s: &App, ip: std::net::SocketAddr) -> Result<(), Error> {
+    if s.lim.lock().map_err(|_| Error::internal())?.login_blocked(ip.ip(), Instant::now()) {
+        return Err(Error::new(429, "login_blocked", "登录失败次数过多，请在 15 分钟后重试"));
+    }
+    Ok(())
+}
+
+pub fn login_failure(s: &App, ip: std::net::SocketAddr, error: Error) -> Error {
+    if let Ok(mut limiter) = s.lim.lock() {
+        limiter.failed_login(ip.ip(), Instant::now());
+    }
+    error
+}
+
 pub fn throttle(s: &App, key: String, max: usize, seconds: u64) -> Result<(), Error> {
     let mut limiter = s.lim.lock().map_err(|_| Error::internal())?;
     if !limiter.allow(key, max, Duration::from_secs(seconds), Instant::now()) {

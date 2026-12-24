@@ -373,6 +373,7 @@ async fn begin_login(
     input: Result<Json<Login>, JsonRejection>,
 ) -> H {
     let (rp, service) = require_site(&site, Some(&headers))?;
+    check_login_ip(&app, ip)?;
     throttle(&app, format!("passkey-login:{}", ip.ip()), 120, 60)?;
     let Login { username } = json_body(input)?;
     let hint = username.as_deref().map(str::trim).filter(|v| !v.is_empty());
@@ -426,6 +427,7 @@ async fn finish_login(
     input: Result<Json<Finalize<PublicKeyCredential>>, JsonRejection>,
 ) -> H {
     let (rp, service) = require_site(&site, Some(&headers))?;
+    check_login_ip(&app, ip)?;
     throttle(&app, format!("passkey-login-finish:{}", ip.ip()), 120, 60)?;
     let Finalize {
         flow_id,
@@ -474,7 +476,7 @@ async fn finish_login(
     let mut key: Passkey = serde_json::from_value(saved).map_err(|_| Error::internal())?;
     let proof = service
         .finish_discoverable_authentication_v2(&credential, state, &key)
-        .map_err(|_| cannot_verify())?;
+        .map_err(|_| login_failure(&app, ip, cannot_verify()))?;
     if !proof.user_verified() || proof.cred_id() != key.cred_id() {
         return Err(cannot_verify());
     }
