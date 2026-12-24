@@ -150,7 +150,8 @@ try {
       await r.fulfill({ status, json: val });
     });
     await page.goto(base);
-    await page.waitForURL("**/#/admin/applications");
+    await page.waitForURL("**/#/profile");
+    await page.goto(base + "/#/admin/applications");
     await page.getByRole("button", { name: "处理申请" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("heading", { name: "审批账号申请" }).waitFor();

@@ -59,6 +59,14 @@ try {
           public_key: "ssh-ed25519 TEST-FIXTURE-ONLY",
         },
       ];
+      let apiKeys = [
+        {
+          id: 41,
+          name: "现有合成密钥",
+          expires_at: "2030-01-02T00:00:00.000Z",
+          scopes: ["resources"],
+        },
+      ];
       const actor = {
         id: 1,
         username: "lab_member",
@@ -89,6 +97,19 @@ try {
           if (path === "/me") Object.assign(actor, payload);
           if (path === "/me/ssh-keys") keys.push({ ...payload, id: 8 });
           if (path === "/me/ssh-keys/7") keys = keys.filter((k) => k.id !== 7);
+          if (path === "/me/api-keys" && request.method() === "POST") {
+            apiKeys.push({
+              id: 42,
+              name: payload.name,
+              expires_at: "2030-02-01T00:00:00.000Z",
+              scopes: payload.scopes,
+            });
+            body = { key: "synthetic-api-key-only" };
+          }
+          if (path.startsWith("/me/api-keys/")) {
+            const id = Number(path.split("/").at(-1));
+            apiKeys = apiKeys.filter((key) => key.id !== id);
+          }
           if (
             path === "/me/password" &&
             payload.current_password === "test-failure"
@@ -98,6 +119,7 @@ try {
           }
         } else if (path === "/setup") body = { initialized: true };
         else if (path === "/me") body = actor;
+        else if (path === "/me/api-keys") body = { items: apiKeys };
         else if (path === "/me/options")
           body = {
             default_shell: "/bin/bash",
@@ -111,6 +133,8 @@ try {
         await r.fulfill({ status, json: body });
       });
       await page.goto(url);
+      await page.waitForURL("**/#/profile");
+      assert.equal(new URL(page.url()).hash, "#/profile");
       const entry = page.getByRole("link", { name: /打开个人设置/ });
       async function pinnedAccount() {
         await page.waitForFunction(() => {
@@ -221,7 +245,42 @@ try {
       assert.equal(await quick.getByRole("button").count(), 7);
       await quick.getByRole("button", { name: "个人 API 密钥" }).press("Enter");
       assert.equal(await page.evaluate(() => document.activeElement.id), "profile-api-keys");
-      assert.equal(await page.locator("[data-personal-keys] input[name=scope]").count(), role==="member" ? 1 : 4);
+      const apiKeyPanel = page.locator("[data-personal-keys]");
+      assert.equal(await apiKeyPanel.count(), 1);
+      assert.equal(await apiKeyPanel.locator("form").count(), 1);
+      assert.equal(await apiKeyPanel.locator("[name=label]").count(), 1);
+      const daysField = apiKeyPanel.locator("[name=days]");
+      assert.equal(await daysField.getAttribute("type"), "number");
+      assert.equal(await daysField.inputValue(), "30");
+      assert.equal(await daysField.getAttribute("min"), "1");
+      assert.equal(await daysField.getAttribute("max"), "90");
+      const scopes = apiKeyPanel.locator("[name=scope]");
+      assert.equal(await scopes.count(), role === "member" ? 1 : 4);
+      assert.equal(await apiKeyPanel.locator('[name="scope"][value="resources"]').isChecked(), true);
+      assert.equal(
+        await apiKeyPanel.locator('[name="scope"][value="approve"]').count(),
+        role === "member" ? 0 : 1,
+      );
+      assert.equal(await apiKeyPanel.locator("[data-copy-mcp]").count(), 1);
+      const apiKeyList = apiKeyPanel.locator("[data-keys-list]");
+      await apiKeyList.getByText("现有合成密钥", { exact: true }).waitFor();
+      const keyLayout = await apiKeyPanel.evaluate((panel) => {
+        const rect = panel.getBoundingClientRect();
+        return {
+          left: rect.left,
+          right: rect.right,
+          scrollWidth: panel.scrollWidth,
+          clientWidth: panel.clientWidth,
+        };
+      });
+      assert.ok(
+        keyLayout.left >= -1 && keyLayout.right <= width + 1,
+        JSON.stringify(keyLayout),
+      );
+      assert.ok(
+        keyLayout.scrollWidth <= keyLayout.clientWidth + 1,
+        JSON.stringify(keyLayout),
+      );
       await quick.getByRole("button", { name: "SSH 公钥" }).press("Enter");
       assert.equal(
         await page.evaluate(() => document.activeElement.id),
@@ -264,6 +323,58 @@ try {
           mode,
           cols: layout.columns,
           noOverflow: true,
+        });
+      }
+      if (width === 1440 && role === "admin") {
+        const apiKeyPanel = page.locator("[data-personal-keys]");
+        await apiKeyPanel.locator("[name=label]").fill("合成工作台");
+        await apiKeyPanel.locator("[name=days]").fill("14");
+        await apiKeyPanel.locator('[name="scope"][value="approve"]').check();
+        await apiKeyPanel.getByRole("button", { name: "创建密钥" }).click();
+        const secret = apiKeyPanel.locator("[data-secret] input");
+        await secret.waitFor({ state: "visible" });
+        assert.equal(await secret.inputValue(), "synthetic-api-key-only");
+        assert.deepEqual(requests.at(-1), {
+          path: "/me/api-keys",
+          method: "POST",
+          payload: {
+            name: "合成工作台",
+            days: 14,
+            scopes: ["resources", "approve"],
+          },
+        });
+        await apiKeyPanel.getByText("合成工作台", { exact: true }).waitFor();
+        await apiKeyPanel.locator("[data-dismiss]").click();
+        assert.equal(await secret.isVisible(), false);
+        assert.equal(await secret.inputValue(), "");
+
+        let acceptRevoke = false;
+        const confirmations = [];
+        page.on("dialog", async (dialog) => {
+          confirmations.push(dialog.message());
+          if (acceptRevoke) await dialog.accept();
+          else await dialog.dismiss();
+        });
+        await apiKeyPanel.locator('[data-revoke="41"]').click();
+        assert.equal(confirmations.length, 1);
+        assert.match(confirmations[0], /确认撤销/);
+        assert.equal(
+          requests.filter(
+            (request) =>
+              request.path === "/me/api-keys/41" && request.method === "DELETE",
+          ).length,
+          0,
+        );
+        await apiKeyList.getByText("现有合成密钥", { exact: true }).waitFor();
+        acceptRevoke = true;
+        await apiKeyPanel.locator('[data-revoke="41"]').click();
+        await apiKeyList
+          .getByText("现有合成密钥", { exact: true })
+          .waitFor({ state: "detached" });
+        assert.deepEqual(requests.at(-1), {
+          path: "/me/api-keys/41",
+          method: "DELETE",
+          payload: {},
         });
       }
       if (width === 1440 && role === "member") {

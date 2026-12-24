@@ -802,6 +802,8 @@ try {
     assert.equal(items[0].snapshot.student_number, "A00123");
     assert.equal(items[0].snapshot.enrollment_year, 2025);
     await login("test_admin");
+    await page.waitForURL("**/#/profile");
+    await href("admin/applications");
     await page.getByRole("button", { name: "处理申请" }).waitFor();
     await snap("approvals");
     await page.getByRole("button", { name: "处理申请" }).click();
@@ -888,6 +890,8 @@ try {
     await page.locator("[data-a=logout]").click();
     await page.locator("[data-testid=submit-login]").waitFor();
     await login("test_member");
+    await page.waitForURL("**/#/profile");
+    await href("resources");
     await page.getByRole("button", { name: "使用说明" }).waitFor();
     assert(!(await page.getByText("实验记录簿", { exact: true }).count()));
     await snap("resources");
@@ -969,7 +973,7 @@ try {
     await page.locator("[data-a=logout]").click();
     await page.locator("[data-testid=submit-login]").waitFor();
     await login("test_admin");
-    await page.locator("lab-data-grid").waitFor();
+    await page.waitForURL("**/#/profile");
     await href("admin/settings");
     const globalHome = page.getByLabel("默认目录模板");
     await globalHome.fill("/srv/example-global/%u");

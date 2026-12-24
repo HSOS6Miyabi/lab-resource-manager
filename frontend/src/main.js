@@ -291,7 +291,7 @@ function finishLogin() {
     location.replace("/realms/lab/resume/" + flow);
     return;
   }
-  go(managerLanding(user));
+  go("profile");
 }
 
 async function render() {
@@ -342,7 +342,7 @@ async function render() {
       return;
     }
     if (!path) {
-      go(user ? managerLanding(user) : "login");
+      go(user ? "profile" : "login");
       return;
     }
     if (user?.verification_required && path !== "verify-email") {

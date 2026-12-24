@@ -28,7 +28,7 @@ try{
    const path=new URL(r.request().url()).pathname.split('/api/v1')[1];
    let body={items:[],total:0},status=200;
    if(path==='/setup') body={initialized:true};
-   if(path==='/auth/oidc/status') body={enabled:true};
+   if(path==='/auth/oidc/status') body={enabled:true,provider_host:'identity.example.test'};
    if(path==='/public/mail-capabilities')body={password_reset:true};
    if(path==='/auth/login')body={};
    if(path==='/me'){
@@ -45,10 +45,12 @@ try{
   });
   for(const scene of ['login','member','admin']){
     who=scene==='login'?'anonymous':scene;
-    await page.goto(url);await page.reload();
+    const route={login:"login",member:"resources",admin:"admin/applications"}[scene];
+    await page.goto('about:blank');
+    await page.goto(url + "#/" + route);
     const title={login:'登录资源中心',member:'我的资源',admin:'申请审批'}[scene];
     await page.getByRole('heading',{name:title,exact:true,level:1}).waitFor();
-    if(scene==='login'){await page.getByRole('link',{name:'使用统一身份登录'}).waitFor();assert.equal(await page.getByRole('link',{name:'申请账号'}).count(),0);}
+    if(scene==='login'){await page.getByRole('link',{name:'使用其他身份服务登录（identity.example.test）'}).waitFor();assert.equal(await page.getByRole('link',{name:'申请账号'}).count(),0);}
     await page.evaluate(()=>{window.__themeTestMark=1;});
     for(const mode of ['light','dark']){
       await page.emulateMedia({colorScheme:mode,reducedMotion:'reduce'});

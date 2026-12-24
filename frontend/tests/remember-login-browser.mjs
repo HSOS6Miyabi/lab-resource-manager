@@ -130,7 +130,7 @@ try {
       } else {
         await login.getByRole("button", { name: "使用通行密钥登录" }).click();
       }
-      await page.waitForURL("**/#/resources");
+      await page.waitForURL("**/#/profile");
 
       const selectedPath = method === "password" ? "/auth/login" : "/auth/passkey/verify";
       const sent = calls.find((call) => call.path === selectedPath);
