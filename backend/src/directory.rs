@@ -52,6 +52,12 @@ async fn authorized_request(path: &str, body: Value, token_name: &str) -> Result
     if resp.status().as_u16() == 401 {
         return Err(Error::unauth());
     }
+    if path == "bind" && resp.status().as_u16() == 403 {
+        return Err(Error::new(403,"directory_password_change_required","请先更新目录密码"));
+    }
+    if path == "change-password" && resp.status().as_u16() == 422 {
+        return Err(Error::bad("新密码不符合目录密码策略，请更换后重试"));
+    }
     if !resp.status().is_success() {
         return Err(if resp.status().is_server_error() {
             unavailable()

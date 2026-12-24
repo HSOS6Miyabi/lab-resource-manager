@@ -155,7 +155,7 @@ try {
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("heading", { name: "审批账号申请" }).waitFor();
     assert.equal(
-      await dialog.getByText("直接授权资源", { exact: true }).count(),
+      await dialog.getByText("应用与服务器", { exact: true }).count(),
       1,
     );
     await page.screenshot({ path: `${out}/${width}-lab-approval.png` });

@@ -1031,7 +1031,13 @@ pub async fn host_grants(State(s): State<App>, h: HeaderMap) -> R {
     let (id,server_home,global_home):(i64,Option<String>,Option<String>)=sqlx::query_as("SELECT r.id,r.linux_home_template,(SELECT linux_home_template FROM settings WHERE id=1) FROM resources r JOIN host_keys k ON k.resource_id=r.id WHERE r.active AND r.kind='server' AND k.token_digest=$1").bind(digest(t)).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
     let issued = chrono::Utc::now();
     let next_day = issued.date_naive().succ_opt().and_then(|d| d.and_hms_opt(0,0,0)).ok_or_else(Error::internal)?.and_utc();
-    let deadline = (issued + chrono::Duration::seconds(60)).min(next_day);
+    let mut deadline = issued + chrono::Duration::seconds(60);
+    if deadline >= next_day && sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT 1 FROM effective_grants g JOIN users u ON u.id=g.user_id
+         WHERE g.resource_id=$1 AND u.expires_on=$2 AND u.uid_number IS NOT NULL AND u.gid_number IS NOT NULL)"
+    ).bind(id).bind(issued.date_naive()).fetch_one(&s.pool).await? {
+        deadline = next_day;
+    }
     let rows: Vec<Value> = sqlx::query_scalar(include_str!("host_grants.sql")).bind(id).fetch_all(&s.pool).await?;
     let users: Vec<Value> = rows
         .into_iter()

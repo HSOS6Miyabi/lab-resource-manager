@@ -290,6 +290,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api = Router::new()
         .route("/setup", get(accounts::setup_status).post(accounts::setup))
         .route("/auth/login", post(accounts::login))
+        .route("/auth/directory-reset", post(accounts::directory_reset))
         .route("/account-term/login", post(accounts::term_login))
         .route("/account-term/status", get(accounts::term_status))
         .route("/account-term/renew", post(accounts::term_renew))

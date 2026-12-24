@@ -262,7 +262,30 @@ fn valid_user(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_.$-".contains(&c))
 }
+const PASSWORD_POLICY: &str = "1.3.6.1.4.1.42.2.27.8.5.1";
+
+// OpenLDAP encodes a short SEQUENCE of optional warning [0] and error [1].
+fn password_control(value: &[u8]) -> Result<bool, LError> {
+    let [0x30, len, body @ ..] = value else { return Err(LError::Down) };
+    let mut rest = body;
+    if *len as usize != rest.len() { return Err(LError::Down); }
+    let mut required = false;
+    if let [0xa0, size, tag, n, tail @ ..] = rest {
+        if !matches!(tag, 0x80 | 0x81) || !(1..=4).contains(n) || *size != *n + 2 || tail.len() < *n as usize {
+            return Err(LError::Down);
+        }
+        required = *tag == 0x81;
+        rest = &tail[*n as usize..];
+    }
+    match rest {
+        [] => Ok(required),
+        [0x81, 1, 0 | 2] => Ok(true),
+        _ => Err(LError::Denied),
+    }
+}
+
 enum LError {
+    ChangeRequired,
     Denied,
     Down,
     Unconfigured,
@@ -323,7 +346,9 @@ async fn ldap_auth(c: &Config, user: &str, pw: &str, new: Option<&str>) -> Resul
     let suffix =
         env::var("LAB_IDENTITY_USERS_DN").unwrap_or_else(|_| format!("cn=users,{}", c.base));
     let dn = format!("uid={user},{suffix}"); // user format deliberately excludes DN metacharacters
-    let result = ldap.simple_bind(&dn, pw).await.map_err(|_e| {
+    let result = ldap.with_controls(vec![ldap3::controls::RawControl {
+        ctype: PASSWORD_POLICY.to_owned(), crit: false, val: None,
+    }]).simple_bind(&dn, pw).await.map_err(|_e| {
         #[cfg(test)]
         eprintln!("synthetic bind stage: {}", _e);
         LError::Down
@@ -334,6 +359,14 @@ async fn ldap_auth(c: &Config, user: &str, pw: &str, new: Option<&str>) -> Resul
         0 => {}
         32 | 48 | 49 => return Err(LError::Denied),
         _ => return Err(LError::Down),
+    }
+    for control in &result.ctrls {
+        if control.1.ctype == PASSWORD_POLICY
+            && password_control(control.1.val.as_deref().ok_or(LError::Down)?)?
+            && new.is_none()
+        {
+            return Err(LError::ChangeRequired);
+        }
     }
     if let Some(n) = new {
         let r = ldap
@@ -376,6 +409,7 @@ async fn creds(s: &App, h: &HeaderMap, u: &str, p: &str, n: Option<&str>) -> Res
             },
         ),
         Ok(Err(LError::Denied)) => err(StatusCode::UNAUTHORIZED, "invalid_credentials"),
+        Ok(Err(LError::ChangeRequired)) => err(StatusCode::FORBIDDEN, "directory_password_change_required"),
         Ok(Err(LError::Policy)) => err(
             StatusCode::UNPROCESSABLE_ENTITY,
             "directory_password_policy",

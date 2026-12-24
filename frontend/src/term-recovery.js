@@ -32,7 +32,7 @@ export function termRecoveryStatusPage(term, sent = false, wrap = (body) => body
     '<form method="post" data-term-action="logout">' + alert + submit("退出续期") + "</form>");
 }
 
-export function wireTermRecovery({container, mount, current, go, wrap, signal, wirePasskey, request = api}) {
+export function wireTermRecovery({onReset, container, mount, current, go, wrap, signal, wirePasskey, request = api}) {
   const alive = (node) => current() && (!node || node.isConnected);
   let term;
   const showStatus = (value, sent) => {
@@ -74,6 +74,10 @@ export function wireTermRecovery({container, mount, current, go, wrap, signal, w
           }
         } catch (error) {
           if (!alive(form)) return;
+          if (action === "login" && error.status === 403 && error.code === "directory_password_change_required" && onReset) {
+            onReset(data.get("username"));
+            return;
+          }
           if (error.status === 401 && action !== "login") {
             mount(termRecoveryLoginPage(wrap));
             bind();

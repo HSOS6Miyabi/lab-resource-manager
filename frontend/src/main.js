@@ -179,6 +179,16 @@ const avatarPolicyPrompt = createAvatarPolicyPrompt({
   readUser: async () => currentUser(await api("/me")),
 });
 
+const directoryChallenges = new WeakMap();
+function mountDirectoryRenewal(username, termRecovery = false) {
+  passkeyPage?.abort();
+  mountPage(passwordRenewalPage({password_change_reason:"directory"}));
+  const form = app.querySelector('form[data-f="password-renewal"]');
+  directoryChallenges.set(form, {username, term_recovery:termRecovery});
+  document.title = "更新目录密码 · 实验室资源中心";
+  form.elements.current_password.focus();
+}
+
 function mountPasswordRenewal() {
   mountPage(passwordRenewalPage(user));
   document.title = "设置新密码 · 实验室资源中心";
@@ -256,7 +266,7 @@ async function render() {
       }
       mountPage(termRecoveryLoginPage(authShell));
       document.title = "账户到期续期 · 实验室资源中心";
-      wireTermRecovery({container:app, mount:mountPage, current:() => now === seq && location.hash === "#/account-term", go, wrap:authShell, signal:passkeySignal, wirePasskey:wireLoginPasskeys});
+      wireTermRecovery({onReset: (username) => mountDirectoryRenewal(username,true), container:app, mount:mountPage, current:() => now === seq && location.hash === "#/account-term", go, wrap:authShell, signal:passkeySignal, wirePasskey:wireLoginPasskeys});
       return;
     }
     if (
@@ -1179,6 +1189,15 @@ document.addEventListener("submit", async (e) => {
       return render();
     }
     if (a === "password-renewal") {
+      const challenge = directoryChallenges.get(f);
+      if (challenge) {
+        await post("/auth/directory-reset", {...challenge, ...passwordRenewalPayload(o)});
+        f.reset();
+        if (!f.isConnected) return;
+        flash("目录密码已更新，请使用新密码重新登录。");
+        go(challenge.term_recovery ? "account-term" : "login");
+        return;
+      }
       if (!needsPasswordRenewal(user)) throw Error("账号状态已变化，请重新登录。");
       // The source application must be opened again; retain no flow token.
       const fromApplication = path === "login" && /^[a-f0-9-]{36}$/.test(q.get("flow") || "");
@@ -1569,7 +1588,16 @@ document.addEventListener("submit", async (e) => {
     }
   } catch (ex) {
     if (!current()) return;
+    if (a === "login" && ex.status === 403 && ex.code === "directory_password_change_required" && f.isConnected) {
+      f.reset();
+      mountDirectoryRenewal(o.username);
+      return;
+    }
     if (a === "password-renewal" && ex.status === 401) {
+      if (directoryChallenges.has(f)) {
+        failure(f, Error("当前密码无效或目录状态已变化，请重新登录。"));
+        return;
+      }
       f.reset();
       user = null;
       flash("登录状态已失效，请重新登录");

@@ -66,7 +66,7 @@ def serve_real_ldap(stop):
           "attributetype ( 1.3.6.1.4.1.24552.500.1.1.1.13 NAME 'sshPublicKey' EQUALITY octetStringMatch SYNTAX 1.3.6.1.4.1.1466.115.121.1.40 )",
           "objectclass ( 1.3.6.1.4.1.24552.500.1.2.0 NAME 'ldapPublicKey' SUP top AUXILIARY MAY sshPublicKey )",
           f"pidfile {path}/pid", f"argsfile {path}/args",
-          "modulepath /usr/lib/ldap", "moduleload back_mdb", "moduleload back_null", "moduleload smbk5pwd",
+          "modulepath /usr/lib/ldap", "moduleload back_mdb", "moduleload back_null", "moduleload smbk5pwd", "moduleload ppolicy",
           "TLSCertificateFile /qa/server.pem", "TLSCertificateKeyFile /qa/server.key",
           "TLSCACertificateFile /qa/ca.pem", "TLSProtocolMin 3.3", "security simple_bind=128",
           "database mdb", f"suffix {base}", f"rootdn {root}", f"rootpw {pw}",
@@ -74,6 +74,7 @@ def serve_real_ldap(stop):
           f'access to attrs=userPassword by dn.exact="{editor}" write by self write by anonymous auth by * none',
           "access to attrs=sambaNTPassword,sambaLMPassword by * none",
           f'access to * by dn.exact="{editor}" write by self read by * none',
+          "overlay ppolicy", f"ppolicy_default cn=policy,{base}", "ppolicy_hash_cleartext",
           "overlay smbk5pwd", "smbk5pwd-enable samba", "smbk5pwd-enable shadow",
           "database null", 'suffix "dc=directory-editor"', f'rootdn "{editor}"',
           "rootpw "+Path("/qa/editor").read_text().strip(), "access to * by * none", ""
@@ -100,13 +101,33 @@ def serve_real_ldap(stop):
             def add(dn, **attrs):
                 conn.add_s(dn,[(k,[v.encode() for v in vals]) for k,vals in attrs.items()])
             add(base,objectClass=["domain"],dc=["fixture"])
+            add(f"cn=policy,{base}",objectClass=["organizationalRole","pwdPolicy"],cn=["policy"],
+                pwdAttribute=["userPassword"],pwdAllowUserChange=["TRUE"],pwdSafeModify=["TRUE"],
+                pwdMustChange=["FALSE"],pwdMaxAge=["0"],pwdMinAge=["0"],pwdMinLength=["12"],
+                pwdGraceAuthNLimit=["0"])
             for name in ("users","groups"):
                 add(f"cn={name},{base}",objectClass=["organizationalRole"],cn=[name])
             add(f"cn=users,cn=groups,{base}",objectClass=["posixGroup","sambaGroupMapping"],
                 cn=["users"],gidNumber=["5210"],sambaSID=["S-1-5-21-111-222-333-513"],sambaGroupType=["2"])
             conn.unbind_s()
             Path("/tmp/real-ldap-ready").touch()
-            stop.wait(180)
+            reset_request = Path("/tmp/ppolicy-force-reset")
+            while not stop.wait(.1):
+                if reset_request.exists():
+                    username, reset_password = reset_request.read_text().splitlines()
+                    admin = ldap.initialize(uri)
+                    admin.protocol_version = ldap.VERSION3
+                    admin.network_timeout = 1
+                    admin.simple_bind_s(root,pw)
+                    admin.modify_s(f"cn=policy,{base}",[
+                        (ldap.MOD_REPLACE,"pwdMustChange",[b"TRUE"])
+                    ])
+                    admin.modify_s(f"uid={username},cn=users,{base}",[
+                        (ldap.MOD_REPLACE,"userPassword",[reset_password.encode()])
+                    ])
+                    admin.unbind_s()
+                    Path("/tmp/ppolicy-force-reset-done").touch()
+                    break
         finally:
             if child.poll() is None:
                 child.terminate()
@@ -266,6 +287,11 @@ def journey(work, project, image, ldap_image):
                              timeout=3,check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         return check.returncode==0
 
+    def fixture_input(path, value):
+        subprocess.run((*compose,"exec","-T","slow-ldap","python3","-c",
+            "from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.stdin.read())",path),
+            input=value,text=True,timeout=4,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+
     restart(1636)
     assert call(alice,"GET","/me")["username"]=="lockadmina"
     assert call(bob,"GET","/me")["username"]=="lockadminb"
@@ -397,7 +423,21 @@ def journey(work, project, image, ldap_image):
     call(normal,"GET","/me",status=401)
     call(normal,"POST","/auth/login",login,status=401)
     assert call(normal,"POST","/auth/login",dict(username="locknew",password=changed))["id"]==member
+    reset_password = secrets.token_urlsafe(22)+"Aa9!"
+    fixture_input("/tmp/ppolicy-force-reset",f"locknew\n{reset_password}\n")
+    wait_for(lambda:exists("/tmp/ppolicy-force-reset-done"),"OpenLDAP ppolicy reset did not complete",5)
+    forced = client()
+    session_count = sql(f"SELECT count(*) FROM sessions WHERE user_id={member}")
+    assert call(forced,"POST","/auth/login",dict(username="locknew",password=reset_password),403)["error"]["code"]=="directory_password_change_required"
+    call(forced,"GET","/me",status=401)
+    assert sql(f"SELECT count(*) FROM sessions WHERE user_id={member}")==session_count
+    replacement = secrets.token_urlsafe(22)+"Aa9!"
+    assert call(forced,"POST","/auth/directory-reset",dict(username="locknew",
+        current_password=reset_password,new_password=replacement))["ok"]
+    call(client(),"POST","/auth/login",dict(username="locknew",password=reset_password),status=401)
+    assert call(client(),"POST","/auth/login",dict(username="locknew",password=replacement))["id"]==member
     print("PASS: LDAPS bind, expired renewal, approval, resource access, directory password change and sign-in.",flush=True)
+    print("PASS: OpenLDAP ppolicy change-after-reset returned 403 without a session; directory reset replaced the temporary password and restored sign-in.",flush=True)
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["tls"]:

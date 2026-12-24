@@ -725,7 +725,7 @@ try {
     const copyInvitation = invitationGrid.getByRole("button", { name: "复制链接", exact: true });
     assert((await copyInvitation.boundingBox()).height >= 44);
     await copyInvitation.click();
-    await page.getByRole("status").filter({ hasText: "邀请链接已复制" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "未核查撤销状态" }).waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), generated);
     // Explicit clipboard failure must leave the readonly link focused and
     // completely selected for a manual copy; restore the browser stub.
@@ -1094,7 +1094,7 @@ try {
     await departmentInvite.getByText("受邀部门："+departments[0].name).waitFor();
     await snap("department-admin-invitation");
     await departmentInvite.getByTestId("submit-invite-create").click();
-    const issuedDepartmentLink = page.locator('dialog[open] input[name=invitation_link]');
+    const issuedDepartmentLink = page.locator('dialog[open] textarea[name=invitation_link]');
     await issuedDepartmentLink.waitFor();
     assert.equal(await issuedDepartmentLink.inputValue(),generated);
     await page.getByRole("button",{name:"复制邀请链接",exact:true}).click();

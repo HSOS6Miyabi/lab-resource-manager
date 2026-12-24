@@ -28,7 +28,7 @@ def main():
         p.error("only an isolated literal loopback origin is permitted")
     if not 1 <= args.concurrency <= 32 or not 10 <= args.requests <= 3000 or not .1 <= args.timeout <= 15:
         p.error("request, concurrency, or timeout outside local benchmark bounds")
-    path = "/api/v1/me/resources" if args.member_resources else "/api/v1/public/labs"
+    path = "/api/v1/me/resources" if args.member_resources else "/api/v1/setup"
     cookie = os.environ.get("LAB_BENCH_COOKIE", "") if args.member_resources else ""
     if args.member_resources and not cookie:
         p.error("member resources requires LAB_BENCH_COOKIE from a synthetic account")
@@ -44,7 +44,8 @@ def main():
             with opener.open(req, timeout=args.timeout) as resp:
                 data = resp.read(2097153)
                 parsed = json.loads(data)
-                status = "ok" if resp.status == 200 and len(data) <= 2097152 and isinstance(parsed.get("items"), list) else "unexpected_response"
+                valid = isinstance(parsed.get("items"), list) if args.member_resources else isinstance(parsed.get("initialized"), bool)
+                status = "ok" if resp.status == 200 and len(data) <= 2097152 and valid else "unexpected_response"
         except urllib.error.HTTPError as exc:
             status = "http_" + str(exc.code)
         except TimeoutError:

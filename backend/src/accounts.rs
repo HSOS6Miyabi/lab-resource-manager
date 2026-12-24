@@ -69,7 +69,7 @@ fn login_input(v: &Value) -> Result<(&str, String), Error> {
 }
 
 async fn verify_portal_credentials(
-    s: &App, ip: SocketAddr, identifier: &str, pass: String, term_recovery: bool,
+    s: &App, ip: SocketAddr, identifier: &str, pass: String, term_recovery: bool, require_directory_reset: bool,
 ) -> Result<VerifiedLogin, Error> {
     let by_email = identifier.contains('@');
     throttle(s, format!("login:{}", ip.ip()), 180, 60)?;
@@ -126,6 +126,14 @@ async fn verify_portal_credentials(
         };
     let valid = if let Some((_, name, _, true, _)) = &u {
         let result = crate::directory::verify_login(name, &pass).await;
+        if let Err(e) = &result {
+            if e.1 == "directory_password_change_required" {
+                if require_directory_reset {
+                    return Ok((u.ok_or_else(Error::unauth)?, None, recovery_epoch));
+                }
+                return Err(result.unwrap_err());
+            }
+        }
         if by_email && !matches!(&result, Ok(true)) {
             // Do not reveal an address's association with LDAP when bind is
             // rejected or the directory is offline. Username login keeps its
@@ -141,7 +149,7 @@ async fn verify_portal_credentials(
     let Some(identity) = u else {
         return Err(Error::unauth());
     };
-    if !valid {
+    if !valid || require_directory_reset {
         return Err(Error::unauth());
     }
 
@@ -158,7 +166,7 @@ pub async fn login(
     let (identifier, pass) = login_input(&v)?;
     let by_email = identifier.contains('@');
     let ((id, _, expected_hash, _, epoch), maybe_provision, _) =
-        verify_portal_credentials(&s, ip, identifier, pass, false).await?;
+        verify_portal_credentials(&s, ip, identifier, pass, false, false).await?;
     let t = token();
     let mut tx = s.pool.begin().await?;
     // Recheck the alias under the same row lock that protects session
@@ -263,6 +271,34 @@ pub async fn check_shell<'a>(s: &App, v: &'a Value) -> Result<Option<&'a str>, E
         _ => Err(Error::bad("Shell 无效")),
     }
 }
+pub async fn directory_reset(
+    State(s): State<App>, ConnectInfo(ip): ConnectInfo<SocketAddr>, Json(v): J,
+) -> R {
+    let identifier = txt(&v,"username",254)?;
+    let old = secret(&v,"current_password")?;
+    let p = secret(&v,"new_password")?;
+    check_pass(p)?;
+    if old == p { return Err(Error::bad("新密码必须与当前密码不同")); }
+    let expired = v["term_recovery"] == true;
+    let ((id, username, _, _, _), _, _) =
+        verify_portal_credentials(&s, ip, identifier, old.to_owned(), expired, true).await?;
+    throttle(&s, format!("pw:{id}"), 15, 900)?;
+    update_directory_password(&s, id, &username, old, p).await
+}
+
+async fn update_directory_password(s: &App, id: i64, username: &str, old: &str, p: &str) -> R {
+    let smb = crate::directory::change_password(username, old, p).await?;
+    let mut tx = s.pool.begin().await?;
+    sqlx::query("UPDATE users SET password_changed=true,auth_epoch=auth_epoch+1,smb_state=$2 WHERE id=$1 AND (migrated OR directory_managed)").bind(id).bind(smb).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    audit(&mut tx, Some(id), "directory.password_changed", id).await?;
+    tx.commit().await?;
+    Ok(ok())
+}
+
 pub async fn password(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     // An authenticated restricted portal session may only complete its own password change.
     let (id, _, email_pending, password_pending) = session_actor(&s, &h).await?;
@@ -279,16 +315,7 @@ pub async fn password(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     .fetch_one(&s.pool)
     .await?;
     if migrated {
-        let smb = crate::directory::change_password(&username, old, p).await?;
-        let mut tx = s.pool.begin().await?;
-        sqlx::query("UPDATE users SET password_changed=true,auth_epoch=auth_epoch+1,smb_state=$2 WHERE id=$1 AND (migrated OR directory_managed)").bind(id).bind(smb).execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM sessions WHERE user_id=$1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        audit(&mut tx, Some(id), "directory.password_changed", id).await?;
-        tx.commit().await?;
-        return Ok(ok());
+        return update_directory_password(&s, id, &username, old, p).await;
     }
     let Some(current) = current else {
         return Err(Error::bad("该账号需通过来源目录验证"));
@@ -593,7 +620,7 @@ pub async fn term_login(
     Json(v): J,
 ) -> Result<Response, Error> {
     let (identifier, pass) = login_input(&v)?;
-    let ((id, _, _, _, epoch), _, recovery_epoch) = verify_portal_credentials(&s, ip, identifier, pass, true).await?;
+    let ((id, _, _, _, epoch), _, recovery_epoch) = verify_portal_credentials(&s, ip, identifier, pass, true, false).await?;
     let recovery_epoch = recovery_epoch.ok_or_else(Error::unauth)?;
     let mut tx = s.pool.begin().await?;
     let (expiry, t) = issue_term_session(&mut tx, &site, id, epoch, recovery_epoch,

@@ -2,6 +2,30 @@
 
 路径前缀 `/api/v1`。除文件内容外均请求 JSON；带 Cookie 的浏览器客户端须同源，写操作带 `Content-Type: application/json`。成功对象直接返回；错误为 `{"error":{"code":"...","message":"..."}}`。浏览器凭据只用 HttpOnly、SameSite=Strict 会话 Cookie；正式部署启用 HTTPS/Secure；纯 HTTP 仅限本地开发。
 
+## 到期续期与目录密码
+
+账户有效期按 UTC 日期计算，到期日当天仍有效。超过到期日后，登录页的账户到期续期入口可验证原密码。符合条件的本地账户也可使用已登记的通行密钥。停用、删除或身份验证失败的账户无法进入续期页面。
+
+- `POST /account-term/login` 接收 `username` 和 `password`，成功后签发独立的 15 分钟续期 Cookie。
+- `GET /account-term/status` 读取本人的到期日期和账户状态。`POST /account-term/renew` 接收 `expires_on` 和 `reason`，个人信息由服务器读取。`POST /account-term/logout` 结束续期会话。
+- 续期 Cookie 不能用于常规会话、资源查询、应用登录或账户管理。审批通过后须重新登录。账户状态、身份凭据或期限发生变化后，旧续期会话失效。
+- 目录确认密码正确且要求修改时，登录接口返回 HTTP 403 和 `directory_password_change_required`。`POST /auth/directory-reset` 接收 `username`、`current_password`、`new_password`，从到期续期入口提交时另传 `term_recovery=true`。改密成功后需使用新密码重新登录。若目录拒绝过期密码且未提供宽限登录，需请管理员重置密码。
+
+## 个人 API 密钥
+
+在个人设置中创建和撤销密钥。浏览器通过 `GET /me/api-keys` 查看清单，通过 `POST /me/api-keys` 创建，通过 `DELETE /me/api-keys/{id}` 撤销。创建请求示例为 `{"name":"个人工作台","days":30,"scopes":["resources"]}`。有效期为 1 至 90 天，每人最多同时使用 20 个密钥。创建时仅返回一次明文。
+
+客户端发送 `Authorization: Bearer <个人密钥>`。从 `GET /openapi.json` 获取接口定义。MCP 客户端向 `POST /mcp` 发送 JSON-RPC 请求，使用 `initialize`、`tools/list` 和 `tools/call`。每项工具也可通过 `POST /automation/{工具名}` 直接调用。
+
+| 工具 | 用途 | 参数 |
+| --- | --- | --- |
+| `resources` | 查看本人可用的服务器和应用 | `page`、`page_size`、`q` |
+| `applications` | 查看本人管理范围内的申请 | `page`、`page_size`、`q` |
+| `approve` | 批准申请 | `id` 和审批参数，新账户需填写用户名与初始密码 |
+| `reject` | 拒绝申请 | `id`、`reason` |
+
+普通成员只能选择 `resources`。服务端每次复查密钥所属站点、账户状态、密码策略、权限和管理范围。角色或所属部门、课题组变化后需重新创建密钥。审计记录包含密钥编号和操作名称。
+
 ## 启用
 - `GET /setup` → `{initialized}`；`POST /setup` → `{bootstrap_token,username,password,email,real_name}` 输入，仅允许一次；部署时通过只读文件提供随机初始化令牌（至少 32 字节）。`POST /auth/login` 接收 username/password，返回本人资料；为兼容客户端，username 字段可填写用户名或已验证邮箱（邮箱不区分大小写，用户名保持原拼写）；登录失败不会说明邮箱是否存在；`POST /auth/logout` 立即作废会话。
 - `GET /healthz` 在前缀外，实际检查 PostgreSQL；PG 不可用时不报 ready。
