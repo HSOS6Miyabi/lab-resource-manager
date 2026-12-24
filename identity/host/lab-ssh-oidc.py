@@ -1,0 +1,74 @@
+"""SSH terminal client. Called only by the sshd PAM conversation module."""
+import base64
+import http.client
+import ipaddress
+import json
+import os
+import pwd
+import re
+import socket
+import subprocess
+import sys
+import time
+
+ISSUER = "sso.moenet.top"
+PATH = "/realms/lab/ssh/"
+KEY = "/etc/lab-resource-manager/ssh-oidc.pem"
+
+
+def post(action, body):
+    conn = http.client.HTTPSConnection(ISSUER, timeout=5)
+    try:
+        conn.request("POST", PATH + action, json.dumps(body),
+                     {"Content-Type": "application/json"})
+        res = conn.getresponse()
+        if res.status not in (200, 202):
+            raise ValueError("SSH request unavailable")
+        return res.status, json.loads(res.read(2048).decode("utf8"))
+    finally:
+        conn.close()
+
+
+def login(username, source):
+    user = pwd.getpwnam(username)
+    if user.pw_name != username or user.pw_uid < 1000 or user.pw_gid < 1:
+        return False
+    with open("/etc/passwd") as local:
+        if any(line.split(":")[0] == username or
+               line.split(":")[2] == str(user.pw_uid) for line in local):
+            return False
+    host = socket.gethostname().split(".")[0]
+    message = "|".join([host, username, str(user.pw_uid), str(user.pw_gid),
+                        str(ipaddress.ip_address(source)), str(int(time.time())),
+                        os.urandom(32).hex()])
+    proof = subprocess.check_output(
+        ["/usr/bin/openssl", "dgst", "-sha256", "-sign", KEY],
+        input=message.encode("ascii"), timeout=3)
+    status, ticket = post("start", {"message": message,
+                                  "signature": base64.b64encode(proof).decode()})
+    if status != 200 or set(ticket) != {"state", "ticket"} or not all(
+            re.fullmatch("[A-Za-z0-9_-]{43}", v) for v in ticket.values()):
+        return False
+    url = "https://" + ISSUER + PATH + ticket["state"]
+    qr = subprocess.check_output(["/usr/bin/qrencode", "-t", "UTF8", "-m", "4"],
+                                 input=url.encode(), timeout=3)
+    sys.stdout.buffer.write(qr + url.encode() + b"\n")
+    sys.stdout.buffer.flush()
+    deadline = time.monotonic() + 90
+    if sys.stdin.buffer.readline(2) != b"\n":
+        return False
+    while time.monotonic() < deadline:
+        status, data = post("poll", ticket)
+        if status == 200:
+            return data == {"ok": True, "username": username, "host": host,
+                            "uid": str(user.pw_uid), "gid": str(user.pw_gid)}
+        time.sleep(1.5)
+    return False
+
+
+if __name__ == "__main__":
+    try:
+        authorized = login(*sys.argv[1:])
+    except Exception:
+        authorized = False
+    sys.exit(0 if authorized else 1)
