@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.19
 FROM node:22-bookworm-slim AS frontend
 WORKDIR /src
 COPY frontend/package*.json ./
@@ -46,7 +47,7 @@ RUN cargo build --manifest-path backend/Cargo.toml --release --locked --bin lab-
  && cargo build --manifest-path identity/Cargo.toml --release --locked --bin lab-identity --bin lab-directory-editor --bin lab-host-policy --bin lab-ldif-preflight \
  && cargo build --manifest-path ldap-ha/Cargo.toml --release --locked --bin lab-ldap-ha
 
-FROM debian:trixie-slim
+FROM debian:trixie-slim AS runtime
 # One release artifact, separate non-root processes selected by Compose.
 # API/Web do not start the optional directory bridge or standby.
 RUN echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections \
@@ -74,6 +75,11 @@ COPY --chmod=0755 deploy/render-ingress.sh /usr/local/bin/lab-render-ingress
 COPY --chmod=0755 deploy/web-entrypoint.sh /usr/local/bin/lab-web-entrypoint
 COPY identity/host/moepam-tty.sh /usr/local/share/lab/moepam-tty.sh
 COPY identity/host/lab-login-forwarder.service /usr/local/share/lab/lab-login-forwarder.service
+
+FROM scratch
+COPY --from=runtime --exclude=**/*.py --exclude=**/*.pyc --exclude=**/*.pyo --exclude=**/__pycache__ / /
+RUN test -z "$(find / -xdev \( -name '*.py' -o -name '*.pyc' -o -name '*.pyo' -o -name 'libpython*.so*' -o -name '__pycache__' \) -print -quit)" \
+ && test -x /usr/local/bin/lab-directory-editor && ! command -v python && ! command -v python3
 EXPOSE 8080
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/lab-entrypoint"]
