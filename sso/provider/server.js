@@ -1,3 +1,4 @@
+import { terminal } from "./ssh.js";
 import { denied } from "./access-page.js";
 import { accessContext } from "./store.js";
 import { isIP } from "node:net";
@@ -16,6 +17,7 @@ export function server({
   session,
   saml,
   remember,
+  ssh,
   record=async()=>{},
 }) {
   const app = express();
@@ -31,6 +33,7 @@ export function server({
         (ctx) => !ctx.oidc.result?.login && !ctx.oidc.result?.consent,
       ),
     );
+  const terminalLogin = ssh && terminal({issuer,jwk,...ssh});
   const provider = new Provider(issuer, {
     adapter,
     jwks: { keys: [jwk] },
@@ -44,7 +47,7 @@ export function server({
         token_endpoint_auth_method: c.method || "client_secret_basic",
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
-      })),
+      })).concat(terminalLogin ? [terminalLogin.client] : []),
     routes: {
       authorization: oidc + "/auth",
       token: oidc + "/token",
@@ -67,6 +70,7 @@ export function server({
     interactions: { policy, url: (_, i) => base + "/interaction/" + i.uid },
     async findAccount(ctx, sub, token) {
       const client = token?.clientId || ctx.oidc.client?.clientId;
+      if (terminalLogin && client === terminalLogin.client.client_id) return terminalLogin.account(sub);
       const u = await account(client, { sub });
       if (!u) return;
       const directory = clients.find(c => c.client_id === client && c.directory_username === true);
@@ -115,6 +119,7 @@ export function server({
     };
     accessContext.run({ request }, next);
   });
+  terminalLogin?.install(app);
   const pending = adapter && new adapter("PortalLogin");
   async function login(res, payload) {
     const uid = randomUUID(),
@@ -127,7 +132,7 @@ export function server({
       path: base + "/resume/" + uid,
       maxAge: 300000,
     });
-    res.redirect(303, origin + "/#/login?flow=" + uid);
+    res.redirect(303, origin + "/#/login?flow=" + uid + (payload.ssh ? "&ssh=" + encodeURIComponent(payload.ssh) : ""));
   }
   app.get(base + "/resume/:uid", async (req, res) => {
     const uid = req.params.uid;
@@ -172,10 +177,12 @@ export function server({
   app.get(base + "/interaction/:uid", async (req, res) => {
     const i = await provider.interactionDetails(req, res);
     if (i.uid !== req.params.uid) return res.sendStatus(400);
-    const id = await session(req);
-    if (!id) return login(res, { interaction: i.uid });
     const clientId = i.params.client_id;
-    const u = await account(clientId, { id });
+    const isTerminal = terminalLogin && clientId === terminalLogin.client.client_id;
+    const id = isTerminal ? undefined : await session(req);
+    if (!isTerminal && !id) return login(res, { interaction: i.uid });
+    const u = isTerminal ? await terminalLogin.interact(req,res,i,login) : await account(clientId, { id });
+    if (res.headersSent) return;
     if (!u) {
       await log(clientId,id,String(i.params.scope).split(" ").includes("openid")?"oidc":"oauth2",false);
       return denied(res);

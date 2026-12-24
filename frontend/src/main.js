@@ -294,7 +294,7 @@ async function render() {
         button("check-verification","我已验证，继续登录","secondary")));
       return;
     }
-    if (path === "login" && user) {
+    if (path === "login" && user && !q.has("ssh")) {
       try {
         user = currentUser(await api("/me"));
       } catch (e) {
@@ -400,8 +400,16 @@ async function render() {
     }
     if (path === "resources" || path === "apps") wireDownloads(now);
     if (path === "login") {
-      wireCapabilities(now);
-      wireOidc(now);
+      if (q.has("ssh")) {
+        app.querySelector("h1").textContent = "登录 SSH";
+        const target = document.createElement("p");
+        target.className = "notice";
+        target.textContent = "正在授权终端 " + q.get("ssh").slice(0,200) + "。仅在本人发起连接时登录。";
+        app.querySelector('form[data-f="login"]').before(target);
+      } else {
+        wireCapabilities(now);
+        wireOidc(now);
+      }
       wireLoginPasskeys(app.querySelector('form[data-f="login"]'), passkeySignal, (result) => {
         user = currentUser(result);
         finishLogin();

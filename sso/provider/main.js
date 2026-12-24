@@ -2,7 +2,7 @@ import { providerAccountLookup } from "./accounts.js";
 import { gateway } from "./management.js";
 import { get } from "node:http";
 import { Pool } from "pg";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createPrivateKey } from "node:crypto";
 import { storage, accessContext } from "./store.js";
 import { federation } from "./saml.js";
@@ -101,6 +101,10 @@ function build(clients) {
     clients,
     jwk,
     cookieKey: read("cookies"),
+    ssh: existsSync("/run/provider/ssh-hosts.json") ? {
+      hosts: JSON.parse(read("ssh-hosts.json")),
+      profile: req => portal(req, "/me"),
+    } : undefined,
     adapter: storage(db),
     account,
     session,
