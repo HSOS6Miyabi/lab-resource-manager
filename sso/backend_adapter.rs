@@ -1,9 +1,4 @@
 //! Axum adapter included by the control plane; never exposes provider client secrets to browsers.
-#[path = "legacy_migration.rs"]
-mod legacy_migration;
-#[path = "legacy_application.rs"]
-mod legacy_application;
-pub use legacy_migration::bootstrap as bootstrap_legacy_migration;
 use crate::{
     admin::{check_resource_token_confirmation, resource_token_no_store},
     core::*,
@@ -179,12 +174,11 @@ async fn callback(
         .await
         .map_err(provider_err)?;
     let mut tx = s.pool.begin().await?;
-    let (id,observed_at):(i64,chrono::DateTime<chrono::Utc>)=sqlx::query_as("SELECT u.id,statement_timestamp() FROM oidc_subject_link l JOIN users u ON u.id=l.user_id JOIN oidc_provider p ON p.id=1 AND p.enabled AND p.issuer=l.issuer WHERE l.issuer=$1 AND l.subject=$2 AND p.generation=$3 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) FOR SHARE OF u,l,p").bind(&verified.issuer).bind(&verified.subject).bind(gen).fetch_optional(&mut *tx).await?.ok_or_else(Error::forbidden)?;
+    let id:i64=sqlx::query_scalar("SELECT u.id FROM oidc_subject_link l JOIN users u ON u.id=l.user_id JOIN oidc_provider p ON p.id=1 AND p.enabled AND p.issuer=l.issuer WHERE l.issuer=$1 AND l.subject=$2 AND p.generation=$3 AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) FOR SHARE OF u,l,p").bind(&verified.issuer).bind(&verified.subject).bind(gen).fetch_optional(&mut *tx).await?.ok_or_else(Error::forbidden)?;
     let t = token();
     sqlx::query("INSERT INTO sessions(token_digest,user_id,expires_at,site_key) VALUES($1,$2,now()+interval '12 hours',$3)").bind(digest(&t)).bind(id).bind(site.key()).execute(&mut *tx).await?;
     audit(&mut tx, Some(id), "sso.login", id).await?;
     tx.commit().await?;
-    legacy_migration::record_proof(&s.pool,&verified.issuer,gen,0,&verified.subject,id,observed_at).await;
     let mut r = Redirect::to(&site.root_url()).into_response();
     r.headers_mut()
         .insert("referrer-policy", "no-referrer".parse().unwrap());
@@ -192,7 +186,7 @@ async fn callback(
         .append(header::SET_COOKIE, mkcookie(&site, "", 0).parse().unwrap());
     r.headers_mut().append(
         header::SET_COOKIE,
-        crate::accounts::session_cookie(&s, &site, &t).parse().map_err(|_| Error::internal())?,
+        crate::accounts::session_cookie(&site, &t, crate::accounts::session_seconds(false)).parse().map_err(|_| Error::internal())?,
     );
     Ok(r)
 }
@@ -351,23 +345,26 @@ async fn app_check(
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 255)
         .ok_or_else(Error::forbidden)?;
-    let decision:Option<(i64,Option<i64>,bool,Option<i64>,chrono::DateTime<chrono::Utc>)>=sqlx::query_as(
+    let decision:Option<(i64,Option<i64>,bool)>=sqlx::query_as(
         "SELECT r.id,l.user_id,EXISTS(SELECT 1 FROM effective_grants g JOIN users u ON u.id=g.user_id
            WHERE g.resource_id=r.id AND u.id=l.user_id AND u.state='active'
-            AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required)),
-         (SELECT generation FROM oidc_provider p WHERE p.id=1 AND p.enabled AND p.issuer=$2),statement_timestamp()
+            AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required))
          FROM sso_app_gate k JOIN resources r ON r.id=k.resource_id AND r.kind='application' AND r.active
-         LEFT JOIN oidc_subject_link l ON l.issuer=$2 AND l.subject=$3
-           AND EXISTS(SELECT 1 FROM oidc_provider p WHERE p.id=1 AND p.enabled AND p.issuer=l.issuer)
+         LEFT JOIN LATERAL (
+           SELECT p.user_id FROM provider_subject_grants p
+           WHERE p.resource_id=r.id AND p.issuer=$2 AND p.subject=$3
+           UNION ALL
+           SELECT ext.user_id FROM oidc_subject_link ext
+           JOIN oidc_provider op ON op.id=1 AND op.enabled AND op.issuer=ext.issuer
+           WHERE ext.issuer=$2 AND ext.subject=$3 AND NOT EXISTS (
+             SELECT 1 FROM sso_imported_client c WHERE c.resource_id=r.id AND c.issuer=$2)
+         ) l ON true
          WHERE k.token_hash=$1")
         .bind(digest(t)).bind(issuer).bind(sub).fetch_optional(&s.pool).await?;
-    let Some((resource,user,granted,generation,observed_at))=decision else {return Err(Error::forbidden());};
+    let Some((resource,user,granted))=decision else {return Err(Error::forbidden());};
     crate::resource_login::record_check(&s,crate::resource_login::CheckKind::SsoGate,user,resource,granted,None);
     if !granted {
         return Err(Error::forbidden());
-    }
-    if let (Some(user),Some(generation))=(user,generation) {
-        legacy_migration::record_proof(&s.pool,issuer,generation,resource,sub,user,observed_at).await;
     }
     Ok(Json(json!({"allowed":true})))
 }
@@ -389,7 +386,7 @@ async fn integration_status(State(s): State<App>, h: HeaderMap, Path(id): Path<i
             'issuer',c.issuer,'imported',c.imported,'verified_at',c.verified_at,
             'secret_verified',c.secret_verified)
             FROM sso_imported_client c WHERE c.resource_id=r.id AND c.imported),
-          'registration_receipts','[]'::jsonb,'client_management',true)
+          'client_management',true)
          FROM resources r LEFT JOIN sso_app_gate g ON g.resource_id=r.id
          LEFT JOIN sso_provider_inventory i ON i.singleton
          WHERE r.id=$1 AND r.kind='application'",
@@ -436,8 +433,6 @@ pub fn routes() -> Router<App> {
             get(callback).layer(axum::middleware::map_response(callback_privacy)),
         )
         .route("/admin/sso/config", get(get_cfg).put(set_cfg))
-        .merge(legacy_migration::routes())
-        .merge(legacy_application::routes())
         .route("/admin/sso/apps/{id}/status", get(integration_status))
         .route(
             "/admin/sso/links",

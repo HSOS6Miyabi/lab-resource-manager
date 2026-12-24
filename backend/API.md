@@ -27,7 +27,8 @@
 普通成员只能选择 `resources`。服务端每次复查密钥所属站点、账户状态、密码策略、权限和管理范围。角色或所属部门、课题组变化后需重新创建密钥。审计记录包含密钥编号和操作名称。
 
 ## 启用
-- `GET /setup` → `{initialized}`；`POST /setup` → `{bootstrap_token,username,password,email,real_name}` 输入，仅允许一次；部署时通过只读文件提供随机初始化令牌（至少 32 字节）。`POST /auth/login` 接收 username/password，返回本人资料；为兼容客户端，username 字段可填写用户名或已验证邮箱（邮箱不区分大小写，用户名保持原拼写）；登录失败不会说明邮箱是否存在；`POST /auth/logout` 立即作废会话。
+- `GET /setup` → `{initialized}`；`POST /setup` → `{bootstrap_token,username,password,email,real_name}` 输入，仅允许一次；部署时通过只读文件提供随机初始化令牌（至少 32 字节）。`POST /auth/login` 接收 username/password，返回本人资料；为兼容客户端，username 字段可填写用户名或非共享邮箱（邮箱不区分大小写，用户名保持原拼写）。登录时无需预先验证邮箱，找回密码仍需已验证的邮箱；登录失败不会说明邮箱是否存在；`POST /auth/logout` 立即作废会话。
+- `POST /auth/login` 和 `POST /auth/passkey/verify` 接受可选布尔字段 `remember_me`。默认会话有效期为 12 小时，设为 `true` 后为 30 天。有效期从登录时起算。续期专用会话仍为 15 分钟。
 - `GET /healthz` 在前缀外，实际检查 PostgreSQL；PG 不可用时不报 ready。
 - 运行可配置 DATABASE_URL、BIND_ADDR、PUBLIC_ORIGIN、LAB_COOKIE_SECURE、LAB_BOOTSTRAP_TOKEN_FILE、LAB_MASTER_KEY_FILE（32 字节随机主密钥或 64 个十六进制字符）、LAB_STORAGE_ROOT。程序不打印密码或 session token。存储、SMTP、通知、Shell 为运行时网页设置；连接库的底层地址/密钥由部署环境引入。
 

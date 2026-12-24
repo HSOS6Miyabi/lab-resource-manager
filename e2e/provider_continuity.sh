@@ -36,6 +36,7 @@ db < "$root/e2e/provider_continuity.sql"
 # Exercise the independently installed provider SQL exactly as packaged.
 docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --entrypoint /bin/cat "$image" /opt/provider/provider.sql | db
+db < "$root/e2e/provider_group_reserve.sql"
 
 docker run --rm --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges \
     --workdir /opt/provider --env LAB_PROVIDER_CI_FIXTURE=exact-c3-upgrade --tmpfs /tmp:size=32m,mode=1777 \

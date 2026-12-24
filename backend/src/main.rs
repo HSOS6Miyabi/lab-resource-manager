@@ -161,13 +161,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     sqlx::raw_sql(include_str!("resource_login.sql")).execute(&mut *tx).await?;
     sqlx::raw_sql(include_str!("log_hypertables.sql")).execute(&mut *tx).await?;
     tx.commit().await?;
-    #[cfg(feature = "sso")]
-    if !matches!(
-        tokio::time::timeout(Duration::from_secs(8),federation::bootstrap_legacy_migration(&pool)).await,
-        Ok(Ok(()))
-    ) {
-        eprintln!("Legacy provider migration requires administrator attention; existing configuration is unchanged");
-    }
     let secret = env::var("LAB_BOOTSTRAP_TOKEN_FILE")
         .ok()
         .map(std::fs::read_to_string)

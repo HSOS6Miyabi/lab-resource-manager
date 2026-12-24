@@ -79,9 +79,10 @@ def acceptance(root, token, identity):
     path = f"/admin/users/{uid}"
     path_other = f"/admin/users/{create(admin, 'memberother', 'other@example.invalid', dept_b)['id']}"
     absent = log(fresh, "unknown@example.invalid", code=401)
-    assert log(fresh, "MEMBER@example.invalid", code=401) == absent
+    assert log(fresh, "MEMBER@example.invalid")["id"] == uid
+    assert not fresh.call("GET", "/me")["email_verified"]
     assert log(member, "mailmember")["id"] == uid
-    print("PASS: backwards-compatible username; unverified and unknown email both receive generic error.")
+    print("PASS: backwards-compatible username; a unique unverified email identifies the same account without verifying it.")
 
     with Sink() as sink:
         admin.call("PUT", "/admin/settings/smtp", {"host": "127.0.0.1", "port": sink.server_address[1],
@@ -123,8 +124,8 @@ def acceptance(root, token, identity):
         sql("INSERT INTO users (username,real_name,uid_number,gid_number,migrated,directory_managed,email,email_verified) "
             "VALUES('Imported.Mixed','Imported User',900001,900001,true,true,'import@example.invalid',false)")
         imported_password = identity.password if identity else secrets.token_hex(20)
-        assert log(Client(root), "import@example.invalid", imported_password, 401) == absent
         if identity:
+            assert log(Client(root), "import@example.invalid", imported_password)["username"] == "Imported.Mixed"
             imported = Client(root)
             assert log(imported, "Imported.Mixed", imported_password)["migrated"]
             verify_by_mail(imported, "import@example.invalid")
@@ -161,7 +162,7 @@ def acceptance(root, token, identity):
         before = len(sink.messages)
         admin.call("PATCH", path, {"email": "Changed@example.invalid"})
         assert log(fresh, "member@example.invalid", code=401) == absent
-        assert log(fresh, "changed@example.invalid", code=401) == absent
+        assert log(fresh, "changed@example.invalid")["id"] == uid
         log(member, "mailmember")
         verify_by_mail(member, "changed@example.invalid", before)
         assert log(fresh, "CHANGED@example.invalid")["id"] == uid
@@ -204,8 +205,8 @@ def acceptance(root, token, identity):
     # Existing policy keeps historical rows but intentionally releases a soft-deleted email.
     admin.call("DELETE", path)
     create(admin, "reused", "CHANGED@example.invalid", dept_b)
-    assert log(Client(root), "changed@example.invalid", code=401) == absent
-    print("PASS: email edit invalidates previous alias until verified; global PATCH/create/approval/disabled/concurrent conflicts; deleted email can be reverified by a new account.")
+    assert log(Client(root), "changed@example.invalid")["username"] == "reused"
+    print("PASS: email edit replaces the previous alias; global PATCH/create/approval/disabled/concurrent conflicts; deleted email can be reverified by a new account.")
 
 
 if __name__ == "__main__":

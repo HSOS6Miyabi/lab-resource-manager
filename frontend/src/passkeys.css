@@ -1,4 +1,6 @@
 
+.remember-login { display:flex; align-items:center; gap:9px; min-height:36px; margin:0; cursor:pointer; font-size:.92rem; font-weight:500; }
+.remember-login input[type="checkbox"] { flex:none; width:18px; height:18px; min-height:0; margin:0; accent-color:var(--primary,#0b6078); }
 .passkey-signin { display:grid; gap:8px; margin:12px 0 0; min-width:0; }
 .passkey-signin button { display:flex; align-items:center; justify-content:center; gap:8px; width:100%; min-height:46px; }
 .passkey-signin :is(p,[role=status]) { overflow-wrap:anywhere; }

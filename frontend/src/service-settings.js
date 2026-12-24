@@ -145,48 +145,10 @@ export async function identityForm() {
   return '<div class="stack">' + samba + '<hr class="divider">' +
     '<lab-posix-id-cursors></lab-posix-id-cursors><hr class="divider">' + oidc + "</div>";
 }
-// A migration inventory is not a sign-off for switching authentication or removing the old service.
-export function legacySsoMigrationPanel(result) {
-  if (result?.detected !== true) {
-    return result?.detected === false && result.status === "not_detected"
-      ? '<p class="muted" data-legacy-sso-help>未检测到旧登录记录，不等于未安装旧服务。来源未核实前，请先核对部署记录并保留旧服务。</p>'
-      : "";
-  }
-  const c = result.counts;
-  const valid = c && [
-    c.identities, c.clients, c.linked_replacement_identities,
-    c.registered_replacement_clients, c.unmatched_identities, c.unmatched_clients,
-  ].every((count) => Number.isSafeInteger(count) && count >= 0);
-  const safe = result.status === "removal_ready" &&
-    result.data_verified === true && result.removal_ready === true &&
-    Array.isArray(result.blockers) && result.blockers.length === 0 && valid &&
-    c.identities === c.linked_replacement_identities &&
-    c.clients === c.registered_replacement_clients &&
-    c.unmatched_identities === 0 && c.unmatched_clients === 0;
-  const states = {
-    awaiting_inventory: "已发现旧单点登录记录。请从已确认的旧服务导出完整的身份和客户端清单，核对来源和数量。门户自身和基础设施客户端也应保留在清单。核验完成前请保留旧服务。",
-    needs_replacement: "请验证替代登录和应用接入。若仍有未映射的客户端，请逐项复核。门户自身和基础设施客户端也应保留在清单，不要为匹配数量删项。核验完成前请保留旧服务。",
-    blocked: "旧单点登录迁移未通过核验，请保留原服务。",
-  };
-  return '<hr class="divider"><section data-legacy-sso-migration aria-labelledby="legacy-sso-title">' +
-    '<h3 id="legacy-sso-title">旧单点登录迁移</h3>' +
-    (safe
-      ? '<p class="notice" role="status" data-legacy-uninstall-ready>迁移与替代接入已通过核验。可由管理员按维护流程卸载旧 Keycloak 服务；本系统不会自动卸载。</p>'
-      : '<p class="muted" role="status">' +
-        (Object.hasOwn(states, result.status) ? states[result.status] : "尚未取得可卸载确认，请保留原服务。") +
-        " 请勿卸载。</p>") +
-    (valid
-      ? '<p class="muted">替代身份已匹配 ' + c.linked_replacement_identities + " / " + c.identities +
-        "；应用已匹配 " + c.registered_replacement_clients + " / " + c.clients + "。</p>"
-      : "") +
-    "</section>";
-}
-
 async function oidcSettings() {
-  const [s, map, migration] = await Promise.all([
+  const [s, map] = await Promise.all([
     api("/admin/sso/config"),
     api("/admin/sso/links"),
-    api("/admin/sso/legacy-migration").catch(() => null),
   ]);
   const rows = arr(map);
   const callbacks = [
@@ -226,7 +188,6 @@ async function oidcSettings() {
         }) + button("copy-oidc-callbacks", "复制回调地址", "secondary")
       : "") +
     "</section>" +
-    legacySsoMigrationPanel(migration) +
     '<hr class="divider"><section><h3>身份绑定</h3>' +
     form(
       "oidc-link",

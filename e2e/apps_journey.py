@@ -68,7 +68,6 @@ def run_apps(i):
         page.get_by_label('接入协议').select_option(proto)
         expect(page.get_by_role('heading',name=title)).to_be_visible()
         expect(page.get_by_role('button',name='生成注册配置')).to_have_count(0)
-        expect(page.get_by_role('button',name='直接注册到 Keycloak')).to_have_count(0)
         expect(page.locator('[data-client-editor]')).to_have_count(0)
         header=page.locator('#dialog-title').bounding_box()
         close_box=page.locator('dialog[open]').get_by_role('button',name='关闭',exact=True).bounding_box()
@@ -96,6 +95,5 @@ def run_apps(i):
         expect(dp.locator('a[href="#/admin/apps"]')).to_have_count(0)
         i['goto'](dp,'admin/apps');expect(dp.locator('h1')).to_have_text('申请审批')
         assert api(low,'GET',f'/admin/sso/apps/{rid}/status').status==403
-        assert api(low,'GET','/admin/sso/legacy-migration').status==403
         assert api(low,'PATCH',f'/admin/resources/{rid}',{'name':'不应修改'}).status==403
     finally:low.close()

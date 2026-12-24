@@ -295,13 +295,14 @@ export async function authPage(path, token, suggestions = {}, verification = {})
         field("username", "用户名或邮箱", {
           required: true,
           attrs:
-            'autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="用户名或已验证邮箱"',
+            'autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" placeholder="用户名或非共享邮箱"',
         }) +
           field("password", "密码", {
             type: "password",
             required: true,
             attrs: 'autocomplete="current-password"',
-          }),
+          }) +
+          '<label class="remember-login"><input type="checkbox" name="remember_me" autocomplete="off">在此设备上保持登录 30 天</label>',
         "登录",
       ) +
       '<div class="auth-foot">' +

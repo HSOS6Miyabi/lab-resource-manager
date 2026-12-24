@@ -8,7 +8,7 @@ const submit = (label) => '<button type="submit" class="primary">' + label + "</
 export function termRecoveryLoginPage(wrap = (body) => body) {
   return wrap(heading("ACCOUNT TERM", "账户到期续期", "验证已到期账户后，只能查看期限和提交本人续期申请，不能访问实验室资源或应用。") +
     '<form method="post" data-term-action="login">' +
-    field("username", "用户名或已验证邮箱", { required: true, attrs: 'autocomplete="username" maxlength="254" autocapitalize="none" spellcheck="false"' }) +
+    field("username", "用户名或非共享邮箱", { required: true, attrs: 'autocomplete="username" maxlength="254" autocapitalize="none" spellcheck="false"' }) +
     field("password", "密码", { type: "password", required: true, attrs: 'autocomplete="current-password" maxlength="200"' }) +
     alert + '<div class="form-actions">' + submit("验证账户") + "</div></form>" + back());
 }

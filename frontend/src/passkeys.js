@@ -79,7 +79,7 @@ function message(node, text = "", failed = false) {
   node.classList.toggle("muted", !failed);
   node.textContent = text;
 }
-async function ceremony(prefix, payload, { signal, create = false, onOptions } = {}) {
+async function ceremony(prefix, payload, { signal, create = false, remember = false, onOptions } = {}) {
   const { flow_id, publicKey, suggested_name } = await api(prefix + "/options", { method: "POST", body: payload, signal });
   signal?.throwIfAborted();
   onOptions?.(suggested_name);
@@ -87,7 +87,7 @@ async function ceremony(prefix, payload, { signal, create = false, onOptions } =
   const credential = create ? await navigator.credentials.create(options) : await navigator.credentials.get(options);
   signal?.throwIfAborted();
   return api(prefix + "/verify", {
-    method: "POST", body: { flow_id, credential: publicCredential(credential, create) }, signal,
+    method: "POST", body: { flow_id, credential: publicCredential(credential, create), ...(remember ? { remember_me: true } : {}) }, signal,
   });
 }
 export function wireLoginPasskeys(form, signal, onAuthenticated, { termRecovery = false } = {}) {
@@ -114,7 +114,9 @@ export function wireLoginPasskeys(form, signal, onAuthenticated, { termRecovery 
     pending = control.disabled = true;
     message(status, "请在浏览器提示中使用通行密钥。");
     try {
-      const result = await ceremony(termRecovery ? "/account-term/passkey" : "/auth/passkey", {}, { signal });
+      const result = await ceremony(termRecovery ? "/account-term/passkey" : "/auth/passkey", {}, {
+        signal, remember: !termRecovery && form.elements.namedItem("remember_me")?.checked,
+      });
       if (!signal.aborted && form.isConnected) onAuthenticated(result);
     } catch (err) {
       if (!signal.aborted) message(status, errorText(err, "无法使用通行密钥，请重试或使用密码登录。"), true);

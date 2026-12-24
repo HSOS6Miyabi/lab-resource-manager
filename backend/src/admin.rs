@@ -846,6 +846,15 @@ pub async fn patch_avatar_policy(State(s): State<App>, h: HeaderMap, Json(v): J)
 }
 pub async fn patch_settings(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let who = administrator(&s, &h).await?;
+    if matches!(v["invite_email_policy"].as_str(), Some("required" | "before")) {
+        #[cfg(feature = "services")]
+        let ready = s.svc.email_verification_ready().await.map_err(|_| Error::internal())?;
+        #[cfg(not(feature = "services"))]
+        let ready = false;
+        if !ready {
+            return Err(Error::bad("请先配置 SMTP，并在通知设置中启用邮箱验证。"));
+        }
+    }
     let mut tx = s.pool.begin().await?;
     let (mut a, mut default): (Value, String) =
         sqlx::query_as("SELECT shells,default_shell FROM settings WHERE id=1 FOR UPDATE")

@@ -158,8 +158,15 @@ print("PASS: real isolated PostgreSQL avatar policy default, all three persisten
 
 if sys.argv[3]:
     capture=sys.argv[3]
+    try:
+        api("/admin/settings",{"invite_email_policy":"required"},method="PATCH")
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 422
+    else:
+        raise AssertionError("Required email verification needs SMTP")
     api("/admin/settings/smtp",{"host":"127.0.0.1","port":32187,"mode":"local_capture","from":"lab@example.invalid"},method="PUT")
     api("/admin/settings/notifications",{"email_verification":True},method="PUT")
+    api("/admin/settings",{"invite_email_policy":"required"},method="PATCH")
     def captured_mail():
         message = subprocess.check_output(["docker","exec",capture,"/usr/local/bin/node","-e",
             "fetch('http://127.0.0.1:32188/next').then(async r=>{if(!r.ok) throw Error('synthetic mail missing'); process.stdout.write(await r.text())}).catch(()=>process.exit(2))"],timeout=8)
@@ -177,17 +184,80 @@ if sys.argv[3]:
         else:
             raise AssertionError(f"{path}: expected HTTP 422 for the synthetic negative case")
 
-    assert api("/me/email",{"email":"qa-verified@example.invalid"})["ok"] is True
-    signed=re.search(r"#verify_email=([a-f0-9]{146,2048})",captured_mail()).group(1)
-    assert api("/auth/verify-email",{"token":signed},opener=anonymous())["ok"] is True
-    assert api("/me")["email"]=="qa-verified@example.invalid"
-    expect_422("/auth/verify-email", {"token":signed})
-    print("PASS: real isolated SMTP and anonymous portal email confirmation; explicit replay rejected.")
-
     def fixture_sql(statement):
         command = 'export PGPASSWORD="$(cat /run/secrets/pg_root_password)"; exec psql -XqAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d lab -c "$1"'
         return subprocess.check_output(["docker","exec",sys.argv[4],"sh","-ec",command,"sh",statement],
                                        timeout=8,encoding="utf-8").strip()
+
+    fixture_sql("UPDATE users SET require_verified_email=true WHERE username='imageqa'")
+    pending = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    login = api("/auth/login", {"username":"qa@example.invalid","password":password}, opener=pending)
+    assert login["verification_required"] and api("/me",opener=pending)["verification_required"]
+    try:
+        api("/me/resources",opener=pending)
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 403
+    else:
+        raise AssertionError("Resources accessible before required email confirmation")
+    assert api("/me/email",{"email":"qa-verified@example.invalid"},opener=pending)["ok"] is True
+    signed=re.search(r"#verify_email=([a-f0-9]{146,2048})",captured_mail()).group(1)
+    assert api("/auth/verify-email",{"token":signed},opener=anonymous())["ok"] is True
+    assert api("/me")["email"]=="qa-verified@example.invalid"
+    assert not api("/me",opener=pending)["verification_required"]
+    assert "items" in api("/me/resources",opener=pending)
+    api("/auth/logout",{},opener=pending)
+    fixture_sql("UPDATE users SET require_verified_email=false WHERE username='imageqa'")
+    expect_422("/auth/verify-email", {"token":signed})
+    print("PASS: real isolated SMTP and anonymous portal email confirmation; explicit replay rejected.")
+
+    def check_email_alias():
+        address = "qa-verified@example.invalid"
+        isolated = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        assert fixture_sql("UPDATE users SET email_verified=false WHERE username='imageqa' RETURNING email_verified") == "f"
+        try:
+            signed_in = api("/auth/login", {"username":address.upper(), "password":password}, opener=isolated)
+            assert signed_in["username"]=="imageqa" and not signed_in["email_verified"]
+            api("/auth/logout", {}, opener=isolated)
+            fixture_sql("UPDATE users SET directory_contact_only=true WHERE username='imageqa'")
+            try:
+                api("/auth/login", {"username":address, "password":password}, opener=isolated)
+            except urllib.error.HTTPError as exc:
+                assert exc.code==401
+            else:
+                raise AssertionError("Shared address accepted")
+        finally:
+            fixture_sql("UPDATE users SET directory_contact_only=false,email_verified=true WHERE username='imageqa'")
+
+    check_email_alias()
+
+    def imageqa_session_count():
+        return int(fixture_sql("SELECT count(*) FROM sessions WHERE user_id=(SELECT id FROM users WHERE username='imageqa')"))
+
+    def isolated_imageqa_login(remember_me, expected_seconds):
+        isolated = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        payload = {"username":"imageqa", "password":password}
+        if remember_me:
+            payload["remember_me"] = True
+        request = urllib.request.Request(origin + "/api/v1/auth/login", data=json.dumps(payload).encode(),
+            headers={"Content-Type":"application/json", "Origin":origin})
+        before = imageqa_session_count()
+        with isolated.open(request, timeout=8) as response:
+            assert json.load(response)["role"] == "admin"
+            set_cookie = response.headers.get("Set-Cookie", "")
+        max_age = re.search(r"(?:^|;\s*)Max-Age=(\d+)(?:;|$)", set_cookie)
+        assert max_age and int(max_age.group(1)) == expected_seconds, "Unexpected session lifetime"
+        assert imageqa_session_count() == before + 1
+        seconds_left = float(fixture_sql("SELECT extract(epoch FROM (expires_at-statement_timestamp())) FROM sessions WHERE user_id=(SELECT id FROM users WHERE username='imageqa') ORDER BY expires_at DESC LIMIT 1"))
+        assert expected_seconds - 10 <= seconds_left <= expected_seconds, (expected_seconds, seconds_left)
+        assert api("/auth/logout", {}, method="POST", opener=isolated) == {"ok":True}
+        assert imageqa_session_count() == before
+
+    isolated_imageqa_login(False, 43200)
+    isolated_imageqa_login(True, 2592000)
+    print("PASS: isolated password logins set 12-hour and 30-day cookie/database expirations; logout removes each session.")
 
     api("/admin/settings",{"invite_email_policy":"before"},method="PATCH")
     department = api("/admin/departments",{"name":"Synthetic mail verification department"})["id"]

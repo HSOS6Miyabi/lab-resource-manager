@@ -227,6 +227,62 @@ window.addEventListener("lab:password-change-required", () => {
   if (!needsPasswordRenewal(user)) void refreshPasswordRenewal();
 });
 
+function showEmailVerification(signal) {
+  document.title = "验证邮箱 · 实验室资源中心";
+  mountPage(authShell(
+    heading("ACCOUNT SECURITY", "登录成功，请验证邮箱",
+      "确认邮箱后即可使用资源中心和已授权的应用。") +
+    form("change-email", field("new_email", "接收验证邮件的邮箱", {
+      type: "email", required: true, value: user.email || "",
+    }), "发送验证邮件", "", button("logout", "退出登录", "ghost")) +
+    '<p role="status" class="muted" data-verification-status>打开邮件中的链接确认邮箱，回到此页后会自动继续。</p>' +
+    button("check-verification", "检查验证状态", "secondary")
+  ));
+  const account = user;
+  const unavailable = () => {
+    if (signal.aborted) return;
+    const status = app.querySelector("[data-verification-status]");
+    if (status) status.textContent = "系统尚未启用验证邮件。请联系管理员开通邮件服务或核实你的邮箱。";
+    app.querySelector('form[data-f="change-email"] button[type="submit"]')?.setAttribute("disabled", "");
+  };
+  api("/public/mail-capabilities").then(
+    (r) => { if (r.email_verification === false) unavailable(); },
+    (e) => { if (e.status === 404) unavailable(); },
+  );
+  let checking = false;
+  const check = async () => {
+    if (checking || signal.aborted || document.hidden) return;
+    checking = true;
+    try {
+      const updated = currentUser(await api("/me"));
+      if (signal.aborted || user !== account) return;
+      if (updated.id !== account.id) {
+        user = null;
+        go("login");
+        return;
+      }
+      if (!updated.verification_required) {
+        user = updated;
+        finishLogin();
+      }
+    } catch (error) {
+      if (!signal.aborted && error.status === 401) {
+        user = null;
+        go("login");
+      }
+    } finally {
+      checking = false;
+    }
+  };
+  window.addEventListener("focus", check, { signal });
+  document.addEventListener("visibilitychange", check, { signal });
+  if (typeof BroadcastChannel === "function") {
+    const channel = new BroadcastChannel("lab-email-confirmed");
+    channel.onmessage = check;
+    signal.addEventListener("abort", () => channel.close(), { once: true });
+  }
+}
+
 function finishLogin() {
   const flow = q.get("flow");
   if (needsPasswordRenewal(user) || user?.verification_required) return render();
@@ -289,9 +345,7 @@ async function render() {
       return;
     }
     if (user?.verification_required && path !== "verify-email") {
-      mountPage(authShell(heading("MEMBERSHIP","请先验证邮箱","完成邮箱验证后即可使用资源中心。") +
-        form("change-email",field("new_email","邮箱",{type:"email",required:true,value:user.email || ""}),"发送验证邮件","",button("logout","退出登录","ghost")) +
-        button("check-verification","我已验证，继续登录","secondary")));
+      showEmailVerification(passkeySignal);
       return;
     }
     if (path === "login" && user && !q.has("ssh")) {
@@ -672,8 +726,13 @@ document.addEventListener("click", async (e) => {
       return render();
     }
     if (a === "check-verification") {
-      user = currentUser(await api("/me"));
-      if (user.verification_required) return flash("邮箱尚未验证，请打开邮件中的链接。");
+      const updated = currentUser(await api("/me"));
+      if (updated.id !== user?.id) {
+        user = null;
+        return go("login");
+      }
+      if (updated.verification_required) return flash("邮箱尚未验证，请打开邮件中的链接。");
+      user = updated;
       return finishLogin();
     }
     if (a === "copy-invitation") {
@@ -1119,6 +1178,7 @@ document.addEventListener("submit", async (e) => {
       return;
     }
     if (a === "login") {
+      o.remember_me = f.elements.namedItem("remember_me").checked;
       user = currentUser(await post("/auth/login", o));
       finishLogin();
       return;
@@ -1186,6 +1246,12 @@ document.addEventListener("submit", async (e) => {
         token:
           presentedLink?.route === "verify-email" ? presentedLink.token : null,
       });
+      if (typeof BroadcastChannel === "function") {
+        const channel = new BroadcastChannel("lab-email-confirmed");
+        channel.postMessage("confirmed");
+        channel.close();
+      }
+      user = null;
       flash("邮箱已验证");
       history.replaceState(null, "", "#/login");
       return render();
@@ -1226,7 +1292,9 @@ document.addEventListener("submit", async (e) => {
     }
     if (a === "change-email") {
       await post("/me/email", { email: o.new_email });
-      flash("已提交验证请求，请检查新邮箱");
+      const status = app.querySelector("[data-verification-status]");
+      if (status) status.textContent = "请查收验证邮件。链接在 24 小时内有效，确认后回到此页即可继续。";
+      else flash("已提交验证请求，请检查新邮箱");
       return;
     }
     if (a === "add-key") {
@@ -1596,6 +1664,12 @@ document.addEventListener("submit", async (e) => {
     }
   } catch (ex) {
     if (!current()) return;
+    if (a === "login" && ex.status === 401) {
+      failure(f, Error(o.username.includes("@")
+        ? "登录失败。请检查邮箱和密码，或改用用户名登录。多人共用的邮箱不能用于登录。"
+        : "登录失败。请检查用户名和密码。账号已到期时，请选择账户到期续期。"));
+      return;
+    }
     if (a === "login" && ex.status === 403 && ex.code === "directory_password_change_required" && f.isConnected) {
       f.reset();
       mountDirectoryRenewal(o.username);
