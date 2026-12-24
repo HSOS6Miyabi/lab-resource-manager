@@ -44,7 +44,7 @@ def gate():
         serve_real_ldap(terminate)
 
 def serve_real_ldap(stop):
-    import ldap  # Production image's actual python-ldap; CA and private network only.
+    import ldap
     base = "dc=fixture,dc=invalid"
     root = "cn=fixture-root," + base
     editor = "cn=editor,dc=directory-editor"
@@ -104,11 +104,20 @@ def serve_real_ldap(stop):
                 add(f"cn={name},{base}",objectClass=["organizationalRole"],cn=[name])
             add(f"cn=users,cn=groups,{base}",objectClass=["posixGroup","sambaGroupMapping"],
                 cn=["users"],gidNumber=["5210"],sambaSID=["S-1-5-21-111-222-333-513"],sambaGroupType=["2"])
-            conn.unbind_s()
+            def check_password_fields():
+                for account in ("locknew", "locknewb"):
+                    result = conn.search_s(f"uid={account},cn=users,{base}", ldap.SCOPE_BASE,
+                        "(&(userPassword=*)(sambaNTPassword=*)(sambaPwdLastSet=*)(shadowLastChange=*))", ["1.1"])
+                    assert len(result)==1 and not result[0][1]
             Path("/tmp/real-ldap-ready").touch()
             reset_request = Path("/tmp/ppolicy-force-reset")
             while not stop.wait(.1):
+                if Path("/tmp/verify-provisioning").exists() and not Path("/tmp/provisioning-ok").exists():
+                    check_password_fields()
+                    Path("/tmp/provisioning-ok").touch()
                 if reset_request.exists():
+                    check_password_fields()
+                    conn.unbind_s()
                     username, reset_password = reset_request.read_text().splitlines()
                     # Keep the same database. Activate mandatory changes only after
                     # provisioning and the ordinary owner password change.
@@ -305,6 +314,12 @@ def journey(work, project, image, ldap_image):
             "from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.stdin.read())",path),
             input=value,text=True,timeout=4,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
+    def directory_editor(request):
+        result = subprocess.run((*compose,"exec","-T","api","/usr/local/bin/lab-directory-editor"),
+            input=json.dumps(request),text=True,timeout=18,check=True,
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        return json.loads(result.stdout)
+
     restart(1636)
     assert call(alice,"GET","/me")["username"]=="lockadmina"
     assert call(bob,"GET","/me")["username"]=="lockadminb"
@@ -390,6 +405,8 @@ def journey(work, project, image, ldap_image):
           JOIN resource_groups rg ON rg.id=g.group_id WHERE a.id IN ({app},{app_b}) AND rg.department_id=a.department_id)
       AND (SELECT count(*)={int(before[4])+2} FROM lab_posix_used_numbers WHERE kind='uid')""")=="t"
     print("PASS: actual certificate-checked slapd initialized both SMB identities with distinct reserved UIDs, accurate audit and department grants.",flush=True)
+    fixture_input("/tmp/verify-provisioning","ready")
+    wait_for(lambda:exists("/tmp/provisioning-ok"),"Missing POSIX or Samba password attributes",10)
     for service in ("api","web","slow-ldap"):
         owned(service)
     pg = command("ps","-q","postgres")
@@ -435,6 +452,45 @@ def journey(work, project, image, ldap_image):
     normal = client()
     assert call(normal,"POST","/auth/login",login)["id"]==member
     assert any(row["id"]==shared for row in call(normal,"GET","/me/resources")["items"])
+
+    uid = int(sql("SELECT uid_number FROM users WHERE username='locknew' AND directory_managed"))
+    directory_user = directory_editor({"kind":"user","op":"read","name":"locknew","number":uid})
+    assert directory_user["name"]=="locknew" and directory_user["revision"]
+    assert directory_user["fields"]["uidNumber"]==str(uid)
+    phone = "+1 202 555 0199"
+    assert directory_editor({"kind":"user","op":"write","name":"locknew","number":uid,
+        "revision":directory_user["revision"],"changes":{"telephoneNumber":phone}})=={"ok":True}
+    stale = directory_editor({"kind":"user","op":"write","name":"locknew","number":uid,
+        "revision":directory_user["revision"],"changes":{"title":"Stale synthetic value"}})
+    assert stale=={"error":"conflict"}, stale
+    directory_user = directory_editor({"kind":"user","op":"read","name":"locknew","number":uid})
+    assert directory_user["fields"]["telephoneNumber"]==phone
+    assert directory_user["fields"]["title"]==""
+    directory_group = directory_editor({"kind":"group","op":"read","name":"users","number":5210})
+    assert directory_group["fields"]["gidNumber"]=="5210"
+    assert directory_group["fields"]["sambaSID"]=="S-1-5-21-111-222-333-513"
+
+    target = {"kind":"user","name":"locknew","number":uid}
+    assert directory_editor(dict(target,op="photo",jpeg="ffd8fffe00044142ffd9"))=={"ok":True}
+    shell = directory_user["fields"]["loginShell"]
+    key = "ssh-ed25519 SyntheticFixture"
+    sync = dict(target,op="sync_login",shell=shell,keys=[key],expected=[])
+    assert directory_editor(sync)["ssh_public_keys"]=="applied"
+    assert directory_editor(dict(target,op="read"))["fields"]["sshPublicKey"]==[key]
+    assert directory_editor(dict(sync,keys=[],expected=["stale"]))=={"error":"conflict"}
+    assert directory_editor(dict(sync,keys=[],expected=[key]))["ssh_public_keys"]=="applied"
+
+    locknewb_row = json.loads(sql("SELECT json_build_array(id,uid_number) FROM users "
+        "WHERE username='locknewb' AND directory_managed"))
+    locknewb_id, locknewb_uid = map(int,locknewb_row)
+    locknewb_directory = directory_editor({"kind":"user","op":"read","name":"locknewb",
+        "number":locknewb_uid})
+    admin_password = secrets.token_urlsafe(22)+"Aa9!"
+    assert call(root,"POST",f"/admin/users/{locknewb_id}/reset-password",
+        {"revision":locknewb_directory["revision"],"new_password":admin_password})["ok"]
+    call(client(),"POST","/auth/login",dict(username="locknewb",password=pw),status=401)
+    assert call(client(),"POST","/auth/login",dict(username="locknewb",password=admin_password))["id"]==locknewb_id
+
     changed = secrets.token_urlsafe(22)+"Aa9!"
     assert call(normal,"POST","/me/password",dict(current_password=pw,new_password=changed))["ok"]
     call(normal,"GET","/me",status=401)

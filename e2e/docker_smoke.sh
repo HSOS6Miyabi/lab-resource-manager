@@ -44,6 +44,7 @@ for service in api web; do
   cid="$("${compose[@]}" ps -q "$service")"
   test -n "$cid"
   test "$(docker inspect --format '{{.Image}}' "$cid")" = "$expected"
+  docker exec "$cid" sh -ec 'test ! -e /usr/bin/python3; test ! -e /usr/local/lib/directory_editor.py; test -x /usr/local/bin/lab-directory-editor'
 done
 
 # Exercise email verification only in this disposable PR project.

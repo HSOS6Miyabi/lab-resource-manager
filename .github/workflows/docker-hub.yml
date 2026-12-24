@@ -32,6 +32,7 @@ jobs:
       - name: Validate deployment configuration
         shell: bash
         run: |
+          node --test e2e/directory-tools.test.mjs
           python3 -m venv "$RUNNER_TEMP/lab-ci-python"
           "$RUNNER_TEMP/lab-ci-python/bin/python" -m pip --disable-pip-version-check install PyYAML==6.0.3
           "$RUNNER_TEMP/lab-ci-python/bin/python" e2e/verify_packaging.py

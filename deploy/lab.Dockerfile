@@ -42,7 +42,8 @@ RUN rustc --edition=2021 -O --test backend/src/diagnostics.rs -o /tmp/lab-diagno
  && /tmp/lab-diagnostic-check --test-threads=1 \
  && rm /tmp/lab-diagnostic-check
 RUN cargo build --manifest-path backend/Cargo.toml --release --locked --bin lab-resource-manager \
- && cargo build --manifest-path identity/Cargo.toml --release --locked --bin lab-identity --bin lab-host-policy --bin lab-ldif-preflight \
+ && cargo test --manifest-path identity/Cargo.toml --release --locked --bin lab-directory-editor \
+ && cargo build --manifest-path identity/Cargo.toml --release --locked --bin lab-identity --bin lab-directory-editor --bin lab-host-policy --bin lab-ldif-preflight \
  && cargo build --manifest-path ldap-ha/Cargo.toml --release --locked --bin lab-ldap-ha
 
 FROM debian:trixie-slim
@@ -51,13 +52,13 @@ FROM debian:trixie-slim
 RUN echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections \
  && apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl ffmpeg jq ldap-utils libssl3t64 nginx slapd slapd-contrib python3-ldap \
+      ca-certificates curl ffmpeg jq ldap-utils libssl3t64 nginx slapd slapd-contrib \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 lab \
  && useradd -u 10001 -g lab -M -s /usr/sbin/nologin lab \
  && install -d -m 0750 -o 10001 -g 10001 /var/lib/lab/attachments /run/lab-identity-ipc /run/lab-identity/staged \
  && install -d -m 0700 -o 10001 -g 10001 /var/lib/ldap-ha /run/ldap-ha /run/lab-ldapi
-COPY --from=native /out/release/lab-resource-manager /out/release/lab-identity /out/release/lab-ldif-preflight /out/release/lab-ldap-ha /usr/local/bin/
+COPY --from=native /out/release/lab-resource-manager /out/release/lab-identity /out/release/lab-directory-editor /out/release/lab-ldif-preflight /out/release/lab-ldap-ha /usr/local/bin/
 COPY --from=native /out/release/lab-host-policy /usr/local/share/lab/lab-host-policy
 COPY --from=pam /out/release/lab-login-forwarder /usr/local/bin/
 COPY --from=pam /out/release/libpam_lab_https.so /usr/local/share/lab/pam_lab_https.so
@@ -66,8 +67,7 @@ COPY --from=provider /usr/local/bin/node /usr/local/bin/node
 COPY --from=provider /opt/provider /opt/provider
 RUN node --version
 COPY --from=frontend /src/dist/ /usr/share/nginx/html/
-COPY --chmod=0644 deploy/directory_editor.py /usr/local/lib/directory_editor.py
-RUN python3 -IB -c "import runpy; runpy.run_path('/usr/local/lib/directory_editor.py')" \
+RUN ! command -v python3 && ! command -v python && test -x /usr/local/bin/lab-directory-editor \
  && test -r /usr/lib/ldap/smbk5pwd.so && test -r /usr/lib/ldap/argon2.so
 COPY --chmod=0755 deploy/api-entrypoint.sh /usr/local/bin/lab-entrypoint
 COPY --chmod=0755 deploy/render-ingress.sh /usr/local/bin/lab-render-ingress

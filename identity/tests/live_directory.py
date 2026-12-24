@@ -81,7 +81,7 @@ def main():
   check_run([str(bindir/'ldapadd'),'-x','-H',uri,'-D',admin,'-y',str(cred)],input=bootstrap,env=ev)
   private(tmp/'stage/pilot.ldif',raw);private(tmp/'target.ldif',bootstrap)
   token=secrets.token_urlsafe(40)
-  env={**ev,'LAB_IDENTITY_LDAPADD':str(bindir/'ldapadd'),'LAB_IDENTITY_LDAPSEARCH':str(bindir/'ldapsearch'),'LAB_IDENTITY_TOKEN':token,'LAB_IDENTITY_BIND':f'127.0.0.1:{appport}','LAB_IDENTITY_STAGE':str(tmp/'stage'),'LAB_IDENTITY_TARGET_SNAPSHOT':str(tmp/'target.ldif'),'LAB_IDENTITY_BASE':SFX,'LAB_IDENTITY_CLI':str(ROOT/'ldif_import.py'),'LAB_IDENTITY_TARGET_URI':uri,'LAB_IDENTITY_BIND_DN':admin,'LAB_IDENTITY_CA':str(crt),'LAB_IDENTITY_PASSWORD_FILE':str(cred),'LAB_IDENTITY_SOCKET':str(tmp/'ipc/auth.sock'),'LAB_IDENTITY_PASSWORD_CHANGE_MODE':'ldap-only'}
+  env={**ev,'LAB_IDENTITY_LDAPADD':str(bindir/'ldapadd'),'LAB_IDENTITY_LDAPSEARCH':str(bindir/'ldapsearch'),'LAB_IDENTITY_TOKEN':token,'LAB_IDENTITY_BIND':f'127.0.0.1:{appport}','LAB_IDENTITY_STAGE':str(tmp/'stage'),'LAB_IDENTITY_TARGET_SNAPSHOT':str(tmp/'target.ldif'),'LAB_IDENTITY_BASE':SFX,'LAB_IDENTITY_CLI':str(ROOT/'tests'/'reference'/'ldif_import.py'),'LAB_IDENTITY_TARGET_URI':uri,'LAB_IDENTITY_BIND_DN':admin,'LAB_IDENTITY_CA':str(crt),'LAB_IDENTITY_PASSWORD_FILE':str(cred),'LAB_IDENTITY_SOCKET':str(tmp/'ipc/auth.sock'),'LAB_IDENTITY_PASSWORD_CHANGE_MODE':'ldap-only'}
   for role,(name,pw,path) in rolefiles.items():
    env['LAB_IDENTITY_'+role.upper()+'_DN']=name;env['LAB_IDENTITY_'+role.upper()+'_PASSWORD_FILE']=str(path)
   recoverytoken=secrets.token_urlsafe(43);env['LAB_IDENTITY_RECOVERY_TOKEN']=recoverytoken

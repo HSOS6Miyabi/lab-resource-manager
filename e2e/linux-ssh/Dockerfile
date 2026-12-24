@@ -3,7 +3,7 @@ ARG QA_BASE=kenvix/lab-resource-manager:latest
 FROM ${QA_BASE}
 USER root
 # The LDAPS fixture needs only the official Debian Samba schema, not a Samba daemon.
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server openssh-client sshpass python3 \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server openssh-client sshpass python3 python3-ldap \
  && schema_tmp="$(mktemp -d)" \
  && chown _apt "$schema_tmp" \
  && (cd "$schema_tmp" && apt-get download samba \
