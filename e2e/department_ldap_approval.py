@@ -1,5 +1,6 @@
 """Native private LDAP fixture: verified TLS failure, then actual LDAP/Samba create and readback."""
 from concurrent.futures import ThreadPoolExecutor
+import datetime as dt
 from pathlib import Path
 import http.cookiejar
 import json
@@ -15,6 +16,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 def gate():
@@ -104,7 +106,40 @@ def serve_real_ldap(stop):
                 cn=["users"],gidNumber=["5210"],sambaSID=["S-1-5-21-111-222-333-513"],sambaGroupType=["2"])
             conn.unbind_s()
             Path("/tmp/real-ldap-ready").touch()
-            stop.wait(180)
+            reset_request = Path("/tmp/ppolicy-force-reset")
+            while not stop.wait(.1):
+                if reset_request.exists():
+                    username, reset_password = reset_request.read_text().splitlines()
+                    # Keep the same database. Activate mandatory changes only after
+                    # provisioning and the ordinary owner password change.
+                    child.terminate()
+                    child.wait(timeout=5)
+                    cfg.write_text(cfg.read_text().replace("moduleload smbk5pwd", "moduleload ppolicy")
+                        .replace("overlay smbk5pwd\nsmbk5pwd-enable samba\nsmbk5pwd-enable shadow",
+                                 f"overlay ppolicy\nppolicy_default cn=policy,{base}\nppolicy_hash_cleartext"))
+                    child = subprocess.Popen(child.args,stdout=subprocess.DEVNULL)
+                    conn = ldap.initialize(uri)
+                    conn.protocol_version = ldap.VERSION3
+                    conn.network_timeout = 1
+                    for _ in range(60):
+                        try:
+                            conn.simple_bind_s(root,pw)
+                            break
+                        except ldap.SERVER_DOWN:
+                            time.sleep(.1)
+                    else:
+                        raise RuntimeError("policy directory did not start")
+                    add(f"cn=policy,{base}",objectClass=["organizationalRole","pwdPolicy"],cn=["policy"],
+                        pwdAttribute=["userPassword"],pwdAllowUserChange=["TRUE"],pwdSafeModify=["TRUE"],
+                        pwdMustChange=["TRUE"],pwdMaxAge=["0"],pwdMinAge=["0"],pwdMinLength=["12"],
+                        pwdGraceAuthNLimit=["0"])
+                    conn.modify_s(f"uid={username},cn=users,{base}",[
+                        (ldap.MOD_REPLACE,"userPassword",[reset_password.encode()])
+                    ])
+                    conn.unbind_s()
+                    Path("/tmp/ppolicy-force-reset-done").touch()
+                    stop.wait(120)
+                    break
         finally:
             if child.poll() is None:
                 child.terminate()
@@ -113,6 +148,39 @@ def serve_real_ldap(stop):
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait(timeout=2)
+
+def verify_directory_term_offline(*, origin, project, call, sql, client,
+                                  username, user_id, fixture_password):
+    url = urllib.parse.urlsplit(origin)
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    assert os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+    assert (url.scheme, url.hostname, url.port) == ("http", "127.0.0.1", 18097)
+    assert re.fullmatch(r"lab-dept-ldap-qa-[0-9-]+", project)
+    assert username == "locknew" and type(user_id) is int and user_id > 0
+    account = f"id={user_id} AND username='locknew' AND directory_managed AND password_hash IS NULL"
+    assert sql(f"SELECT count(*) FROM users WHERE {account} AND state='active' AND expires_on IS NULL") == "1"
+    proof = {"username": username, "password": fixture_password}
+    normal, recovery = client(), client()
+    def sessions():
+        return sql(f"""SELECT json_build_array(
+          (SELECT count(*) FROM sessions WHERE user_id={user_id}),
+          (SELECT count(*) FROM portal_term_recovery_sessions WHERE user_id={user_id}))""")
+    before = sessions()
+    # The original approval fixture has LDAPS provisioning, not the normal
+    # login UDS bridge. Never infer authentication from provisioning success.
+    assert call(normal, "POST", "/auth/login", proof, status=503)["error"]["code"] == "directory_offline"
+    call(recovery, "POST", "/account-term/login", proof, status=401)
+    expired = (dt.datetime.now(dt.timezone.utc).date() - dt.timedelta(days=1)).isoformat()
+    sql(f"UPDATE users SET expires_on=DATE '{expired}' WHERE {account}")
+    call(normal, "POST", "/auth/login", proof, status=401)
+    assert call(recovery, "POST", "/account-term/login", proof, status=503)["error"]["code"] == "directory_offline"
+    call(recovery, "GET", "/account-term/status", status=401)
+    call(recovery, "POST", "/account-term/renew",
+         {"reason": "Synthetic offline non-mutation check", "expires_on": None}, status=401)
+    assert sessions() == before
+    assert sql(f"SELECT expires_on::text FROM users WHERE {account}") == expired
+    print("PASS: isolated directory provisioning works, but without login authority neither normal nor restricted authentication creates a session.", flush=True)
+
 
 def journey(work, project, image, ldap_image):
     if not (work.name.startswith("lab-dept-ldap-qa.") and
@@ -130,10 +198,11 @@ def journey(work, project, image, ldap_image):
         return urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
-    def call(agent, method, path, body=None, status=200):
+    def call(agent, method, path, body=None, status=200, *, key=None):
         request = urllib.request.Request(origin+"/api/v1"+path, method=method,
                     data=None if body is None else json.dumps(body).encode(), headers={
                         "Origin":origin, "Content-Type":"application/json",
+                        **({"Authorization":"Bearer "+key} if key else {}),
                     })
         try:
             with agent.open(request, timeout=18) as res:
@@ -231,6 +300,11 @@ def journey(work, project, image, ldap_image):
                              timeout=3,check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         return check.returncode==0
 
+    def fixture_input(path, value):
+        subprocess.run((*compose,"exec","-T","slow-ldap","python3","-c",
+            "from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.stdin.read())",path),
+            input=value,text=True,timeout=4,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+
     restart(1636)
     assert call(alice,"GET","/me")["username"]=="lockadmina"
     assert call(bob,"GET","/me")["username"]=="lockadminb"
@@ -316,6 +390,71 @@ def journey(work, project, image, ldap_image):
           JOIN resource_groups rg ON rg.id=g.group_id WHERE a.id IN ({app},{app_b}) AND rg.department_id=a.department_id)
       AND (SELECT count(*)={int(before[4])+2} FROM lab_posix_used_numbers WHERE kind='uid')""")=="t"
     print("PASS: actual certificate-checked slapd initialized both SMB identities with distinct reserved UIDs, accurate audit and department grants.",flush=True)
+    for service in ("api","web","slow-ldap"):
+        owned(service)
+    pg = command("ps","-q","postgres")
+    assert re.fullmatch(r"[0-9a-f]{64}", pg)
+    pg_labels = ('{{index .Config.Labels "com.docker.compose.project"}}/'
+                 '{{index .Config.Labels "com.docker.compose.service"}}')
+    assert subprocess.check_output(("docker","inspect","--format",pg_labels,pg),
+        timeout=4,text=True).strip() == f"{project}/postgres"
+    member = int(sql("SELECT id FROM users WHERE username='locknew' AND directory_managed AND password_hash IS NULL"))
+    verify_directory_term_offline(origin=origin, project=project, call=call, sql=sql, client=client,
+                                   username="locknew", user_id=member, fixture_password=pw)
+    # Exercise the image's real UDS client and LDAP bind after the offline case.
+    extra = work/"compose.identity-test.yaml"
+    extra.write_text("""services:
+  api:
+    environment:
+      LAB_IDENTITY_SOCKET: /tmp/identity-test/service.sock
+      LAB_IDENTITY_TOKEN_FILE: /run/secrets/identity-test
+      LAB_IDENTITY_CA: /run/directory-ca.pem
+      LAB_IDENTITY_PASSWORD_CHANGE_MODE: directory-managed-smb
+    volumes:
+      - ./.secrets/identity-test:/run/secrets/identity-test:ro
+""")
+    compose.extend(["-f",str(extra)])
+    restart(1637)
+    command("exec","-T","api","mkdir","-m","700","/tmp/identity-test")
+    command("exec","-T","-d","api","/usr/local/bin/lab-identity")
+    wait_for(lambda:command("exec","-T","api","sh","-c","if test -S /tmp/identity-test/service.sock; then echo yes; fi")=="yes","identity socket",10)
+    login = dict(username="locknew",password=pw)
+    restricted = client()
+    call(restricted,"POST","/auth/login",login,status=401)
+    assert call(restricted,"POST","/account-term/login",login)["status"]=="expired"
+    call(restricted,"GET","/me/resources",status=401)
+    future = (dt.datetime.now(dt.timezone.utc).date()+dt.timedelta(days=30)).isoformat()
+    request = call(restricted,"POST","/account-term/renew",dict(expires_on=future,reason="Directory renewal"))
+    assert request["status"]=="pending"
+    keys = [call(actor,"POST","/me/api-keys",dict(name="Synthetic renewal",days=1,
+            scopes=["applications","approve"])) for actor in (alice,bob)]
+    payload = dict(id=request["id"], expires_on=future)
+    call(client(),"POST","/automation/approve",payload,status=404,key=keys[1]["key"])
+    assert call(client(),"POST","/automation/approve",payload,key=keys[0]["key"])["ok"]
+    call(restricted,"GET","/account-term/status",status=401)
+    normal = client()
+    assert call(normal,"POST","/auth/login",login)["id"]==member
+    assert any(row["id"]==shared for row in call(normal,"GET","/me/resources")["items"])
+    changed = secrets.token_urlsafe(22)+"Aa9!"
+    assert call(normal,"POST","/me/password",dict(current_password=pw,new_password=changed))["ok"]
+    call(normal,"GET","/me",status=401)
+    call(normal,"POST","/auth/login",login,status=401)
+    assert call(normal,"POST","/auth/login",dict(username="locknew",password=changed))["id"]==member
+    reset_password = secrets.token_urlsafe(22)+"Aa9!"
+    fixture_input("/tmp/ppolicy-force-reset",f"locknew\n{reset_password}\n")
+    wait_for(lambda:exists("/tmp/ppolicy-force-reset-done"),"OpenLDAP ppolicy reset did not complete",20)
+    forced = client()
+    session_count = sql(f"SELECT count(*) FROM sessions WHERE user_id={member}")
+    assert call(forced,"POST","/auth/login",dict(username="locknew",password=reset_password),403)["error"]["code"]=="directory_password_change_required"
+    call(forced,"GET","/me",status=401)
+    assert sql(f"SELECT count(*) FROM sessions WHERE user_id={member}")==session_count
+    replacement = secrets.token_urlsafe(22)+"Aa9!"
+    assert call(forced,"POST","/auth/directory-reset",dict(username="locknew",
+        current_password=reset_password,new_password=replacement))["ok"]
+    call(client(),"POST","/auth/login",dict(username="locknew",password=reset_password),status=401)
+    assert call(client(),"POST","/auth/login",dict(username="locknew",password=replacement))["id"]==member
+    print("PASS: LDAPS bind, expired renewal, approval, resource access, directory password change and sign-in.",flush=True)
+    print("PASS: OpenLDAP ppolicy change-after-reset returned 403 without a session; directory reset replaced the temporary password and restored sign-in.",flush=True)
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["tls"]:

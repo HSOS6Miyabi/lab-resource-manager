@@ -14,7 +14,9 @@ export function passwordRenewalPage(user) {
     heading(
       "ACCOUNT SECURITY",
       "设置新密码",
-      expired
+      user?.password_change_reason === "directory"
+        ? "目录要求修改密码。请填写当前密码和新密码，更新后重新登录。"
+        : expired
         ? "登录密码已过期。请更新密码，然后使用新密码重新登录资源中心。"
         : "账号需要更新登录密码。更新后请使用新密码重新登录资源中心。",
     ) +

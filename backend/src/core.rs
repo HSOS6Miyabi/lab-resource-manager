@@ -350,7 +350,10 @@ pub async fn management_scope(s: &App, h: &HeaderMap) -> Result<ManagementScope,
     let site = s.sites.resolve(h).ok_or_else(Error::forbidden)?;
     let t = cookie_token(h, site.cookie_name()).ok_or_else(Error::unauth)?;
     let (id,role,dep,lab):(i64,String,Option<i64>,Option<i64>)=sqlx::query_as("SELECT u.id,u.role,u.department_id,l.id FROM sessions k JOIN users u ON u.id=k.user_id LEFT JOIN labs l ON l.id=u.lab_id AND l.department_id=u.department_id AND l.active WHERE (u.email_verified OR NOT u.require_verified_email) AND k.token_digest=$1 AND (k.site_key=$2 OR ($3 AND k.site_key IS NULL)) AND k.expires_at>now() AND u.state='active' AND (u.expires_on IS NULL OR u.expires_on>=(now() AT TIME ZONE 'UTC')::date)").bind(digest(t)).bind(site.key()).bind(s.sites.legacy_root()).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
-    match (role.as_str(), dep, lab) {
+    scope_for(id, &role, dep, lab)
+}
+pub(crate) fn scope_for(id:i64, role:&str, dep:Option<i64>, lab:Option<i64>) -> Result<ManagementScope,Error> {
+    match (role, dep, lab) {
         ("admin", _, _) => Ok(ManagementScope::Global(id)),
         ("lab_admin",Some(department),Some(lab))=>Ok(ManagementScope::Lab{actor:id,department,lab}),
         ("department_admin", Some(d), _) => Ok(ManagementScope::Department {

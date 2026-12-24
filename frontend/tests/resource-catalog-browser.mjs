@@ -26,7 +26,7 @@ try {
   await server.listen();
   const base = "http://127.0.0.1:" + server.httpServer.address().port;
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_BIN || undefined });
-  const page = await browser.newPage();
+  const page = await browser.newPage({ viewport: { width: Number(process.env.TEST_WIDTH || 1440), height: 850 } });
   page.setDefaultTimeout(10000);
   const errors = [], requests = [];
   let role = "admin";
@@ -48,7 +48,8 @@ try {
     if (method === "POST" && path === "/admin/resources") body = { id: 100 };
     else if (method !== "GET") errors.push("Unexpected " + method + " " + path);
     else if (path === "/setup") body = { initialized: true };
-    else if (path === "/me") body = { id: 99, username: "fixture", real_name: "Fixture", role };
+    else if (path === "/me") body = { id: 99, username: "fixture", real_name: "Fixture", role, has_avatar: false };
+    else if (path === "/me/options") body = { shells: ["/bin/bash"], default_shell: "/bin/bash" };
     else if (path === "/admin/departments") body = { items: [], total: 0, page_size: 100 };
     else if (path === "/admin/settings") body = {};
     else if (path === "/admin/resources" || path === "/me/resources") {
@@ -100,7 +101,9 @@ try {
       assert.equal(await dialog.locator('select[name="kind"]').count(), 0);
       await dialog.locator('[name="name"]').fill("New " + scenario.kind);
       const response = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/v1/admin/resources");
+      const refreshed = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === "/api/v1" + endpoint);
       await dialog.locator('button[type="submit"]').click();
+      await refreshed;
       await response;
       const posted = requests.slice(start).filter((r) => r.method === "POST");
       assert.equal(posted.length, 1);
@@ -109,7 +112,9 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log("All four catalog routes, fixed filters, counts and creation types passed.");
+  const geometry = await page.evaluate(() => ({ width: innerWidth, documentWidth: document.documentElement.scrollWidth }));
+  assert.ok(geometry.documentWidth <= geometry.width + 1, JSON.stringify(geometry));
+  console.log(JSON.stringify({ catalogRoutes: 4, fixedFilters: true, counts: true, creationKinds: true, ...geometry, noHorizontalOverflow: true }));
 } finally {
   await browser?.close();
   await server.close();

@@ -1,4 +1,5 @@
 mod accounts;
+mod automation;
 mod password_policy;
 mod session_cleanup;
 mod passkeys;
@@ -289,6 +290,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api = Router::new()
         .route("/setup", get(accounts::setup_status).post(accounts::setup))
         .route("/auth/login", post(accounts::login))
+        .route("/auth/directory-reset", post(accounts::directory_reset))
+        .route("/account-term/login", post(accounts::term_login))
+        .route("/account-term/status", get(accounts::term_status))
+        .route("/account-term/renew", post(accounts::term_renew))
+        .route("/account-term/logout", post(accounts::term_logout))
         .route("/auth/logout", post(accounts::logout))
         .route("/public/invitations/email", post(invitations::verify_address))
         .route("/public/invitations/resolve", post(invitations::resolve))
@@ -397,7 +403,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .fallback(|| async { Error::missing() });
     #[cfg(feature = "services")]
     let api = api.route("/admin/users/{id}/avatar", get(admin::user_avatar));
-    let api = api.merge(passkeys::routes());
+    let api = api.merge(passkeys::routes()).merge(automation::routes());
     #[cfg(feature = "sso")]
     let api = api.merge(federation::routes());
     let api = api.with_state(s.clone()).merge(extensions::routes(&s));

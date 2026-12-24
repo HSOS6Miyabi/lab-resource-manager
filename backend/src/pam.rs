@@ -147,7 +147,7 @@ async fn check(s: &App, addr: SocketAddr, h: &HeaderMap, mut q: Credentials, aut
         let ok = if managed {
             crate::directory::verify_login(&q.username, &p)
                 .await
-                .map_err(|_| offline())?
+                .or_else(|e| if e.1 == "directory_password_change_required" { Ok(false) } else { Err(offline()) })?
         } else {
             let exists = phc.is_some();
             verify(

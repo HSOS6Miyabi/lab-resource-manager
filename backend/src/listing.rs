@@ -503,7 +503,10 @@ macro_rules! scoped {
 }
 pub async fn applications(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>)->R {
     let scope=management_scope(&s,&h).await?;
-    scoped_page(&s,Dataset::Apps,scope.department(),scope.lab().map(|l|(scope.actor(),l)),p).await
+    approvals(&s,scope,p).await
+}
+pub(crate) async fn approvals(s:&App,scope:ManagementScope,p:Params)->R {
+    scoped_page(s,Dataset::Apps,scope.department(),scope.lab().map(|l|(scope.actor(),l)),p).await
 }
 pub async fn invitations(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>,
     axum::Extension(site): axum::Extension<crate::sites::Site>) -> R {
@@ -536,7 +539,10 @@ scoped!(audit_events, Audit);
 adm!(list_sso_links, SsoLinks);
 pub async fn member_resources(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>) -> R {
     let (id, _) = actor(&s, &h).await?;
-    page(&s, Dataset::MyResources, Some(id), p).await
+    catalog(&s,id,p).await
+}
+pub(crate) async fn catalog(s:&App,id:i64,p:Params)->R {
+    page(s, Dataset::MyResources, Some(id), p).await
 }
 pub async fn member_apps(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>) -> R {
     let (id, _) = actor(&s, &h).await?;

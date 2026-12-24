@@ -354,7 +354,7 @@ legend {
 select,
 textarea {
   width: 100%;
-  min-height: 42px;
+  min-height: 44px;
   padding: 9px 11px;
   border: 1px solid #bdcac1;
   border-radius: 8px;
