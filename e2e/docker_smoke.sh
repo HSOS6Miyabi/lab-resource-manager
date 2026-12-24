@@ -37,6 +37,12 @@ YAML
   compose+=(-f "$fixture/pgstat-compose.yaml")
 fi
 expected="$(docker image inspect --format '{{.Id}}' "$LAB_IMAGE")"
+docker run --rm --network none --read-only --user 0 --entrypoint /bin/sh "$expected" -ec '
+  test -x /usr/local/bin/lab-directory-editor
+  if command -v python || command -v python3; then exit 1; fi
+  files=$(find / -xdev \( -name "*.py" -o -name "*.pyc" -o -name "*.pyo" -o -name "libpython*.so*" -o -name "__pycache__" \) -print -quit)
+  test -z "$files"
+'
 "${compose[@]}" config --quiet
 "${compose[@]}" pull postgres
 "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 180
@@ -44,7 +50,6 @@ for service in api web; do
   cid="$("${compose[@]}" ps -q "$service")"
   test -n "$cid"
   test "$(docker inspect --format '{{.Image}}' "$cid")" = "$expected"
-  docker exec "$cid" sh -ec 'test ! -e /usr/bin/python3; test ! -e /usr/local/lib/directory_editor.py; test -x /usr/local/bin/lab-directory-editor'
 done
 
 # Exercise email verification only in this disposable PR project.
