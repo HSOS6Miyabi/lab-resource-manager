@@ -104,11 +104,20 @@ def serve_real_ldap(stop):
                 add(f"cn={name},{base}",objectClass=["organizationalRole"],cn=[name])
             add(f"cn=users,cn=groups,{base}",objectClass=["posixGroup","sambaGroupMapping"],
                 cn=["users"],gidNumber=["5210"],sambaSID=["S-1-5-21-111-222-333-513"],sambaGroupType=["2"])
-            conn.unbind_s()
+            def check_password_fields():
+                for account in ("locknew", "locknewb"):
+                    result = conn.search_s(f"uid={account},cn=users,{base}", ldap.SCOPE_BASE,
+                        "(&(userPassword=*)(sambaNTPassword=*)(sambaPwdLastSet=*)(shadowLastChange=*))", ["1.1"])
+                    assert len(result)==1 and not result[0][1]
             Path("/tmp/real-ldap-ready").touch()
             reset_request = Path("/tmp/ppolicy-force-reset")
             while not stop.wait(.1):
+                if Path("/tmp/verify-provisioning").exists() and not Path("/tmp/provisioning-ok").exists():
+                    check_password_fields()
+                    Path("/tmp/provisioning-ok").touch()
                 if reset_request.exists():
+                    check_password_fields()
+                    conn.unbind_s()
                     username, reset_password = reset_request.read_text().splitlines()
                     # Keep the same database. Activate mandatory changes only after
                     # provisioning and the ordinary owner password change.
@@ -396,6 +405,8 @@ def journey(work, project, image, ldap_image):
           JOIN resource_groups rg ON rg.id=g.group_id WHERE a.id IN ({app},{app_b}) AND rg.department_id=a.department_id)
       AND (SELECT count(*)={int(before[4])+2} FROM lab_posix_used_numbers WHERE kind='uid')""")=="t"
     print("PASS: actual certificate-checked slapd initialized both SMB identities with distinct reserved UIDs, accurate audit and department grants.",flush=True)
+    fixture_input("/tmp/verify-provisioning","ready")
+    wait_for(lambda:exists("/tmp/provisioning-ok"),"Missing POSIX or Samba password attributes",10)
     for service in ("api","web","slow-ldap"):
         owned(service)
     pg = command("ps","-q","postgres")
@@ -458,6 +469,16 @@ def journey(work, project, image, ldap_image):
     directory_group = directory_editor({"kind":"group","op":"read","name":"users","number":5210})
     assert directory_group["fields"]["gidNumber"]=="5210"
     assert directory_group["fields"]["sambaSID"]=="S-1-5-21-111-222-333-513"
+
+    target = {"kind":"user","name":"locknew","number":uid}
+    assert directory_editor(dict(target,op="photo",jpeg="ffd8fffe00044142ffd9"))=={"ok":True}
+    shell = directory_user["fields"]["loginShell"]
+    key = "ssh-ed25519 SyntheticFixture"
+    sync = dict(target,op="sync_login",shell=shell,keys=[key],expected=[])
+    assert directory_editor(sync)["ssh_public_keys"]=="applied"
+    assert directory_editor(dict(target,op="read"))["fields"]["sshPublicKey"]==[key]
+    assert directory_editor(dict(sync,keys=[],expected=["stale"]))=={"error":"conflict"}
+    assert directory_editor(dict(sync,keys=[],expected=[key]))["ssh_public_keys"]=="applied"
 
     locknewb_row = json.loads(sql("SELECT json_build_array(id,uid_number) FROM users "
         "WHERE username='locknewb' AND directory_managed"))
