@@ -74,7 +74,7 @@ try {
         "/admin/settings": { default_shell: "/bin/sh", shells: ["/bin/sh"], samba_rid_base: 4320 },
         "/admin/system/samba-sid": { prefix: "S-1-5-21-11-22-33", locked: false },
         "/admin/sso/config": { enabled: false },
-        "/admin/sso/links": [], "/admin/sso/legacy-migration": { detected: false, status: "not_detected" },
+        "/admin/sso/links": [],
       };
       return reply(mocks[target] ?? { items: [], total: 0, page: 1, page_size: 20 });
     });

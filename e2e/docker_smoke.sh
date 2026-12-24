@@ -191,7 +191,8 @@ if sys.argv[3]:
 
     def check_email_alias():
         address = "qa-verified@example.invalid"
-        isolated = anonymous()
+        isolated = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
         assert fixture_sql("UPDATE users SET email_verified=false WHERE username='imageqa' RETURNING email_verified") == "f"
         try:
             signed_in = api("/auth/login", {"username":address.upper(), "password":password}, opener=isolated)

@@ -11,7 +11,7 @@
 !sso/Cargo.*
 !sso/schema.sql
 !sso/*_adapter.rs
-!sso/legacy*.rs
+!sso/provider/provider.sql
 !sso/provider/
 !sso/provider/*.js
 !sso/provider/package*.json

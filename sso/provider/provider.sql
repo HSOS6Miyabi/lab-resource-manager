@@ -59,6 +59,26 @@ $portal_subject_migration$;
 ALTER TABLE public.provider_portal_subjects OWNER TO lab_app;
 REVOKE ALL ON public.provider_portal_subjects FROM PUBLIC,lab_provider;
 
+-- Application subjects are stable even when an external sign-in link changes.
+DO $account_ids$
+BEGIN
+  IF to_regclass('public.provider_account_ids') IS NULL THEN
+    CREATE TABLE public.provider_account_ids (
+      issuer text NOT NULL,
+      user_id bigint REFERENCES public.users(id) ON DELETE SET NULL,
+      subject text NOT NULL,
+      PRIMARY KEY (issuer,subject),
+      UNIQUE (issuer,user_id)
+    );
+    INSERT INTO public.provider_account_ids(issuer,user_id,subject)
+    SELECT l.issuer,l.user_id,l.subject FROM public.oidc_subject_link l
+    WHERE EXISTS (SELECT 1 FROM public.sso_imported_client c WHERE c.issuer=l.issuer);
+  END IF;
+END
+$account_ids$;
+ALTER TABLE public.provider_account_ids OWNER TO lab_app;
+REVOKE ALL ON public.provider_account_ids FROM PUBLIC,lab_provider;
+
 CREATE OR REPLACE FUNCTION public.reserve_provider_portal_subject(
   app bigint, i text, client_key text, actor bigint
 ) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $$
@@ -67,19 +87,18 @@ DECLARE
 BEGIN
   -- Don't select a new subject from an intentionally older transaction snapshot.
   IF current_setting('transaction_isolation') <> 'read committed' THEN RETURN; END IF;
-  IF NOT EXISTS(SELECT 1 FROM public.users WHERE id=actor AND role='admin') THEN RETURN; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('provider-portal-actor',i,actor)::text,0));
   SELECT 'portal:'||u.portal_subject::text INTO name
   FROM public.users u JOIN public.sso_imported_client c ON c.resource_id=app
   JOIN public.resources r ON r.id=c.resource_id
-  WHERE u.id=actor AND u.role='admin' AND u.state='active' AND c.issuer=i AND c.client_id=client_key
+  WHERE u.id=actor AND u.state='active' AND c.issuer=i AND c.client_id=client_key
     AND c.protocol='oidc' AND r.kind='application' AND r.active
     AND (NOT u.require_verified_email OR u.email_verified)
     AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM public.portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required)
     AND EXISTS(SELECT 1 FROM public.effective_grants g WHERE g.user_id=u.id AND g.resource_id=r.id)
     AND NOT EXISTS(SELECT 1 FROM public.provider_portal_subjects p
       WHERE p.issuer=i AND p.user_id=u.id AND p.kind='fallback');
-  IF name IS NULL OR EXISTS(SELECT 1 FROM public.oidc_subject_link l
+  IF name IS NULL OR EXISTS(SELECT 1 FROM public.provider_account_ids l
     WHERE l.issuer=i AND (l.user_id=actor OR l.subject=name))
   THEN RETURN; END IF;
   INSERT INTO public.provider_portal_subjects(issuer,user_id,subject,kind)
@@ -150,20 +169,24 @@ CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
  JOIN users u ON u.id=g.user_id
  LEFT JOIN provider_portal_subjects pinned ON pinned.issuer=c.issuer AND pinned.user_id=u.id AND pinned.kind='fallback'
  JOIN LATERAL (
-   SELECT link.issuer,link.subject FROM oidc_subject_link link
+   SELECT link.issuer,link.subject FROM provider_account_ids link
    WHERE link.issuer=c.issuer AND link.user_id=u.id
-     AND NOT (c.protocol='oidc' AND u.role='admin' AND pinned.subject IS NOT NULL)
+     AND NOT (c.protocol='oidc' AND pinned.subject IS NOT NULL)
    UNION ALL
    SELECT c.issuer,pinned.subject
-   WHERE c.protocol='oidc' AND u.role='admin' AND pinned.subject IS NOT NULL
-     AND NOT EXISTS (SELECT 1 FROM oidc_subject_link link
-       WHERE link.issuer=c.issuer AND link.subject=pinned.subject AND link.user_id<>u.id)
+   WHERE c.protocol='oidc' AND pinned.subject IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM provider_account_ids link
+       WHERE link.issuer=c.issuer AND link.subject=pinned.subject AND link.user_id IS DISTINCT FROM u.id)
    UNION ALL
    SELECT c.issuer,'portal:'||u.portal_subject::text
-   WHERE c.protocol='saml' AND u.role='admin' AND NOT EXISTS (
-     SELECT 1 FROM oidc_subject_link link WHERE link.issuer=c.issuer AND link.user_id=u.id)
+   WHERE c.protocol='saml' AND u.portal_subject IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM provider_portal_subjects occupied
+       WHERE occupied.issuer=c.issuer AND occupied.subject='portal:'||u.portal_subject::text
+         AND occupied.user_id IS DISTINCT FROM u.id)
      AND NOT EXISTS (
-     SELECT 1 FROM oidc_subject_link link WHERE link.issuer=c.issuer AND link.subject='portal:'||u.portal_subject::text)
+     SELECT 1 FROM provider_account_ids link WHERE link.issuer=c.issuer AND link.user_id=u.id)
+     AND NOT EXISTS (
+     SELECT 1 FROM provider_account_ids link WHERE link.issuer=c.issuer AND link.subject='portal:'||u.portal_subject::text)
  ) l ON true
  LEFT JOIN provider_admin_grants a ON a.user_id=u.id AND a.resource_id=c.resource_id
    AND a.client_id=c.client_id AND a.issuer=c.issuer AND a.subject=l.subject
@@ -171,6 +194,9 @@ CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
  WHERE u.state='active' AND (NOT u.require_verified_email OR u.email_verified)
    AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM public.portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required);
 GRANT SELECT ON provider_accounts TO lab_provider;
+CREATE OR REPLACE VIEW public.provider_subject_grants WITH (security_barrier=true) AS
+ SELECT resource_id,issuer,subject,user_id FROM public.provider_accounts;
+GRANT SELECT ON public.provider_subject_grants TO lab_app;
 CREATE OR REPLACE VIEW provider_catalog_grants WITH (security_barrier=true) AS
  SELECT user_id,resource_id FROM provider_accounts;
 GRANT SELECT ON provider_catalog_grants TO lab_app;
