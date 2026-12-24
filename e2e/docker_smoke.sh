@@ -177,17 +177,32 @@ if sys.argv[3]:
         else:
             raise AssertionError(f"{path}: expected HTTP 422 for the synthetic negative case")
 
-    assert api("/me/email",{"email":"qa-verified@example.invalid"})["ok"] is True
-    signed=re.search(r"#verify_email=([a-f0-9]{146,2048})",captured_mail()).group(1)
-    assert api("/auth/verify-email",{"token":signed},opener=anonymous())["ok"] is True
-    assert api("/me")["email"]=="qa-verified@example.invalid"
-    expect_422("/auth/verify-email", {"token":signed})
-    print("PASS: real isolated SMTP and anonymous portal email confirmation; explicit replay rejected.")
-
     def fixture_sql(statement):
         command = 'export PGPASSWORD="$(cat /run/secrets/pg_root_password)"; exec psql -XqAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d lab -c "$1"'
         return subprocess.check_output(["docker","exec",sys.argv[4],"sh","-ec",command,"sh",statement],
                                        timeout=8,encoding="utf-8").strip()
+
+    fixture_sql("UPDATE users SET require_verified_email=true WHERE username='imageqa'")
+    pending = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    login = api("/auth/login", {"username":"qa@example.invalid","password":password}, opener=pending)
+    assert login["verification_required"] and api("/me",opener=pending)["verification_required"]
+    try:
+        api("/me/resources",opener=pending)
+    except urllib.error.HTTPError as exc:
+        assert exc.code == 403
+    else:
+        raise AssertionError("Resources accessible before required email confirmation")
+    assert api("/me/email",{"email":"qa-verified@example.invalid"},opener=pending)["ok"] is True
+    signed=re.search(r"#verify_email=([a-f0-9]{146,2048})",captured_mail()).group(1)
+    assert api("/auth/verify-email",{"token":signed},opener=anonymous())["ok"] is True
+    assert api("/me")["email"]=="qa-verified@example.invalid"
+    assert not api("/me",opener=pending)["verification_required"]
+    assert "items" in api("/me/resources",opener=pending)
+    api("/auth/logout",{},opener=pending)
+    fixture_sql("UPDATE users SET require_verified_email=false WHERE username='imageqa'")
+    expect_422("/auth/verify-email", {"token":signed})
+    print("PASS: real isolated SMTP and anonymous portal email confirmation; explicit replay rejected.")
 
     def check_email_alias():
         address = "qa-verified@example.invalid"

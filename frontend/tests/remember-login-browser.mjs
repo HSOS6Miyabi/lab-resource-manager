@@ -146,6 +146,139 @@ try {
       await context.close();
     }
   }
+
+  for (const method of ["password", "passkey"]) {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    const pageErrors = [];
+    const calls = [];
+    const flowId = "00000000-0000-4000-8000-000000000001";
+    const resumePath = "/realms/lab/resume/" + flowId;
+    let authenticated = false;
+    let verified = false;
+    let verifiedUser = null;
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    if (method === "passkey") {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator.credentials, "get", {
+          configurable: true,
+          value: async () => ({
+            id: "synthetic-credential",
+            rawId: new Uint8Array([7]).buffer,
+            type: "public-key",
+            response: {
+              clientDataJSON: new Uint8Array([1]).buffer,
+              authenticatorData: new Uint8Array([2]).buffer,
+              signature: new Uint8Array([3]).buffer,
+              userHandle: null,
+            },
+            getClientExtensionResults: () => ({}),
+            authenticatorAttachment: "platform",
+          }),
+        });
+      });
+    }
+    const actor = {
+      id: 301,
+      username: "synthetic_unverified_member",
+      real_name: "合成待验证成员",
+      role: "member",
+      email: "synthetic@example.test",
+      email_verified: false,
+      verification_required: true,
+      has_avatar: false,
+      password_change_required: false,
+    };
+    await page.route("**/realms/lab/resume/**", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "text/html; charset=utf-8",
+        body: "<!doctype html><title>Synthetic resume fixture</title>",
+      });
+    });
+    await page.route("**/api/v1/**", async (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname.split("/api/v1")[1];
+      const requestMethod = request.method();
+      calls.push({ path, method: requestMethod });
+      let status = 200;
+      let json = {};
+      if (path === "/setup") json = { initialized: true };
+      else if (path === "/me" && requestMethod === "GET") {
+        if (!authenticated) {
+          status = 401;
+          json = { error: { message: "Synthetic signed-out state" } };
+        } else {
+          json = { ...actor, verification_required: !verified, email_verified: verified };
+          if (verified) verifiedUser = json;
+        }
+      } else if (path === "/auth/oidc/status") json = { enabled: false };
+      else if (path === "/public/mail-capabilities") {
+        json = { email_verification: true, password_reset: false };
+      } else if (path === "/auth/login" && requestMethod === "POST") {
+        authenticated = true;
+        json = actor;
+      } else if (path === "/auth/passkey/options" && requestMethod === "POST") {
+        json = {
+          flow_id: "synthetic-email-verification-flow",
+          publicKey: { challenge: "AQE", rpId: "127.0.0.1", timeout: 5000 },
+        };
+      } else if (path === "/auth/passkey/verify" && requestMethod === "POST") {
+        assert.equal(request.postDataJSON().flow_id, "synthetic-email-verification-flow");
+        authenticated = true;
+        json = actor;
+      } else {
+        json = { items: [], total: 0 };
+      }
+      await route.fulfill({ status, json });
+    });
+
+    await page.goto(base + "/#/login?flow=" + flowId);
+    const login = page.locator('form[data-f="login"]');
+    if (method === "password") {
+      await login.locator('input[name="username"]').fill(actor.username);
+      await login.locator('input[name="password"]').fill("SyntheticPassword123!");
+      await login.getByTestId("submit-login").click();
+    } else {
+      await login.getByRole("button", { name: "使用通行密钥登录" }).click();
+    }
+
+    await page.getByRole("heading", { name: "登录成功，请验证邮箱", exact: true }).waitFor();
+    assert.equal(await page.locator("#sidebar").count(), 0);
+    assert.equal(calls.some(({ path }) => path === "/me/resources" || path.startsWith("/resources")), false);
+    const allowedPaths = new Set([
+      "/setup",
+      "/me",
+      "/auth/oidc/status",
+      "/public/mail-capabilities",
+      "/auth/login",
+      "/auth/passkey/options",
+      "/auth/passkey/verify",
+    ]);
+    assert.deepEqual(calls.filter(({ path }) => !allowedPaths.has(path)), []);
+
+    verified = true;
+    const verifiedUserRequest = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/v1/me" && response.request().method() === "GET";
+    });
+    const resumeRequest = page.waitForRequest((request) => {
+      return new URL(request.url()).pathname === resumePath;
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await verifiedUserRequest;
+    const reloadedUser = verifiedUser;
+    assert.equal(reloadedUser.id, actor.id);
+    assert.equal(reloadedUser.verification_required, false);
+    assert.equal(reloadedUser.email_verified, true);
+    const resumed = await resumeRequest;
+    assert.equal(new URL(resumed.url()).pathname, resumePath);
+    await page.waitForURL((url) => url.pathname === resumePath);
+    assert.deepEqual(pageErrors, [], `${method}: no page errors`);
+    console.log(`PASS ${method} login, email verification focus resumes original flow`);
+    await context.close();
+  }
 } finally {
   await browser?.close();
   await new Promise((resolveClose) => server.close(resolveClose));

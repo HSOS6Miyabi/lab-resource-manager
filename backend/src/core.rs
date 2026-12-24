@@ -265,17 +265,15 @@ pub async fn administrator(s: &App, h: &HeaderMap) -> Result<i64, Error> {
         Err(Error::forbidden())
     }
 }
+pub fn session_user_sql() -> &'static str {
+    if cfg!(feature = "services") {
+        "SELECT to_jsonb(p)||jsonb_build_object('verification_required',(SELECT require_verified_email AND NOT email_verified FROM users WHERE id=p.id),'has_avatar',EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=p.id),'contact_email_verified',EXISTS(SELECT 1 FROM users u WHERE u.id=p.id AND u.contact_email_verified_at IS NOT NULL))||COALESCE((SELECT to_jsonb(pw)-'id' FROM portal_local_password_status pw WHERE pw.id=p.id),jsonb_build_object('password_change_required',false,'password_expires_at',NULL,'password_change_reason',NULL)) FROM public_users p WHERE id=$1"
+    } else {
+        "SELECT to_jsonb(p)||jsonb_build_object('verification_required',(SELECT require_verified_email AND NOT email_verified FROM users WHERE id=p.id),'contact_email_verified',EXISTS(SELECT 1 FROM users u WHERE u.id=p.id AND u.contact_email_verified_at IS NOT NULL))||COALESCE((SELECT to_jsonb(pw)-'id' FROM portal_local_password_status pw WHERE pw.id=p.id),jsonb_build_object('password_change_required',false,'password_expires_at',NULL,'password_change_reason',NULL)) FROM public_users p WHERE id=$1"
+    }
+}
 pub async fn user_json(s: &App, id: i64) -> Result<Value, Error> {
-    Ok(
-        sqlx::query_scalar(if cfg!(feature = "services") {
-            "SELECT to_jsonb(p)||jsonb_build_object('verification_required',(SELECT require_verified_email AND NOT email_verified FROM users WHERE id=p.id),'has_avatar',EXISTS(SELECT 1 FROM service_objects av WHERE av.owner_user=p.id),'contact_email_verified',EXISTS(SELECT 1 FROM users u WHERE u.id=p.id AND u.contact_email_verified_at IS NOT NULL))||COALESCE((SELECT to_jsonb(pw)-'id' FROM portal_local_password_status pw WHERE pw.id=p.id),jsonb_build_object('password_change_required',false,'password_expires_at',NULL,'password_change_reason',NULL)) FROM public_users p WHERE id=$1"
-        } else {
-            "SELECT to_jsonb(p)||jsonb_build_object('verification_required',(SELECT require_verified_email AND NOT email_verified FROM users WHERE id=p.id),'contact_email_verified',EXISTS(SELECT 1 FROM users u WHERE u.id=p.id AND u.contact_email_verified_at IS NOT NULL))||COALESCE((SELECT to_jsonb(pw)-'id' FROM portal_local_password_status pw WHERE pw.id=p.id),jsonb_build_object('password_change_required',false,'password_expires_at',NULL,'password_change_reason',NULL)) FROM public_users p WHERE id=$1"
-        })
-            .bind(id)
-            .fetch_one(&s.pool)
-            .await?,
-    )
+    Ok(sqlx::query_scalar(session_user_sql()).bind(id).fetch_one(&s.pool).await?)
 }
 pub async fn audit(
     tx: &mut Tx<'_>,

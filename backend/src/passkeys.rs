@@ -520,7 +520,7 @@ async fn finish_login(
     .bind(epoch)
     .execute(&mut *tx)
     .await?;
-    let user = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(p)||COALESCE((SELECT to_jsonb(pw)-'id' FROM portal_local_password_status pw WHERE pw.id=p.id),jsonb_build_object('password_change_required',false,'password_expires_at',NULL,'password_change_reason',NULL)) FROM public_users p WHERE id=$1")
+    let user = sqlx::query_scalar::<_, Value>(session_user_sql())
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
