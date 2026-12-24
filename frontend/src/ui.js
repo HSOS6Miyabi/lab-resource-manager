@@ -255,6 +255,12 @@ export async function api(path, opt = {}) {
     );
     e.status = res.status;
     e.code = data?.error?.code;
+    const seconds = data?.error?.retry_after;
+    if (e.code === "login_blocked" && Number.isSafeInteger(seconds) && seconds > 0) {
+      const until = new Date(Date.now() + seconds * 1000).toLocaleTimeString("zh-CN", {hour12:false});
+      e.message += "请在 " + until + " 后重试（约 " +
+        (seconds < 60 ? seconds + " 秒" : Math.ceil(seconds / 60) + " 分钟") + "）。";
+    }
     if (
       e.status === 403 &&
       e.code === "password_change_required" &&

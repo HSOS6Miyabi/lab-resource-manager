@@ -140,9 +140,11 @@ impl Protection {
         self.revision = revision;
     }
     pub fn login_blocked(&self, ip: IpAddr, now: Instant) -> bool {
-        self.bans
-            .get(&ip.to_canonical())
-            .is_some_and(|b| b.until > now)
+        self.retry_after(ip, now).is_some()
+    }
+    pub fn retry_after(&self, ip: IpAddr, now: Instant) -> Option<u64> {
+        let until = self.bans.get(&ip.to_canonical())?.until;
+        (until > now).then(|| (until - now).as_secs_f64().ceil() as u64)
     }
     pub fn failed_login(&mut self, ip: IpAddr, now: Instant) {
         let ip = ip.to_canonical();
@@ -377,7 +379,8 @@ mod tests {
             "::ffff:192.0.2.1".parse().unwrap(),
             last + Duration::from_secs(899)
         ));
-        assert!(!g.login_blocked(ip, last + Duration::from_secs(900)));
+        assert_eq!(g.retry_after(ip, last + Duration::from_millis(899100)), Some(1));
+        assert_eq!(g.retry_after(ip, last + Duration::from_secs(900)), None);
         assert!(!g.login_blocked("192.0.2.2".parse().unwrap(), last));
     }
     #[test]

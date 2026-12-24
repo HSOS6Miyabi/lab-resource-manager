@@ -105,12 +105,17 @@ export function wireLoginPasskeys(form, signal, onAuthenticated, { termRecovery 
   anchor.after(group);
   let pending = false;
   form.addEventListener("submit", (event) => {
-    if (!pending) return;
+    if (!pending) {
+      message(status);
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
   });
   control.addEventListener("click", async () => {
     if (pending || signal.aborted || (termRecovery && form.querySelector('button[type="submit"]:disabled'))) return;
+    const alert = form.querySelector('[role="alert"]');
+    if (alert) alert.hidden = true;
     pending = control.disabled = true;
     message(status, "请在浏览器提示中使用通行密钥。");
     try {
@@ -119,7 +124,15 @@ export function wireLoginPasskeys(form, signal, onAuthenticated, { termRecovery 
       });
       if (!signal.aborted && form.isConnected) onAuthenticated(result);
     } catch (err) {
-      if (!signal.aborted) message(status, errorText(err, "无法使用通行密钥，请重试或使用密码登录。"), true);
+      if (!signal.aborted) {
+        const text = errorText(err, "无法使用通行密钥，请重试或使用密码登录。");
+        if (alert) {
+          message(status);
+          alert.hidden = false;
+          alert.textContent = text;
+          alert.focus();
+        } else message(status, text, true);
+      }
     } finally {
       pending = control.disabled = false;
     }

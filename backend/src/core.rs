@@ -31,10 +31,10 @@ pub type J = Json<Value>;
 pub type R = Result<J, Error>;
 pub type Tx<'a> = Transaction<'a, Postgres>;
 #[derive(Debug)]
-pub struct Error(pub StatusCode, pub &'static str, pub &'static str);
+pub struct Error(pub StatusCode, pub &'static str, pub &'static str, Option<u64>);
 impl Error {
     pub fn new(s: u16, c: &'static str, m: &'static str) -> Self {
-        Self(StatusCode::from_u16(s).unwrap(), c, m)
+        Self(StatusCode::from_u16(s).unwrap(), c, m, None)
     }
     pub fn bad(m: &'static str) -> Self {
         Self::new(422, "invalid", m)
@@ -57,11 +57,15 @@ impl Error {
 }
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        (
-            self.0,
-            Json(json!({"error":{"code":self.1,"message":self.2}})),
-        )
-            .into_response()
+        let mut error = json!({"code":self.1,"message":self.2});
+        if let Some(seconds) = self.3 {
+            error["retry_after"] = json!(seconds);
+        }
+        let mut response = (self.0, Json(json!({"error":error}))).into_response();
+        if let Some(seconds) = self.3 {
+            response.headers_mut().insert(axum::http::header::RETRY_AFTER, seconds.into());
+        }
+        response
     }
 }
 impl From<sqlx::Error> for Error {
@@ -292,8 +296,9 @@ pub async fn audit(
     Ok(())
 }
 pub fn check_login_ip(s: &App, ip: std::net::SocketAddr) -> Result<(), Error> {
-    if s.protection.lock().map_err(|_| Error::internal())?.login_blocked(ip.ip(), Instant::now()) {
-        return Err(Error::new(429, "login_blocked", "此 IP 的登录失败次数过多，请稍后重试"));
+    if let Some(seconds) = s.protection.lock().map_err(|_| Error::internal())?.retry_after(ip.ip(), Instant::now()) {
+        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "login_blocked",
+            "此 IP 的登录失败次数过多，已暂时封禁。", Some(seconds)));
     }
     Ok(())
 }
@@ -302,7 +307,7 @@ pub fn login_failure(s: &App, ip: std::net::SocketAddr, error: Error) -> Error {
     if let Ok(mut limiter) = s.protection.lock() {
         limiter.failed_login(ip.ip(), Instant::now());
     }
-    error
+    check_login_ip(s, ip).err().unwrap_or(error)
 }
 
 pub fn throttle(s: &App, key: String, max: usize, seconds: u64) -> Result<(), Error> {
