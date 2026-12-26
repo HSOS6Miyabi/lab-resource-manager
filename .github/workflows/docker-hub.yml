@@ -72,6 +72,7 @@ jobs:
           APP_DIST="$dist" SCREENSHOT_DIR="$RUNNER_TEMP/lrm-invitation-wrap-screens" node tests/invitation-wrap-browser.mjs
           node tests/page-scroll-restoration-browser.mjs
           node tests/partial-save-view-browser.mjs
+          node tests/global-lab-admin-browser.mjs
 
       - name: Verify password-policy Rust feature combinations in PR validation
         if: github.event_name == 'pull_request'
