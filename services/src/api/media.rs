@@ -3,6 +3,7 @@ use axum::{
     body::Bytes,
     http::{header, HeaderMap, HeaderValue},
 };
+static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// Reject before body aggregation. The middleware may only run *inside* the trusted
 /// session-extension middleware; the request cannot supply its own Actor.
 /// Bound accepted simultaneous image/upload pipelines so large bodies do not queue in RAM.
@@ -21,7 +22,6 @@ pub(super) async fn media_gate(
         return e.into_response();
     }
     if m == axum::http::Method::POST || m == axum::http::Method::PUT {
-        static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
         let Ok(_permit) = UPLOADS.try_acquire() else {
             return ApiErr(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -231,40 +231,84 @@ pub(super) async fn avatar_put(
     x: Option<Extension<Actor>>,
     headers: HeaderMap,
     data: Bytes,
-) -> Out {
-    let a = actor(x)?;
-    if headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(';').next().unwrap_or("").trim())
-        != Some("image/avif")
-    {
-        return Err(ApiErr(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "avif_only",
-            "头像只接受 AVIF。",
-        ));
-    }
-    let (info,jpeg) = crate::avatar_with_jpeg(&data).await?;
-    let profile = s.store_id().await?;
-    let store = s.store_by(profile).await?;
-    let n = data.len();
-    let key = store.put(data).await?;
-    let save=async{
-  let mut tx=s.pool.begin().await?;sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE").bind(a.user_id).fetch_one(&mut *tx).await?;
-  if let Some(r)=sqlx::query("DELETE FROM service_objects WHERE owner_user=$1 RETURNING id,profile_id").bind(a.user_id).fetch_optional(&mut *tx).await?{
-   sqlx::query("INSERT INTO service_gc(id,profile_id) VALUES ($1,$2) ON CONFLICT DO NOTHING").bind(r.get::<Uuid,_>("id")).bind(r.get::<i64,_>("profile_id")).execute(&mut *tx).await?;
-  }
-  sqlx::query("INSERT INTO service_objects(id,owner_user,profile_id,name,nbytes,avatar_jpeg) VALUES($1,$2,$3,'avatar.avif',$4,$5)").bind(key.as_uuid()).bind(a.user_id).bind(profile).bind(n as i32).bind(jpeg).execute(&mut *tx).await?;
-  tx.commit().await
- }.await;
-    if let Err(e) = save {
-        let _ = store.delete(key).await;
-        return Err(e.into());
-    }
-    Ok(Json(
-        json!({"ok":true,"url":"/api/v1/me/avatar","width":info.width,"height":info.height,"nbytes":n}),
-    ))
+) -> Response {
+    let a = match actor(x) {
+        Ok(a) => a,
+        Err(e) => return e.into_response(),
+    };
+    replace_avatar(&s, a.user_id, headers, data, "/api/v1/me/avatar".into(),
+        |_| Box::pin(async { Ok(()) })).await
+}
+
+/// The host has performed its management-scope preflight before handing us
+/// the request body. Use the same shared upload budget and network time bound
+/// as the self-avatar route, then reauthorize in the replacement transaction.
+pub(super) async fn admin_avatar_put<F>(
+    s: &ServiceState, target: i64, headers: HeaderMap, body: axum::body::Body,
+    authorize: F,
+) -> Response
+where
+    F: for<'a> FnOnce(&'a mut sqlx::Transaction<'static, sqlx::Postgres>) -> AvatarAuthorizationFuture<'a> + Send,
+{
+    let Ok(_permit) = UPLOADS.try_acquire() else {
+        return ApiErr(StatusCode::TOO_MANY_REQUESTS, "upload_busy",
+            "上传任务已满，请稍候重试。").into_response();
+    };
+    let data = match tokio::time::timeout(std::time::Duration::from_secs(60),
+        axum::body::to_bytes(body, MAX_AVATAR_BYTES)).await {
+        Ok(Ok(data)) => data,
+        Ok(Err(_)) => return ApiErr(StatusCode::PAYLOAD_TOO_LARGE, "size_or_stream",
+            "文件过大或上传中断，请检查文件后重试。").into_response(),
+        Err(_) => return ApiErr(StatusCode::REQUEST_TIMEOUT, "upload_timeout",
+            "上传超时，请重试。").into_response(),
+    };
+    replace_avatar(s, target, headers, data,
+        format!("/api/v1/admin/users/{target}/avatar"), authorize).await
+}
+
+async fn replace_avatar<F>(
+    s: &ServiceState, target: i64, headers: HeaderMap, data: Bytes, url: String,
+    authorize: F,
+) -> Response
+where
+    F: for<'a> FnOnce(&'a mut sqlx::Transaction<'static, sqlx::Postgres>) -> AvatarAuthorizationFuture<'a> + Send,
+{
+    let result: Result<Json<Value>, Response> = async {
+        if headers.get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.split(';').next().unwrap_or("").trim()) != Some("image/avif") {
+            return Err(ApiErr(StatusCode::UNSUPPORTED_MEDIA_TYPE, "avif_only",
+                "头像只接受 AVIF。").into_response());
+        }
+        let (info, jpeg) = crate::avatar_with_jpeg(&data).await
+            .map_err(|e| ApiErr::from(e).into_response())?;
+        let profile = s.store_id().await.map_err(|e| ApiErr::from(e).into_response())?;
+        let store = s.store_by(profile).await.map_err(|e| ApiErr::from(e).into_response())?;
+        let n = data.len();
+        let key = store.put(data).await.map_err(|e| ApiErr::from(e).into_response())?;
+        let saved: Result<(), Response> = async {
+            let mut tx = s.pool.begin().await.map_err(|e| ApiErr::from(e).into_response())?;
+            authorize(&mut tx).await?;
+            sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE").bind(target)
+                .fetch_one(&mut *tx).await.map_err(|e| ApiErr::from(e).into_response())?;
+            if let Some(r) = sqlx::query("DELETE FROM service_objects WHERE owner_user=$1 RETURNING id,profile_id")
+                .bind(target).fetch_optional(&mut *tx).await.map_err(|e| ApiErr::from(e).into_response())? {
+                sqlx::query("INSERT INTO service_gc(id,profile_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
+                    .bind(r.get::<Uuid,_>("id")).bind(r.get::<i64,_>("profile_id"))
+                    .execute(&mut *tx).await.map_err(|e| ApiErr::from(e).into_response())?;
+            }
+            sqlx::query("INSERT INTO service_objects(id,owner_user,profile_id,name,nbytes,avatar_jpeg) VALUES($1,$2,$3,'avatar.avif',$4,$5)")
+                .bind(key.as_uuid()).bind(target).bind(profile).bind(n as i32).bind(jpeg)
+                .execute(&mut *tx).await.map_err(|e| ApiErr::from(e).into_response())?;
+            tx.commit().await.map_err(|e| ApiErr::from(e).into_response())
+        }.await;
+        if let Err(e) = saved {
+            let _ = store.delete(key).await;
+            return Err(e);
+        }
+        Ok(Json(json!({"ok":true,"url":url,"width":info.width,"height":info.height,"nbytes":n})))
+    }.await;
+    result.into_response()
 }
 
 impl ServiceState {

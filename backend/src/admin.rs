@@ -362,6 +362,41 @@ pub async fn user_avatar(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>
     Ok(lab_services::api::authorized_avatar(&s.svc, id).await)
 }
 
+#[cfg(feature = "services")]
+async fn lock_avatar_target(tx: &mut Tx<'_>, scope: ManagementScope, target: i64) -> Result<(), Error> {
+    crate::groups::graph_lock(tx).await?;
+    crate::management::check_actor(tx, scope).await?;
+    crate::management::target(tx, scope, "users", target).await?;
+    let (role, state): (String, String) = sqlx::query_as(
+        "SELECT role,state FROM users WHERE id=$1 FOR UPDATE",
+    ).bind(target).fetch_one(&mut **tx).await?;
+    if state == "deleted" { return Err(Error::missing()); }
+    if scope.department().is_some() && role != "member" { return Err(Error::forbidden()); }
+    Ok(())
+}
+
+#[cfg(feature = "services")]
+pub async fn user_avatar_put(
+    State(s): State<App>, Path(target): Path<i64>, req: axum::extract::Request,
+) -> Result<Response, Error> {
+    let scope = management_scope(&s, req.headers()).await?;
+    // Deny unauthorized scopes before aggregating/decoding the uploaded image.
+    // Recheck under the same transaction as the storage replacement after the upload.
+    let mut tx = s.pool.begin().await?;
+    lock_avatar_target(&mut tx, scope, target).await?;
+    tx.rollback().await?;
+    let (parts, body) = req.into_parts();
+    Ok(lab_services::api::authorized_avatar_put(&s.svc, target, parts.headers, body,
+        move |tx| -> lab_services::api::AvatarAuthorizationFuture<'_> {
+            Box::pin(async move {
+                lock_avatar_target(tx, scope, target).await.map_err(Error::into_response)?;
+                audit(tx, Some(scope.actor()), "user.avatar_updated", target)
+                    .await.map_err(Error::into_response)?;
+                Ok(())
+            })
+        }).await)
+}
+
 pub async fn user_detail(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>) -> R {
     let scope = management_scope(&s, &h).await?;
     let j:Value=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('group_ids',ARRAY(SELECT m.group_id FROM group_members m JOIN resource_groups g ON g.id=m.group_id WHERE m.user_id=p.id AND ($2::bigint IS NULL OR g.department_id=$2)),'resource_ids',ARRAY(SELECT resource_id FROM user_grants WHERE user_id=p.id)) FROM public_users p WHERE p.id=$1 AND ($2::bigint IS NULL OR p.department_id=$2) AND ($3::bigint IS NULL OR (p.lab_id=$3 AND p.role='member' AND p.state<>'deleted' AND EXISTS(SELECT 1 FROM users admin JOIN labs l ON l.id=admin.lab_id AND l.department_id=admin.department_id AND l.active WHERE admin.id=$4 AND admin.role='lab_admin' AND admin.lab_id=$3 AND admin.department_id=$2 AND admin.state='active' AND (admin.expires_on IS NULL OR admin.expires_on>=(now() AT TIME ZONE 'UTC')::date))))").bind(id).bind(scope.department()).bind(scope.lab()).bind(scope.actor()).fetch_one(&s.pool).await?;

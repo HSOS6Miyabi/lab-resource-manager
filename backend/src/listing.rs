@@ -230,7 +230,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
                 // Avoid exposing numeric targets from other labs via department-wide audit.
                 q.push(" AND t.actor_id=").push_bind(actor).push(" AND (
                    t.action IN ('group.created','group.updated','group.deleted','lab.created','lab.updated','invitation.created','invitation.revoked')
-                   OR (t.action IN ('user.created','user.updated','user.deleted','user.grants_updated')
+                   OR (t.action IN ('user.created','user.updated','user.avatar_updated','user.deleted','user.grants_updated')
                        AND EXISTS(SELECT 1 FROM users target WHERE target.id::text=t.target AND target.lab_id=").push_bind(lab)
                    .push(" AND target.department_id=t.department_id AND target.role='member'))
                    OR (t.action IN ('application.approved','application.rejected')

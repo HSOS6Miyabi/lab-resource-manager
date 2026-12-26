@@ -91,3 +91,25 @@ docker exec "$runner" python3 -B /repo/e2e/term_passkey_linux.py \
   --checkout /repo --api /usr/local/bin/lab-resource-manager \
   --dist /usr/share/nginx/html --pg-proof /proof
 wait "$launcher"
+
+# Reuse the same offline runner and pinned TimescaleDB fixture, but a fresh
+# independent database for admin-avatar coverage after the previous journey.
+# No existing service DB is reused; the app role stays non-superuser.
+for c in "$pg" "$runner"; do
+  [[ "$(docker inspect --format '{{index .Config.Labels "lab.fixture"}}' "$c")" == "$label" ]]
+done
+docker exec --user postgres "$pg" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  -c 'CREATE DATABASE lab_acceptance OWNER lab_app'
+docker exec --user postgres "$pg" psql -X -v ON_ERROR_STOP=1 -U postgres -d lab_acceptance \
+  -c 'CREATE EXTENSION timescaledb' \
+  -c 'REVOKE ALL ON DATABASE lab_acceptance FROM PUBLIC' \
+  -c 'GRANT CONNECT, TEMPORARY ON DATABASE lab_acceptance TO lab_app'
+docker exec "$runner" sh -ec '
+  IFS= read -r pw < /proof
+  test "${#pw}" -eq 48
+  case "$pw" in *[!0-9a-f]*) exit 1;; esac
+  export LAB_E2E_EPHEMERAL=1
+  export DATABASE_URL="postgresql://lab_app:$pw@127.0.0.1:5432/lab_acceptance"
+  unset pw
+  exec python3 -B /repo/backend/tests/admin_avatar_e2e.py /usr/local/bin/lab-resource-manager
+'

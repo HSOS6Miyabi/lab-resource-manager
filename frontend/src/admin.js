@@ -35,6 +35,7 @@ import { isDepartmentAdmin, isGlobalAdmin, isLabAdmin } from "./roles.js";
 import { displayGrid, allItems } from "./grid.js";
 import { settingsForm, identityForm } from "./service-settings.js";
 import { avatarPolicyForm } from "./avatar-policy.js";
+import { adminAvatarPanel, bindAdminAvatar, cleanupAdminAvatar } from "./admin-avatar.js";
 import { createDialogIntent } from "./dialog-intent.js";
 import { clearResourceTokenSecret, refreshResourceToken, resourceTokenPanel } from "./resource-token-ui.js";
 
@@ -144,6 +145,7 @@ export async function adminPage(p, u, tab = "general") {
 export function modal(title, body) {
   invalidateDialogIntent();
   const d = document.querySelector("#modal");
+  cleanupAdminAvatar(d);
   clearResourceTokenSecret(d);
   d.innerHTML =
     '<div class="row dialog-head"><h2 id="dialog-title">' +
@@ -487,6 +489,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
   const d = modal(
     (n ? "编辑" : "新增") + itemName,
     div +
+      (k === "users" && n && v.state !== "deleted" && (isGlobalAdmin(actor) || v.role === "member") ? adminAvatarPanel(v, n) : "") +
       (k === "users" && isGlobalAdmin(actor) ? userPasswordPolicyPanel(n,passwordPolicy,!!directory?.managed) : "") +
       (n && !(k === "labs" && isLabAdmin(actor))
         ? '<hr class="divider">' +
@@ -509,6 +512,8 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
           button("app-sso", "设置应用身份接入", "secondary", dataid(n))
         : ""),
   );
+  if (k === "users" && n && v.state !== "deleted")
+    bindAdminAvatar(d, n, actor);
   void refreshResourceToken(d.querySelector("[data-resource-token=host]"));
   if (k === "users") {
     const toggle = d.querySelector("[data-account-enabled]");
