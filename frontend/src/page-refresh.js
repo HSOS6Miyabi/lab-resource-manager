@@ -93,6 +93,41 @@ export function captureGridScroll(grid, viewport) {
     if (viewport) window.scrollTo({ left: x, top: y, behavior: "instant" });
   };
 }
+// Partial updates do not pass through mountPageView. Preserve the viewport
+// and any actual ancestor scroller (including a modal) at the mutation itself.
+export function capturePartialScroll(node) {
+  const x = window.scrollX, y = window.scrollY, ancestors = [];
+  for (let parent = node.parentElement; parent && parent !== document.body && parent !== document.documentElement; parent = parent.parentElement) {
+    if (parent.scrollTop || parent.scrollLeft || parent.scrollHeight > parent.clientHeight || parent.scrollWidth > parent.clientWidth)
+      ancestors.push([parent, parent.scrollLeft, parent.scrollTop]);
+  }
+  return () => {
+    for (const [parent, left, top] of ancestors)
+      if (parent.isConnected) parent.scrollTo({ left, top, behavior: "instant" });
+    window.scrollTo({ left: x, top: y, behavior: "instant" });
+  };
+}
+export function replacePolicyPanel(panel, markup, selector, focusBeforeSubmit) {
+  if (!panel?.isConnected || !panel.matches(selector)) return;
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  const sections = template.content.querySelectorAll(selector);
+  if (sections.length !== 1 || sections[0].tagName !== panel.tagName) return;
+  const next = sections[0], dialog = panel.closest("dialog");
+  const active = document.activeElement;
+  const displaced = panel.contains(active) || ((active === document.body || active === dialog) && panel.contains(focusBeforeSubmit));
+  const intent = displaced ? pageFocusIntent(panel, focusBeforeSubmit) : null;
+  const restoreScroll = capturePartialScroll(panel);
+  // Panel factories also render a leading divider on initial mount. Replace
+  // only their section; inserting that divider again would accumulate drift.
+  panel.replaceWith(next);
+  if (displaced) {
+    const target = focusTarget(next, intent) || next.querySelector("h3");
+    if (target?.tagName === "H3") target.tabIndex = -1;
+    target?.focus({ preventScroll: true });
+  }
+  restoreScroll();
+}
 export function mountPageView(root, markup, snapshot) {
   const previousMin = root.style.minHeight;
   if (snapshot) root.style.minHeight = Math.max(root.getBoundingClientRect().height, snapshot.height) + "px";

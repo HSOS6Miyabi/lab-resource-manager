@@ -1,5 +1,5 @@
 import { wireKeys } from "./api-keys.js";
-import { capturePageView, mountPageView, pageFocusIntent } from "./page-refresh.js";
+import { capturePageView, mountPageView, pageFocusIntent, replacePolicyPanel } from "./page-refresh.js";
 import { termRecoveryLoginPage, wireTermRecovery } from "./term-recovery.js";
 import { userChanges } from "./user-form.js";
 import { directoryDialog } from "./directory-editor.js";
@@ -1203,6 +1203,7 @@ document.addEventListener("submit", async (e) => {
   let o = val(f),
     a = f.dataset.f;
   const btn = e.submitter || f.querySelector("[type=submit]");
+  const focusBeforeSubmit = f.contains(document.activeElement) ? document.activeElement : null;
   if (app.contains(btn)) lastPageControl = btn;
   const alternatives = [...f.querySelectorAll('button[type="submit"]')].filter(
     (n) => n !== btn && !n.disabled,
@@ -1600,11 +1601,11 @@ document.addEventListener("submit", async (e) => {
       let fresh;
       try { fresh=await api(globalPasswordPolicyEndpoint); }
       catch {
-        if (panel?.isConnected) panel.outerHTML=globalPasswordPolicyPanel({savedButUnread:true});
+        replacePolicyPanel(panel,globalPasswordPolicyPanel({savedButUnread:true}),"[data-global-password-policy]",focusBeforeSubmit);
         flash("本地密码策略已保存，请重新打开设置以确认状态");
         return;
       }
-      if (panel?.isConnected) panel.outerHTML=globalPasswordPolicyPanel(fresh);
+      replacePolicyPanel(panel,globalPasswordPolicyPanel(fresh),"[data-global-password-policy]",focusBeforeSubmit);
       flash("本地密码策略已保存");
       return;
     }
@@ -1617,11 +1618,11 @@ document.addEventListener("submit", async (e) => {
       let fresh;
       try { fresh=await api(endpoint); }
       catch {
-        if (current() && panel?.isConnected) panel.outerHTML=userPasswordPolicyPanel(uid,{savedButUnread:true});
+        if (current()) replacePolicyPanel(panel,userPasswordPolicyPanel(uid,{savedButUnread:true}),"[data-user-password-policy]",focusBeforeSubmit);
         flash("账号密码策略已保存，请重新打开用户以确认状态");
         return;
       }
-      if (current() && panel?.isConnected) panel.outerHTML=userPasswordPolicyPanel(uid,fresh);
+      if (current()) replacePolicyPanel(panel,userPasswordPolicyPanel(uid,fresh),"[data-user-password-policy]",focusBeforeSubmit);
       flash("账号密码策略已保存");
       return;
     }

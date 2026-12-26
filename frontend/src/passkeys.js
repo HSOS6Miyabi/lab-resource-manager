@@ -1,5 +1,6 @@
 
 import { api } from "./ui.js";
+import { capturePartialScroll } from "./page-refresh.js";
 import "./passkeys.css";
 
 const listPath = "/me/passkeys";
@@ -224,10 +225,12 @@ export function wireProfilePasskeys(root, signal) {
       list.classList.toggle("passkeys-empty", !records.length);
       suggestedName = validSuggestion(result.suggested_name);
       if (!pending && suggestedName) active?.fillSuggested?.(suggestedName);
+      const restoreScroll = notice ? capturePartialScroll(list) : null;
       list.replaceChildren(...records.map(row));
       if (!records.length) list.append(element("li", "尚未添加通行密钥。", "muted"));
       message(status, notice || (!supported ? "此浏览器不能添加通行密钥，仍可管理已登记的通行密钥。" : ""));
       updateActions();
+      restoreScroll?.();
     } catch (err) {
       if (signal.aborted || current !== version) return;
       loadFailed = true;
@@ -347,7 +350,9 @@ export function wireProfilePasskeys(root, signal) {
           await api(listPath + "/" + encodeURIComponent(item.id), { method, body, signal });
         }
         if (signal.aborted || active !== changes) return;
+        const restoreScroll = capturePartialScroll(editor);
         closeEditor(false);
+        restoreScroll();
         await load(order.value, kind === "add" ? "已添加通行密钥。" : kind === "rename" ? "已保存通行密钥名称。" : "已删除通行密钥。");
       } catch (err) {
         if (signal.aborted || active !== changes) return;
@@ -360,7 +365,13 @@ export function wireProfilePasskeys(root, signal) {
         if (!signal.aborted) {
           pending = false;
           updateActions();
-          if (!active) (loadFailed ? retry : add.disabled ? (order.hidden ? list.querySelector("button") : order) : add)?.focus();
+          if (!active && document.activeElement === document.body) {
+            const target = loadFailed ? retry : add.disabled ? (order.hidden ? list.querySelector("button") : order) : add;
+            // The editor was removed but the user may have scrolled or focused
+            // elsewhere while the real list reload was pending.
+            if (loadFailed) target?.focus();
+            else target?.focus({ preventScroll: true });
+          }
         }
       }
     });
