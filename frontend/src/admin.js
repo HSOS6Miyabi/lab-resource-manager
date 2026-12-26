@@ -275,12 +275,13 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       v.role === "lab_admin" ||
       (v.role === "member" && v.lab_id && v.department_id && v.state === "active")
     );
-    const roleAction = canManageRole ? button(
+    const labRoleAction = () => button(
       "lab-administrator",
       v.role === "lab_admin" ? "撤销课题组管理员" : "设为课题组管理员",
       "secondary",
       dataid(n) + ' data-enabled="' + (v.role !== "lab_admin") + '"',
-    ) : "";
+    );
+    let roleAction = canManageRole ? labRoleAction() : "";
     if (n && !isGlobalAdmin(actor) && v.role !== "member") {
       if (!roleAction) throw Error("没有编辑此用户的权限。");
       return modal("编辑用户", "<p>" + esc(v.real_name) + "（" +
@@ -292,6 +293,12 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       isGlobalAdmin(actor) ? userDirectory(n,v) : null,
       n && isGlobalAdmin(actor) ? loadUserPasswordPolicy(n) : null,
     ]);
+    if (
+      n && isGlobalAdmin(actor) && v.role === "member" &&
+      v.state === "active" && v.department_id && v.lab_id &&
+      v.can_edit !== false &&
+      labs.some(l => l.id === v.lab_id && l.department_id === v.department_id && l.active === true)
+    ) roleAction = labRoleAction();
     labsForUser = labs;
     directory = profile;
     passwordPolicy = accountPasswordPolicy;
