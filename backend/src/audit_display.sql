@@ -57,6 +57,7 @@ LEFT JOIN (VALUES
   ('directory.password_recovery.unconfirmed','目录密码重置结果待确认','账号',NULL),
   ('user.created','创建账号','账号',NULL),
   ('user.updated','编辑账号','账号',NULL),
+  ('user.avatar_updated','修改用户头像','账号',NULL),
   ('user.deleted','删除账号','账号',NULL),
   ('user.grants_updated','调整用户权限','账号',NULL),
   ('lab.admin.assigned','授予课题组管理员权限','账号',NULL),

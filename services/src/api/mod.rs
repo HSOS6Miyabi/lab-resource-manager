@@ -10,6 +10,22 @@ mod verification;
 pub async fn authorized_avatar(s: &ServiceState, user_id: i64) -> Response {
     media::avatar_for(s, user_id).await.into_response()
 }
+
+/// Host authorization is evaluated again inside the exact replacement
+/// transaction. The callback must lock the authorized actor and target and
+/// record any required audit entry; no user identity comes from the body.
+pub type AvatarAuthorizationFuture<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Response>> + Send + 'a>>;
+
+pub async fn authorized_avatar_put<F>(
+    s: &ServiceState, user_id: i64, headers: axum::http::HeaderMap,
+    body: axum::body::Body, authorize: F,
+) -> Response
+where
+    F: for<'a> FnOnce(&'a mut sqlx::Transaction<'static, sqlx::Postgres>) -> AvatarAuthorizationFuture<'a> + Send,
+{
+    media::admin_avatar_put(s, user_id, headers, body, authorize).await
+}
 use crate::{
     BlobKey, Mailer, NotificationPrefs, ServiceError, SmtpConfig, StorageConfig, Store, Template,
     DEFAULT_MAX_BLOB, MAX_AVATAR_BYTES,

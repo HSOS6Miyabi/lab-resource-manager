@@ -76,6 +76,7 @@ import {
   readResourceToken, resourceTokenPlan, showResourceToken, showResourceTokenFailure,
 } from "./resource-token-ui.js";
 import { wireAvatar, cleanAvatar } from "./avatar.js";
+import { cleanupAdminAvatar } from "./admin-avatar.js";
 import { createAvatarPolicyPrompt } from "./avatar-policy.js";
 import { allItems } from "./grid.js";
 import { wireHomeTemplate } from "./linux-home.js";
@@ -110,6 +111,7 @@ function go(p) {
 }
 function close() {
   invalidateDialogIntent();
+  cleanupAdminAvatar(dialog);
   clearResourceTokenSecret(dialog);
   if (dialog.open) dialog.close();
   dialog.replaceChildren();

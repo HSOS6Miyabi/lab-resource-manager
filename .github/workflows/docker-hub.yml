@@ -106,6 +106,7 @@ jobs:
           export CHROMIUM_BIN="$(command -v google-chrome || command -v chromium)"
           test -x "$CHROMIUM_BIN"
           node tests/avatar-policy-browser.mjs
+          node tests/admin-avatar-browser.mjs
           node tests/remember-login-browser.mjs
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             node tests/term-recovery-browser.mjs
