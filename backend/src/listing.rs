@@ -532,7 +532,34 @@ pub async fn invitations(State(s): State<App>, h: HeaderMap, Query(p): Query<Par
 scoped!(users, Users);
 adm!(departments, Departments);
 scoped!(groups, Groups);
-scoped!(resources, Resources);
+pub async fn resources(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>) -> R {
+    let scope = management_scope(&s, &h).await?;
+    let page = scoped_page(&s, Dataset::Resources, scope.department(), scope.lab().map(|l| (scope.actor(), l)), p).await?;
+    with_terminals(&s, scope.actor(), page).await
+}
+
+async fn with_terminals(s: &App, actor: i64, mut page: Json<Value>) -> R {
+    let Some(items) = page.0["items"].as_array_mut() else { return Ok(page) };
+    let ids: Vec<i64> = items.iter()
+        .filter(|item| item["kind"] == "server" && item["active"] == true)
+        .filter_map(|item| item["id"].as_i64()).collect();
+    if ids.is_empty() { return Ok(page); }
+    let links: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT DISTINCT ON (l.server_id) l.server_id, app.url
+         FROM terminal_resource_links l
+         JOIN resources app ON app.id=l.application_id AND app.active AND app.kind='application'
+         JOIN effective_grants g ON g.resource_id=app.id AND g.user_id=$1
+         WHERE l.server_id=ANY($2) AND app.url IS NOT NULL
+         ORDER BY l.server_id, app.id"
+    ).bind(actor).bind(&ids).fetch_all(&s.pool).await?;
+    let links: HashMap<_, _> = links.into_iter().collect();
+    for item in items {
+        if let Some(url) = item["id"].as_i64().and_then(|id| links.get(&id)) {
+            item["terminal_url"] = json!(url);
+        }
+    }
+    Ok(page)
+}
 scoped!(labs, Labs);
 scoped!(audit_events, Audit);
 #[cfg(feature = "sso")]
@@ -542,7 +569,8 @@ pub async fn member_resources(State(s): State<App>, h: HeaderMap, Query(p): Quer
     catalog(&s,id,p).await
 }
 pub(crate) async fn catalog(s:&App,id:i64,p:Params)->R {
-    page(s, Dataset::MyResources, Some(id), p).await
+    let result = page(s, Dataset::MyResources, Some(id), p).await?;
+    with_terminals(s, id, result).await
 }
 pub async fn member_apps(State(s): State<App>, h: HeaderMap, Query(p): Query<Params>) -> R {
     let (id, _) = actor(&s, &h).await?;

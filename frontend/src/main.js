@@ -78,7 +78,7 @@ import {
 import { wireAvatar, cleanAvatar } from "./avatar.js";
 import { cleanupAdminAvatar } from "./admin-avatar.js";
 import { createAvatarPolicyPrompt } from "./avatar-policy.js";
-import { allItems } from "./grid.js";
+import { allItems, terminalLink } from "./grid.js";
 import { wireHomeTemplate } from "./linux-home.js";
 import { apiUrl, invitationUrl } from "./app-location.js";
 import { notificationKeys, wireStorage } from "./service-settings.js";
@@ -303,6 +303,10 @@ function finishLogin() {
   if (needsPasswordRenewal(user) || user?.verification_required) return render();
   if (path === "login" && /^[a-f0-9-]{36}$/.test(flow)) {
     location.replace("/realms/lab/resume/" + flow);
+    return;
+  }
+  if (path === "login" && q.get("app") === "webmux") {
+    location.replace("/webmux/");
     return;
   }
   go("profile");
@@ -919,6 +923,7 @@ document.addEventListener("click", async (e) => {
           '</p><section><h3>使用说明</h3><p class="pre">' +
           esc(rec.instructions || "管理员尚未填写说明。") +
           "</p></section>" +
+          terminalLink(rec) +
           (href
             ? '<a class="primary" href="' +
               esc(href) +

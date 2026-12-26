@@ -235,6 +235,14 @@ export async function allItems(path) {
     if (page++ >= 500) throw Error("可选项过多，请先缩小管理范围。");
   }
 }
+export function terminalLink(resource) {
+  if (resource.kind !== "server" || !resource.active || !resource.terminal_url) return "";
+  const href = safeUrl(resource.terminal_url);
+  if (!href) return "";
+  const url = new URL(href);
+  if (url.origin !== location.origin || !/^\/webmux\/[a-z0-9-]+\/$/.test(url.pathname) || url.search || url.hash) return "";
+  return '<a class="primary" target="_blank" rel="noopener noreferrer" href="' + esc(url.pathname) + '">连接</a>';
+}
 function rowActions(k, o, readonly, labAdmin) {
   const at = 'data-id="' + esc(o.id) + '"';
   if (k === "applications" || k === "history")
@@ -267,7 +275,7 @@ function rowActions(k, o, readonly, labAdmin) {
       button("prefill-dept-invite", "预填申请链接", "ghost", at)
     );
   if (k === "resources" && (readonly || o.can_edit === false))
-    return button("resource-record", "详情", "secondary", at);
+    return terminalLink(o) + button("resource-record", "详情", "secondary", at);
   if (k === "users" && labAdmin && o.can_edit !== true)
     return '<span class="muted">仅可查看</span>';
   if (k === "users" && readonly && o.role !== "member") {
@@ -281,9 +289,10 @@ function rowActions(k, o, readonly, labAdmin) {
     const open = k !== "memberApps" ? "" : href
       ? '<a class="primary" target="_blank" rel="noopener noreferrer" href="' + esc(href) + '">打开应用</a>'
       : '<span class="muted">未设置访问地址</span>';
-    return open + button("resource-details", "使用说明", "secondary", at);
+    return terminalLink(o) + open + button("resource-details", "使用说明", "secondary", at);
   }
   return (
+    (k === "resources" ? terminalLink(o) : "") +
     button("edit-" + k, "编辑", "secondary", at) +
     (k === "resources" ? button("manage-files", "附件", "secondary", at) : "") +
     (k === "users" && o.role === "admin"
