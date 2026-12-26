@@ -64,7 +64,10 @@ def image(client, path, expected):
     status, body, headers = raw(client, "GET", path)
     assert status == 200 and body == expected, "avatar bytes/target differ"
     assert headers.get("Content-Type") == "image/avif"
-    assert headers.get("Cache-Control") == "private, no-store"
+    # The outer API guard replaces the service's private,no-store with
+    # no-store. Assert the actual HTTP no-caching property, not layer text.
+    directives = {part.strip().lower() for part in headers.get("Cache-Control", "").split(",")}
+    assert "no-store" in directives
     assert headers.get("X-Content-Type-Options") == "nosniff"
 
 
