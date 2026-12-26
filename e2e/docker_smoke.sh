@@ -732,6 +732,47 @@ after_rejection = bearer_api("/automation/applications", admin_key["key"], {"pag
 rejected = [row for row in after_rejection["items"] if row.get("snapshot", {}).get("email") == application_payload["email"]]
 assert len(rejected) == 1 and rejected[0]["status"] == "rejected"
 
+# Supplement the existing synthetic rejection with an approved application and
+# normal scoped-administrator lifecycle. No production users or API keys.
+scoped_password = secrets.token_urlsafe(18) + "Qa9!"
+scoped_name = "automationscopedqa"
+scoped_id = int(api("/admin/users", {"username":scoped_name, "password":scoped_password,
+    "real_name":"Synthetic Automation Department Admin", "email":"automationscopedqa@example.invalid",
+    "department_id":automation_department, "role":"department_admin"})["id"])
+scoped_browser = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+assert api("/auth/login", {"username":scoped_name, "password":scoped_password}, opener=scoped_browser)["role"] == "department_admin"
+scoped_key = api("/me/api-keys", {"name":"Synthetic scoped approval", "days":2,
+    "scopes":["resources", "applications", "approve"]}, opener=scoped_browser)
+new_invitation = api("/admin/invitations", {"department_id":automation_department, "valid_days":2})
+positive_payload = {**application_payload, "invite_token":new_invitation["token"],
+    "real_name":"Synthetic Automation Approved Applicant", "email":"automation-approved@example.invalid"}
+assert api("/applications", positive_payload, opener=anonymous_browser) == {"ok":True, "status":"submitted"}
+scoped_page = bearer_api("/automation/applications", scoped_key["key"], {"page":1, "page_size":50})
+positive_rows = [row for row in scoped_page["items"] if row.get("snapshot", {}).get("email") == positive_payload["email"]]
+assert len(positive_rows) == 1 and positive_rows[0]["status"] == "pending"
+positive_id = positive_rows[0]["id"]
+approved_password = secrets.token_urlsafe(18) + "Qa8!"
+approved = bearer_api("/automation/approve", scoped_key["key"], {"id":positive_id,
+    "username":"automationapprovedqa", "password":approved_password, "resource_ids":[automation_resource]})
+assert approved["id"] == positive_id and approved["status"] == "approved"
+account = api("/admin/users/" + str(approved["user_id"]))
+assert account["username"] == "automationapprovedqa" and account["department_id"] == automation_department
+assert automation_resource in account["resource_ids"]
+approved_rows = bearer_api("/automation/applications", scoped_key["key"], {"page":1, "page_size":50})["items"]
+assert any(row["id"] == positive_id and row["status"] == "approved" for row in approved_rows)
+assert api("/admin/users/" + str(scoped_id), {"role":"member"}, method="PATCH")["role"] == "member"
+assert api("/auth/login", {"username":scoped_name, "password":scoped_password}, opener=scoped_browser)["role"] == "member"
+assert all(row["id"] != scoped_key["id"] for row in api("/me/api-keys", opener=scoped_browser)["items"])
+bearer_status("/automation/resources", scoped_key["key"], {"page":1}, 401)
+# Verify the positive role-change lifecycle through the ordinary account UI/API.
+new_member_key = api("/me/api-keys", {"name":"Synthetic after role change", "days":2,
+    "scopes":["resources"]}, opener=scoped_browser)
+assert bearer_api("/automation/resources", new_member_key["key"], {"page":1, "page_size":10}) == api(
+    "/me/resources?page=1&page_size=10", opener=scoped_browser)
+api("/me/api-keys/" + str(new_member_key["id"]), {}, method="DELETE", opener=scoped_browser)
+print("PASS: synthetic scoped API-key approval, committed account/grant and approval state, normal role change and new member-key lifecycle.")
+
 api("/me/api-keys/" + str(admin_key["id"]), {}, method="DELETE")
 api("/me/api-keys/" + str(member_key["id"]), {}, method="DELETE", opener=member_browser)
 assert all(row["id"] != admin_key["id"] for row in api("/me/api-keys")["items"])
