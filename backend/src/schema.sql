@@ -292,7 +292,13 @@ CREATE OR REPLACE VIEW group_resource_access AS
  AND (u.department_id IS NOT NULL OR NOT EXISTS (
    SELECT 1 FROM resource_departments rd WHERE rd.resource_id=gg.resource_id));
 ALTER TABLE users ADD COLUMN IF NOT EXISTS require_verified_email boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS terminal_resource_links (
+ application_id bigint PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,
+ server_id bigint NOT NULL REFERENCES resources(id) ON DELETE RESTRICT,
+ CHECK (application_id <> server_id)
+);
 CREATE OR REPLACE VIEW effective_grants AS
+WITH base AS NOT MATERIALIZED (
  SELECT ug.user_id,ug.resource_id FROM user_grants ug JOIN users u ON u.id=ug.user_id
  WHERE (NOT u.require_verified_email OR u.email_verified) AND ug.origin_department_id IS NOT DISTINCT FROM lab_membership(u.role,u.department_id) AND resource_in_department(ug.resource_id,ug.origin_department_id)
  UNION SELECT ga.user_id,ga.resource_id FROM group_resource_access ga JOIN users u ON u.id=ga.user_id
@@ -300,7 +306,15 @@ CREATE OR REPLACE VIEW effective_grants AS
  UNION SELECT u.id,r.id FROM users u CROSS JOIN resources r
  WHERE u.role='admin' AND u.state='active' AND r.active
    AND (NOT u.require_verified_email OR u.email_verified)
-   AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date);
+   AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date)
+)
+SELECT b.user_id,b.resource_id FROM base b
+WHERE NOT EXISTS (SELECT 1 FROM terminal_resource_links l WHERE l.application_id=b.resource_id)
+UNION ALL
+SELECT b.user_id,l.application_id FROM base b
+JOIN terminal_resource_links l ON l.server_id=b.resource_id
+JOIN resources host ON host.id=l.server_id AND host.kind='server' AND host.active
+JOIN resources app ON app.id=l.application_id AND app.kind='application' AND app.active;
 ALTER TABLE applications ADD COLUMN IF NOT EXISTS approved_profile jsonb;
 DO $$
 BEGIN
