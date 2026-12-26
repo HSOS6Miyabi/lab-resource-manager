@@ -101,9 +101,12 @@ done
 docker exec --user postgres "$pg" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -c 'CREATE DATABASE lab_acceptance OWNER lab_app'
 docker exec --user postgres "$pg" psql -X -v ON_ERROR_STOP=1 -U postgres -d lab_acceptance \
-  -c 'CREATE EXTENSION timescaledb' \
+  -c 'CREATE EXTENSION IF NOT EXISTS timescaledb' \
   -c 'REVOKE ALL ON DATABASE lab_acceptance FROM PUBLIC' \
   -c 'GRANT CONNECT, TEMPORARY ON DATABASE lab_acceptance TO lab_app'
+# TimescaleDB's template can already contain the extension. Verify the exact
+# pinned fixture version either way before starting the HTTP acceptance test.
+[[ "$(docker exec --user postgres "$pg" psql -X -At -v ON_ERROR_STOP=1 -U postgres -d lab_acceptance -c "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")" == '2.29.1' ]]
 docker exec "$runner" sh -ec '
   IFS= read -r pw < /proof
   test "${#pw}" -eq 48
