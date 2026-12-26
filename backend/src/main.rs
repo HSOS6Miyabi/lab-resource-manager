@@ -348,6 +348,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             axum::routing::put(admin::user_grants),
         )
         .route(
+            "/admin/terminal-applications", get(admin::terminal_applications),
+        )
+        .route(
             "/admin/resources",
             get(listing::resources).post(admin::create_resource),
         )

@@ -399,7 +399,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         hide("kind", applicationOnly ? "application" : "server") +
         field("url", "访问地址", {
           value: v.url,
-          placeholder: applicationOnly ? "例如 https://app.example.edu" : "可选的网页入口，SSH 连接信息请填入使用说明",
+          placeholder: applicationOnly ? "例如 https://app.example.edu" : "填写网页地址后显示“查看”按钮",
         }) +
         field("instructions", "使用说明", {
           type: "textarea",
@@ -466,12 +466,26 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
       });
   }
   if (k === "resources" && isGlobalAdmin(actor)) {
-    const [deps, linuxPolicy] = await Promise.all([
+    const [deps, linuxPolicy, terminals] = await Promise.all([
       allItems("/admin/departments"),
       !applicationOnly && (!n || v.kind === "server")
         ? api("/admin/settings")
         : null,
+      !applicationOnly && (!n || v.kind === "server") ? api("/admin/terminal-applications") : null,
     ]);
+    if (terminals) {
+      const linked = terminals.items.filter(a => n && String(a.server_id) === String(n));
+      const selected = linked[0]?.id ?? "";
+      out += field("terminal_application_id", "WebMux 远程终端", {
+        type: "select", value: selected,
+        attrs: 'data-previous="' + esc(selected) + '"' + (linked.length > 1 ? " disabled" : ""),
+        options: [["", "不关联"], ...terminals.items
+          .filter(a => linked.includes(a) || (a.active && a.server_id == null))
+          .map(a => [a.id, a.name + (a.active ? "" : "（已停用）")])],
+        help: linked.length > 1 ? "该服务器关联了多个应用，请先检查现有配置。" :
+          "关联后，服务器授权同步适用于该应用。解除关联后，应用恢复独立授权。列表仅显示当前应用和未绑定的可用应用。",
+      });
+    }
     if (linuxPolicy)
       out += homeTemplateControl(v.linux_home_template, {
         server: true,

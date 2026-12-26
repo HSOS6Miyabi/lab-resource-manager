@@ -769,6 +769,60 @@ fn safe_url(v: &Value) -> Result<Option<&str>, Error> {
         _ => Err(Error::bad("链接需要使用 HTTP 或 HTTPS")),
     }
 }
+fn terminal_url(origin: &str, url: &str) -> bool {
+    url.strip_prefix(origin)
+        .and_then(|p| p.strip_prefix("/webmux/"))
+        .and_then(|p| p.strip_suffix('/'))
+        .is_some_and(|slug| !slug.is_empty() && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+}
+
+pub async fn terminal_applications(State(s): State<App>, h: HeaderMap) -> R {
+    administrator(&s, &h).await?;
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',a.id,'name',a.name,'active',a.active,'url',a.url,'server_id',l.server_id)
+         FROM resources a LEFT JOIN terminal_resource_links l ON l.application_id=a.id
+         WHERE a.kind='application' ORDER BY a.name,a.id"
+    ).fetch_all(&s.pool).await?;
+    let items: Vec<_> = rows.into_iter().filter(|a| !a["server_id"].is_null() ||
+        terminal_url(&s.sites.primary().origin, a["url"].as_str().unwrap_or_default())).collect();
+    Ok(Json(json!({"items":items})))
+}
+
+async fn save_terminal(tx: &mut Tx<'_>, id: i64, v: &Value, origin: &str) -> Result<(), Error> {
+    let Some(change) = v.get("terminal_binding") else { return Ok(()) };
+    let parse = |key: &str| match change.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(n) if n.as_i64().is_some_and(|i| i > 0) => Ok(n.as_i64()),
+        _ => Err(Error::bad("WebMux 应用编号无效")),
+    };
+    let previous = parse("previous")?;
+    let next = parse("application_id")?;
+    let server: bool = sqlx::query_scalar("SELECT kind='server' FROM resources WHERE id=$1")
+        .bind(id).fetch_one(&mut **tx).await?;
+    if !server { return Err(Error::bad("只有服务器可以关联 WebMux 应用")); }
+    let current: Vec<i64> = sqlx::query_scalar("SELECT application_id FROM terminal_resource_links WHERE server_id=$1 FOR UPDATE")
+        .bind(id).fetch_all(&mut **tx).await?;
+    if current.as_slice() != previous.as_slice() {
+        return Err(Error::conflict("WebMux 关联已变更，请刷新后重试"));
+    }
+    if previous == next { return Ok(()); }
+    if let Some(app) = next {
+        let url: Option<String> = sqlx::query_scalar("SELECT COALESCE(url,'') FROM resources WHERE id=$1 AND kind='application' AND active FOR UPDATE")
+            .bind(app).fetch_optional(&mut **tx).await?;
+        if !url.is_some_and(|u| terminal_url(origin, &u)) {
+            return Err(Error::bad("请选择已启用且地址有效的 WebMux 应用"));
+        }
+    }
+    sqlx::query("DELETE FROM terminal_resource_links WHERE server_id=$1")
+        .bind(id).execute(&mut **tx).await?;
+    if let Some(app) = next {
+        let result = sqlx::query("INSERT INTO terminal_resource_links(application_id,server_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+            .bind(app).bind(id).execute(&mut **tx).await?;
+        if result.rows_affected() != 1 { return Err(Error::conflict("该应用已关联其他服务器")); }
+    }
+    Ok(())
+}
+
 async fn save_server_home(tx: &mut Tx<'_>, id: i64, v: &Value) -> Result<(), Error> {
     if let Some(t) = v.get("linux_home_template") {
         let tpl = crate::homes::template(t)?;
@@ -801,6 +855,7 @@ pub async fn create_resource(State(s): State<App>, h: HeaderMap, Json(v): J) -> 
     }
     let id:i64=sqlx::query_scalar("INSERT INTO resources(name,kind,description,instructions,url,active) VALUES($1,$2,$3,$4,$5,$6) RETURNING id").bind(txt(&v,"name",160)?).bind(k).bind(v["description"].as_str().unwrap_or("")).bind(v["instructions"].as_str().unwrap_or("")).bind(safe_url(&v)?.unwrap_or("")).bind(v["active"].as_bool().unwrap_or(true)).fetch_one(&mut *tx).await?;
     save_server_home(&mut tx, id, &v).await?;
+    save_terminal(&mut tx, id, &v, &s.sites.primary().origin).await?;
     crate::management::resource_departments(&mut tx, scope, &v, id, true).await?;
     audit(&mut tx, Some(who), "resource.created", id).await?;
     tx.commit().await?;
@@ -832,6 +887,7 @@ pub async fn patch_resource(
     }
     sqlx::query("UPDATE resources SET name=COALESCE($1,name),description=COALESCE($2,description),instructions=COALESCE($3,instructions),url=COALESCE($4,url),active=COALESCE($5,active) WHERE id=$6 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["description"].as_str()).bind(v["instructions"].as_str()).bind(safe_url(&v)?).bind(v["active"].as_bool()).bind(id).fetch_one(&mut *tx).await?;
     save_server_home(&mut tx, id, &v).await?;
+    save_terminal(&mut tx, id, &v, &s.sites.primary().origin).await?;
     crate::management::resource_departments(&mut tx, scope, &v, id, false).await?;
     audit(&mut tx, Some(who), "resource.updated", id).await?;
     tx.commit().await?;

@@ -78,7 +78,7 @@ import {
 import { wireAvatar, cleanAvatar } from "./avatar.js";
 import { cleanupAdminAvatar } from "./admin-avatar.js";
 import { createAvatarPolicyPrompt } from "./avatar-policy.js";
-import { allItems, terminalLink } from "./grid.js";
+import { allItems, serverLinks } from "./grid.js";
 import { wireHomeTemplate } from "./linux-home.js";
 import { apiUrl, invitationUrl } from "./app-location.js";
 import { notificationKeys, wireStorage } from "./service-settings.js";
@@ -923,8 +923,8 @@ document.addEventListener("click", async (e) => {
           '</p><section><h3>使用说明</h3><p class="pre">' +
           esc(rec.instructions || "管理员尚未填写说明。") +
           "</p></section>" +
-          terminalLink(rec) +
-          (href
+          serverLinks(rec) +
+          (href && rec.kind === "application"
             ? '<a class="primary" href="' +
               esc(href) +
               '" target="_blank" rel="noopener noreferrer">' + (rec.kind === "application" ? "打开应用" : "打开资源") + "</a>"
@@ -1454,6 +1454,14 @@ document.addEventListener("submit", async (e) => {
       if (k === "labs" && o.department_id === "") delete o.department_id;
       if (k === "resources" && isGlobalAdmin(user)) {
         o.department_ids = checkedList(f, "department_ids");
+        const terminal = f.elements.terminal_application_id;
+        if (terminal && !terminal.disabled && terminal.value !== terminal.dataset.previous) {
+          o.terminal_binding = {
+            previous: Number(terminal.dataset.previous) || null,
+            application_id: Number(terminal.value) || null,
+          };
+        }
+        delete o.terminal_application_id;
         if (
           f.elements.kind?.value === "server" &&
           typeof o.linux_home_template === "string"
