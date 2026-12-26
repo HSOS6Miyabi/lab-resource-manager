@@ -23,7 +23,12 @@ try {
   for (const width of [320,390,1440]) for (const colorScheme of ["light","dark"]) {
     const page=await browser.newPage({viewport:{width,height:850},colorScheme});
     const endpoint="/api/v1/account-term";
-    let active=false, count=0, outsider=0;
+    let active=false, count=0, outsider=0, renewed=false;
+    let historyUnavailableOnce=width===390 && colorScheme==="dark";
+    const previous=[
+      {id:"12",status:"rejected",submitted_at:"2025-01-01T12:00:00Z",decided_at:"2025-01-02T12:00:00Z",requested_term_recorded:true,requested_expires_on:"2026-01-01",decision_term_recorded:false,decision_expires_on:null},
+      {id:"11",status:"approved",submitted_at:"2024-01-01T12:00:00Z",decided_at:"2024-01-02T12:00:00Z",requested_term_recorded:true,requested_expires_on:null,decision_term_recorded:true,decision_expires_on:"2025-01-01"},
+    ];
     const calls=[], errors=[];
     const testPasskey = width === 320 && colorScheme === "light";
     const entry = testPasskey ? base.replace("127.0.0.1","localhost") : base;
@@ -38,6 +43,16 @@ try {
       let status=200,json={};
       if(u.pathname==="/api/v1/setup")json={initialized:true};
       else if(u.pathname===endpoint+"/status"){status=active?200:401;json={status:"expired",expires_on:"2025-01-01"};}
+      else if(u.pathname===endpoint+"/renewals"){
+        assert.equal(req.method(),"GET");
+        assert.equal(req.postData(),null);
+        if(!active){status=401;json={};}
+        else if(historyUnavailableOnce){historyUnavailableOnce=false;status=503;json={error:{message:"Synthetic history read unavailable"}};}
+        else {
+          const pending={id:"13",status:"pending",submitted_at:"2026-01-01T12:00:00Z",decided_at:null,requested_term_recorded:true,requested_expires_on:"2027-01-01",decision_term_recorded:false,decision_expires_on:null};
+          json={pending:renewed,items:renewed?[pending,...previous]:previous};
+        }
+      }
       else if(u.pathname===endpoint+"/passkey/options"){
         assert.equal(testPasskey,true); assert.equal(req.method(),"POST");
         json={flow_id:"synthetic-ui-flow",publicKey:{challenge:assertionChallenge,rpId:"localhost",userVerification:"required",timeout:5000}};
@@ -58,7 +73,7 @@ try {
       } else if(u.pathname===endpoint+"/renew"){
         assert.equal(active,true);assert.equal(req.method(),"POST");
         assert.deepEqual(req.postDataJSON(),{expires_on:"2027-01-01",reason:"Synthetic reasons."});
-        json={status:"pending"};
+        renewed=true;json={status:"pending"};
       } else if(u.pathname===endpoint+"/logout"){active=false;json={ok:true};}
       else if(u.pathname==="/api/v1/me")status=401;
       else status=404;
@@ -99,11 +114,34 @@ try {
     await page.getByRole("heading",{name:"账户已到期",exact:true}).waitFor();
     }
     const renewal=page.locator('form[data-term-action="renew"]');
+    const history=page.locator("[data-term-history]");
+    if(width===390 && colorScheme==="dark"){
+      await history.getByText(/暂时无法读取本人续期记录/).waitFor();
+      assert.equal(await renewal.isVisible(),true,"unconfirmed history does not invent pending status");
+      await page.reload();
+      await page.getByRole("heading",{name:"账户已到期",exact:true}).waitFor();
+    }
+    await history.getByText("已拒绝",{exact:true}).waitFor();
+    await history.getByText("已通过",{exact:true}).waitFor();
+    assert.equal(await history.getByText(/申请期限：不限期/).count(),1);
+    assert.equal(await history.getByText(/核准期限：2025-01-01/).count(),1);
     await renewal.locator("[name=expires_on]").fill("2027-01-01");
     await renewal.locator("[name=reason]").fill("Synthetic reasons.");
     await renewal.getByRole("button",{name:"提交续期申请"}).click();
     await page.getByRole("status").filter({hasText:"续期申请已提交"}).waitFor();
     assert.equal(await renewal.count(),0);
+    await history.getByText("待审批",{exact:true}).waitFor();
+    // Real reload obtains authoritative pending history, not the in-memory
+    // sent flag from the previous page. The existing unique-pending rule is
+    // reflected in UI and all three actual statuses are visible.
+    await page.reload();
+    await page.getByRole("heading",{name:"账户已到期",exact:true}).waitFor();
+    await history.getByText("待审批",{exact:true}).waitFor();
+    await history.getByText(/已有待审批续期申请/).waitFor();
+    assert.equal(await renewal.isVisible(),false);
+    assert.equal(await history.getByText("已通过",{exact:true}).count(),1);
+    assert.equal(await history.getByText("已拒绝",{exact:true}).count(),1);
+    assert.equal(calls.filter(([m,p])=>m==="POST"&&p===endpoint+"/renew").length,1);
     assert.equal(calls.some(([,p])=>p==="/api/v1/me"||p==="/api/v1/auth/login"),false);
     assert.equal(page.url(),entry+"/#/account-term");
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);

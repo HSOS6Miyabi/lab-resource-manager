@@ -290,6 +290,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/directory-reset", post(accounts::directory_reset))
         .route("/account-term/login", post(accounts::term_login))
         .route("/account-term/status", get(accounts::term_status))
+        .route("/account-term/renewals", get(accounts::term_renewals))
         .route("/account-term/renew", post(accounts::term_renew))
         .route("/account-term/logout", post(accounts::term_logout))
         .route("/auth/logout", post(accounts::logout))

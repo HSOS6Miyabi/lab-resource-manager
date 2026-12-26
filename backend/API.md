@@ -8,6 +8,7 @@
 
 - `POST /account-term/login` 接收 `username` 和 `password`，成功后签发独立的 15 分钟续期 Cookie。
 - `GET /account-term/status` 读取本人的到期日期和账户状态。`POST /account-term/renew` 接收 `expires_on` 和 `reason`，个人信息由服务器读取。`POST /account-term/logout` 结束续期会话。
+- GET /account-term/renewals 只读本人最近 20 条续期申请（按编号倒序），返回 pending 和 items。pending 表示任意本人待审批续期记录，不限于这 20 条；每项仅有字符串编号、状态、提交/处理时间、申请与核准期限及对应的 *_term_recorded 标记（标记为真且期限为 null 表示明确不限期；标记为假表示未记录）。不含申请快照、理由、其他账号，也不签发普通登录会话。使用相同续期 Cookie 与当前状态校验。
 - 续期 Cookie 不能用于常规会话、资源查询、应用登录或账户管理。审批通过后须重新登录。账户状态、身份凭据或期限发生变化后，旧续期会话失效。
 - 目录确认密码正确且要求修改时，登录接口返回 HTTP 403 和 `directory_password_change_required`。`POST /auth/directory-reset` 接收 `username`、`current_password`、`new_password`，从到期续期入口提交时另传 `term_recovery=true`。改密成功后需使用新密码重新登录。若目录拒绝过期密码且未提供宽限登录，需请管理员重置密码。
 

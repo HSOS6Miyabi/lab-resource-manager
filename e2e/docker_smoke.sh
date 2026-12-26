@@ -604,6 +604,8 @@ if sys.argv[3]:
         denied_post("/auth/login", valid_input, no_session)
         denied_post("/account-term/login", {**valid_input,"password":"Synthetic-invalid-only"}, no_session)
         expected_status("/account-term/status", 401, no_session)
+        expected_status("/account-term/renewals", 401, no_session)
+        expected_status("/account-term/renewals", 401, browser)
         expected_status("/me", 401, first)
         existing = fixture_sql(f"SELECT count(*) FROM sessions WHERE user_id={policy_member}")
         assert api("/account-term/login", valid_input, opener=recovery) == {"expires_on":expired,"status":"expired"}
@@ -611,17 +613,54 @@ if sys.argv[3]:
         assert fixture_sql(f"SELECT count(*) FROM sessions WHERE user_id={policy_member}") == existing
         for path in ["/me","/me/resources","/me/applications","/me/ssh-keys","/admin/users"]:
             expected_status(path, 401, recovery)
+        # This is the existing guarded disposable CI DB. One own historic
+        # approved/rejected record and one different synthetic owner demonstrate
+        # the read-only endpoint without changing either account's actual term.
+        own_approved = fixture_sql(f"""INSERT INTO applications(kind,owner_id,snapshot,status,decision_term,decided_at)
+          VALUES('renewal',{policy_member},jsonb_build_object('expires_on','{expired}'),'approved',
+          jsonb_build_object('expires_on',NULL::text),now()) RETURNING id""")
+        own_rejected = fixture_sql(f"""INSERT INTO applications(kind,owner_id,snapshot,status,decided_at)
+          VALUES('renewal',{policy_member},jsonb_build_object('expires_on','{term}'),'rejected',now()) RETURNING id""")
+        foreign_renewal = fixture_sql(f"""INSERT INTO applications(kind,owner_id,snapshot,status,decision_reason,decided_at)
+          VALUES('renewal',{other_member},jsonb_build_object('expires_on','{term}'),'rejected','Synthetic foreign private reason',now()) RETURNING id""")
+        history = api("/account-term/renewals", opener=recovery)
+        assert history["pending"] is False
+        assert [row["id"] for row in history["items"]] == [own_rejected,own_approved]
+        assert all(set(row)=={"id","status","submitted_at","decided_at","requested_term_recorded","requested_expires_on","decision_term_recorded","decision_expires_on"} for row in history["items"])
+        assert history["items"][0]["status"] == "rejected" and history["items"][0]["decision_term_recorded"] is False
+        assert history["items"][1]["status"] == "approved" and history["items"][1]["decision_term_recorded"] is True
+        assert history["items"][1]["decision_expires_on"] is None
+        assert foreign_renewal not in [row["id"] for row in history["items"]]
         response = api("/account-term/renew", {"reason":"Synthetic term recovery","expires_on":term}, opener=recovery)
         assert response["status"] == "pending"
+        history = api("/account-term/renewals", opener=recovery)
+        assert history["pending"] is True
+        assert [row["id"] for row in history["items"]] == [str(response["id"]),own_rejected,own_approved]
+        assert history["items"][0]["status"] == "pending" and history["items"][0]["requested_expires_on"] == term
+        assert history["items"][0]["decided_at"] is None
+        # Even an older pending record remains authoritative when it is
+        # outside the bounded recent list. These are disposable fixture rows.
+        assert fixture_sql(f"""WITH inserted AS (
+            INSERT INTO applications(kind,owner_id,snapshot,status,decided_at)
+            SELECT 'renewal',{policy_member},jsonb_build_object('expires_on','{term}'),'rejected',now()
+            FROM generate_series(1,21) RETURNING id
+            ) SELECT count(*) FROM inserted""") == "21"
+        bounded = api("/account-term/renewals", opener=recovery)
+        assert bounded["pending"] is True and len(bounded["items"]) == 20
+        assert all(row["status"] == "rejected" for row in bounded["items"])
+        bounded_ids = [int(row["id"]) for row in bounded["items"]]
+        assert bounded_ids == sorted(set(bounded_ids), reverse=True)
         assert fixture_sql(f"SELECT expires_on::text FROM users WHERE id={policy_member}") == expired
         assert api("/account-term/logout", {}, opener=recovery)["ok"]
         expected_status("/account-term/status", 401, recovery)
+        expected_status("/account-term/renewals", 401, recovery)
         api(member_policy,{"password_force_change":True,"password_age_override_days":0},method="PUT")
         denied_post("/account-term/login", valid_input, no_session)
         api(member_policy,{"password_force_change":False,"password_age_override_days":0},method="PUT")
         assert api("/account-term/login", valid_input, opener=recovery)["status"] == "expired"
         fixture_sql(f"UPDATE users SET state='disabled' WHERE id={policy_member} AND username='passwordpolicyci'")
         expected_status("/account-term/status", 401, recovery)
+        expected_status("/account-term/renewals", 401, recovery)
         denied_post("/account-term/login", valid_input, no_session)
         fixture_sql(f"UPDATE users SET state='active' WHERE id={policy_member} AND username='passwordpolicyci'")
         expected_status("/account-term/status", 401, recovery)
@@ -636,8 +675,10 @@ if sys.argv[3]:
             assert api("/account-term/login", valid_input, opener=recovery)["status"] == "expired"
             fixture_sql(f"UPDATE users SET {first_value} WHERE id={policy_member} AND username='passwordpolicyci'")
             expected_status("/account-term/status", 401, recovery)
+            expected_status("/account-term/renewals", 401, recovery)
             fixture_sql(f"UPDATE users SET {restored_value} WHERE id={policy_member} AND username='passwordpolicyci'")
             expected_status("/account-term/status", 401, recovery)
+            expected_status("/account-term/renewals", 401, recovery)
         print("PASS: isolated restricted generations stay revoked after restoration of the prior expiry, email, or force setting.")
 
 # Exercise personal API keys, scoped automation and MCP against synthetic users.

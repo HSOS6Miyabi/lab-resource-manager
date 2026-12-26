@@ -699,6 +699,43 @@ pub async fn term_status(State(s): State<App>, h: HeaderMap) -> Result<Response,
     Ok(term_response(&site, json!({"expires_on":expiry,"status":"expired"}), None))
 }
 
+// Separate additive, read-only view. Never grant an ordinary portal session,
+// accept a caller-supplied owner ID, or expose application snapshots/reasons.
+pub async fn term_renewals(State(s): State<App>, h: HeaderMap) -> Result<Response, Error> {
+    let (site, key, id, _) = term_identity(&s, &h).await?;
+    // Recheck the very same restricted session at the data read. Use the
+    // existing owner/id index and stable recent-ID order; pending is computed
+    // across the owner's own renewals even if it is older than the visible 20.
+    let data: Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+            'pending', EXISTS(SELECT 1 FROM applications a
+                              WHERE a.owner_id=u.id AND a.kind='renewal' AND a.status='pending'),
+            'items', COALESCE((
+                SELECT jsonb_agg(q.item ORDER BY q.id DESC)
+                FROM (
+                    SELECT a.id, jsonb_build_object(
+                        'id', a.id::text, 'status', a.status, 'submitted_at', a.submitted_at,
+                        'decided_at', a.decided_at,
+                        'requested_term_recorded', COALESCE((jsonb_typeof(a.snapshot->'expires_on')='null' OR (jsonb_typeof(a.snapshot->'expires_on')='string' AND (a.snapshot->>'expires_on') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')),false),
+                        'requested_expires_on', CASE WHEN (jsonb_typeof(a.snapshot->'expires_on')='null' OR (jsonb_typeof(a.snapshot->'expires_on')='string' AND (a.snapshot->>'expires_on') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')) THEN a.snapshot->'expires_on' END,
+                        'decision_term_recorded', a.status='approved' AND COALESCE((jsonb_typeof(a.decision_term->'expires_on')='null' OR (jsonb_typeof(a.decision_term->'expires_on')='string' AND (a.decision_term->>'expires_on') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')),false),
+                        'decision_expires_on', CASE WHEN a.status='approved' AND (jsonb_typeof(a.decision_term->'expires_on')='null' OR (jsonb_typeof(a.decision_term->'expires_on')='string' AND (a.decision_term->>'expires_on') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')) THEN a.decision_term->'expires_on' END
+                    ) AS item
+                    FROM applications a
+                    WHERE a.owner_id=u.id AND a.kind='renewal'
+                    ORDER BY a.id DESC LIMIT 20
+                ) q
+            ), '[]'::jsonb))
+         FROM portal_term_recovery_sessions k JOIN users u ON u.id=k.user_id
+         WHERE k.token_digest=$1 AND k.site_key=$2 AND u.id=$3 AND k.expires_at>now()
+         AND u.auth_epoch=k.auth_epoch AND u.term_recovery_epoch=k.term_recovery_epoch AND u.state='active'
+         AND u.expires_on < (now() AT TIME ZONE 'UTC')::date
+         AND (NOT u.require_verified_email OR u.email_verified)
+         AND NOT EXISTS(SELECT 1 FROM portal_local_password_status p WHERE p.id=u.id AND p.password_change_required)",
+    ).bind(key).bind(site.key()).bind(id).fetch_optional(&s.pool).await?.ok_or_else(Error::unauth)?;
+    Ok(term_response(&site, data, None))
+}
+
 pub async fn term_renew(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let (site, key, id, _) = term_identity(&s, &h).await?;
     submit_renewal(s, id, v, Some((key, site.key()))).await
