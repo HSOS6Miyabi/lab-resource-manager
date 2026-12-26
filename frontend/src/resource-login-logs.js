@@ -1,4 +1,5 @@
 import { ipCell, clientCell } from "./log-origin.js";
+import { captureGridScroll } from "./page-refresh.js";
 import { checkLogTimeOrder, checkPositiveLogInt64, localLogTime, logWindowHint } from "./log-time.js";
 export { localLogTime } from "./log-time.js";
 import { personCell } from "./person-cell.js";
@@ -343,6 +344,20 @@ export function registerResourceLoginLogs() {
         const sortRow = this.querySelector(".login-log-table thead tr");
         sortRow.addEventListener("focusin", ({ target }) => revealFocusedLogSort(sortRow, target));
         const f = this.querySelector("form");
+        const view = this.initialPageView;
+        delete this.initialPageView;
+        if (view) {
+          this.state = { ...view.state };
+          for (const [name, value] of view.filters) {
+            if (f.elements.namedItem(name)) this.filters.append(name, value);
+          }
+          for (const [name, value] of view.draft) {
+            const control = f.elements.namedItem(name);
+            if (control) control.value = value;
+          }
+          f.querySelector(".filters").hidden = !view.expanded;
+          f.querySelector("[data-log-more]").setAttribute("aria-expanded", String(view.expanded));
+        }
         f.onsubmit = (event) => {
           event.preventDefault();
           const filters = new FormData(f);
@@ -390,9 +405,14 @@ export function registerResourceLoginLogs() {
             this.refresh();
           }
         };
-        this.refresh();
+        this.initialPageReady = this.refresh();
       }
 
+      capturePageView() {
+        const f = this.querySelector("form");
+        return { state: { ...this.state }, filters: [...this.filters], draft: [...new FormData(f)],
+          expanded: !f.querySelector(".filters").hidden };
+      }
       disconnectedCallback() {
         this.generation++;
       }
@@ -448,6 +468,7 @@ export function registerResourceLoginLogs() {
             return this.refresh();
           }
           this.state.page = Math.min(page, pages);
+          const restoreScroll = captureGridScroll(this, !pageFocus);
           rows.innerHTML = items
             .map(
               (row) =>
@@ -476,6 +497,7 @@ export function registerResourceLoginLogs() {
           pagination.inert = false;
           table.hidden = false;
           if (pageFocus) restoreLogPagerFocus(pagination, pageFocus);
+          restoreScroll();
         } catch (e) {
           if (!this.isConnected || token !== this.generation) return;
           count.textContent = "";

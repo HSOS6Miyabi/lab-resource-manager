@@ -1,4 +1,5 @@
 import { wireKeys } from "./api-keys.js";
+import { capturePageView, mountPageView, pageFocusIntent } from "./page-refresh.js";
 import { termRecoveryLoginPage, wireTermRecovery } from "./term-recovery.js";
 import { userChanges } from "./user-form.js";
 import { directoryDialog } from "./directory-editor.js";
@@ -165,8 +166,19 @@ const authPaths = [
   "reset",
   "verify-email",
 ];
-function mountPage(markup) {
+let mountedView = null, activeRestore = null, lastPageControl = null;
+app.addEventListener("focusin", ({ target }) => { lastPageControl = target; });
+function viewKey() {
+  return JSON.stringify([path, path === "admin/settings" ? tab : "",
+    user?.id ?? null, user?.role ?? null, user?.department_id ?? null, user?.lab_id ?? null]);
+}
+function mountPage(markup, snapshot = null) {
+  activeRestore?.cancel();
+  activeRestore = null;
+  mountedView = null;
   const previous = app.querySelector("#sidebar nav")?.scrollTop;
+  lastPageControl = null;
+  if (snapshot) return mountPageView(app, markup, snapshot);
   app.innerHTML = markup;
   const nav = app.querySelector("#sidebar nav");
   if (!nav) return;
@@ -296,6 +308,13 @@ function finishLogin() {
 
 async function render() {
   const settingsTabFocus = arguments[0] ?? null;
+  // Hash navigation (even to the same route with different query parameters)
+  // is intentional navigation. Grid replaceState updates are not navigation.
+  const navigation = settingsTabFocus?.type === "hashchange" || !!settingsTabFocus?.tab;
+  // If another same-view refresh starts before the previous grid has filled,
+  // keep its layout reservation until the next real mount captures position.
+  activeRestore?.cancel({ holdLayout: !navigation });
+  if (navigation) activeRestore = null;
   passkeyPage?.abort();
   passkeyPage = new AbortController();
   const { signal: passkeySignal } = passkeyPage;
@@ -303,7 +322,11 @@ async function render() {
   avatarPolicyPrompt.hide();
   if (!user) avatarPolicyPrompt.reset();
   cleanAvatar();
+  const modalPosition = dialog.open && !navigation ? [window.scrollX, window.scrollY] : null;
+  const modalFocus = dialog.open ? pageFocusIntent(app, lastPageControl) : null;
   close();
+  // Native dialog focus restoration can otherwise move the underlying page.
+  if (modalPosition) window.scrollTo({ left: modalPosition[0], top: modalPosition[1], behavior: "instant" });
   [path, q] = readRoute();
   try {
     if (initialized == null) initialized = (await api("/setup")).initialized;
@@ -390,7 +413,14 @@ async function render() {
     if (now !== seq) return;
     const restoreSettingsTab = path === "admin/settings" && settingsTabFocus?.tab === tab &&
       document.activeElement === settingsTabFocus.origin;
-    mountPage(out);
+    // Capture at the real mount, not while a save/read is still pending.
+    const key = viewKey();
+    const sameView = !navigation && !authPaths.includes(path) && mountedView === key;
+    const focus = document.activeElement === document.body ? modalFocus || pageFocusIntent(app, lastPageControl) : pageFocusIntent(app, lastPageControl);
+    const snapshot = sameView ? capturePageView(app, lastPageControl, focus) : null;
+    const restoration = mountPage(out, snapshot);
+    activeRestore = restoration || null;
+    mountedView = key;
     const portraits = app.querySelectorAll(".profile-entry .monogram, [data-profile-avatar]");
     if (portraits.length && user?.has_avatar !== false) {
       const portrait = new Image();
@@ -419,7 +449,7 @@ async function render() {
       },
     );
     const filt = app.querySelector("#list-filter");
-    if (filt)
+    if (filt) {
       filt.oninput = () => {
         const s = filt.value.trim().toLowerCase();
         app
@@ -428,15 +458,23 @@ async function render() {
             (i) => (i.hidden = !i.dataset.filter.toLowerCase().includes(s)),
           );
       };
-    window.scrollTo(0, 0);
-    const selectedSettingsTab = restoreSettingsTab && [...app.querySelectorAll('[data-a="settings-tab"][aria-pressed="true"]')]
-      .find(button => button.dataset.tab === tab);
-    (selectedSettingsTab || document.querySelector("#main"))?.focus({ preventScroll: true });
+      if (snapshot?.listFilter !== undefined) {
+        filt.value = snapshot.listFilter;
+        filt.oninput();
+      }
+    }
+    if (!snapshot) {
+      window.scrollTo({ left: 0, top: 0, behavior: "instant" });
+      const selectedSettingsTab = restoreSettingsTab && [...app.querySelectorAll('[data-a="settings-tab"][aria-pressed="true"]')]
+        .find(button => button.dataset.tab === tab);
+      (selectedSettingsTab || document.querySelector("#main"))?.focus({ preventScroll: true });
+    }
+    const ready = restoration?.ready || [];
     if (path === "profile") {
-      wireProfile(now);
-      wireKeys(app.querySelector("[data-personal-keys]"),passkeySignal);
-      wireProfilePasskeys(app.querySelector("[data-passkeys]"), passkeySignal);
-      wireCapabilities(now);
+      ready.push(wireProfile(now));
+      ready.push(wireKeys(app.querySelector("[data-personal-keys]"),passkeySignal));
+      ready.push(wireProfilePasskeys(app.querySelector("[data-passkeys]"), passkeySignal));
+      ready.push(wireCapabilities(now));
     }
     if (!authPaths.includes(path) && user) {
       const account = user;
@@ -470,8 +508,14 @@ async function render() {
         finishLogin();
       });
     }
+    if (restoration) {
+      await restoration.finish(ready, () => now === seq && mountedView === key);
+      if (now === seq && activeRestore === restoration) activeRestore = null;
+    }
   } catch (e) {
     if (now !== seq) return;
+    activeRestore?.cancel();
+    activeRestore = null;
     if (isPasswordRenewalError(e)) {
       await refreshPasswordRenewal();
       return;
@@ -703,6 +747,7 @@ document.addEventListener("click", async (e) => {
   }
   const b = e.target.closest("[data-a]");
   if (!b || b.disabled) return;
+  if (app.contains(b)) lastPageControl = b;
   const a = b.dataset.a,
     i = b.dataset.id || "",
     k = b.dataset.type || "";
@@ -1156,6 +1201,7 @@ document.addEventListener("submit", async (e) => {
   let o = val(f),
     a = f.dataset.f;
   const btn = e.submitter || f.querySelector("[type=submit]");
+  if (app.contains(btn)) lastPageControl = btn;
   const alternatives = [...f.querySelectorAll('button[type="submit"]')].filter(
     (n) => n !== btn && !n.disabled,
   );

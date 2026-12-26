@@ -194,5 +194,5 @@ export function wireKeys(panel, signal) {
       b.disabled = false;
     }
   };
-  reload().catch(showError);
+  return reload().catch(showError);
 }

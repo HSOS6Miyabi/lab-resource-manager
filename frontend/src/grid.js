@@ -1,4 +1,5 @@
 import { ipCell, clientCell } from "./log-origin.js";
+import { captureGridScroll } from "./page-refresh.js";
 import { checkLogTimeOrder, checkPositiveLogInt64, localLogTime, logWindowHint } from "./log-time.js";
 import { appendPrefill } from "./invitation-prefill.js";
 import { invitationUrl } from "./app-location.js";
@@ -341,13 +342,35 @@ export class DataGrid extends HTMLElement {
       : "";
     this.labs = JSON.parse(this.dataset.labs || "[]");
     this.readUrl();
+    const view = this.initialPageView;
+    delete this.initialPageView;
+    if (view) {
+      this.page = view.page;
+      this.size = view.size;
+      this.sort = view.sort;
+      this.order = view.order;
+      this.search = view.search;
+      this.filters = { ...view.filters };
+      if (this.departmentScope && (view.department === "" || view.department === "unassigned" ||
+          this.departmentScope.items.some(d => String(d.id) === view.department))) this.department = view.department;
+    }
     this.build();
-    this.refresh();
+    if (view) {
+      this.querySelector(".toggle-filters").setAttribute("aria-expanded", String(view.expanded));
+      this.updateToolbar();
+      this.writeUrl();
+    }
+    this.initialPageReady = this.refresh();
     this.onVisible = () => {
       if (document.visibilityState === "visible" && this.isConnected)
         this.refresh();
     };
     document.addEventListener("visibilitychange", this.onVisible);
+  }
+  capturePageView() {
+    return { page: this.page, size: this.size, sort: this.sort, order: this.order,
+      search: this.search, filters: { ...this.filters }, department: this.department,
+      expanded: this.querySelector(".toggle-filters")?.getAttribute("aria-expanded") === "true" };
   }
   disconnectedCallback() {
     document.removeEventListener("visibilitychange", this.onVisible);
@@ -591,7 +614,7 @@ export class DataGrid extends HTMLElement {
     this.updateToolbar();
     clearTimeout(this.delay);
     this.writeUrl();
-    this.refresh(previousPagerFocus);
+    return this.refresh(previousPagerFocus);
   }
   async refresh(previousPagerFocus = null) {
     const token = ++this.generation;
@@ -643,6 +666,7 @@ export class DataGrid extends HTMLElement {
       }
       this.querySelector(".grid-count").textContent = "共 " + total + " 条";
       const rowFocus = rowFocusIntent(this);
+      const restoreScroll = captureGridScroll(this, !this.revealPage && !pageFocus);
       this.querySelector("tbody").innerHTML = rows.length
         ? rows
             .map(
@@ -723,6 +747,7 @@ export class DataGrid extends HTMLElement {
             : "↓"
           : "↕";
       });
+      restoreScroll();
     } catch (e) {
       if (token !== this.generation) return;
       nav.hidden = true;

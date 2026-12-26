@@ -375,5 +375,5 @@ export function wireProfilePasskeys(root, signal) {
       (add.disabled ? (order.hidden ? list.querySelector("button") : order) : add)?.focus();
     }
   });
-  load(order.value);
+  return load(order.value);
 }
