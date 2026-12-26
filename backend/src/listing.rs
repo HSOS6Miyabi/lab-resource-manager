@@ -258,6 +258,13 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         }
         Dataset::MyResources => {
             let actor_id = uid.ok_or_else(Error::unauth)?;
+            if p.get("show_hidden").is_some_and(|v| v == "true") {
+                q.push(" AND (NOT t.hidden OR EXISTS(SELECT 1 FROM users viewer WHERE viewer.id=")
+                    .push_bind(actor_id)
+                    .push(" AND viewer.role IN ('admin','department_admin','lab_admin')))");
+            } else {
+                q.push(" AND NOT t.hidden");
+            }
             // The provider catalog only adds explicit grants for global admins;
             // other provider grants already require effective_grants (provider.sql).
             // Read the role in this statement, not from a previously cached session.
@@ -278,6 +285,7 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         filter_order.sort_unstable_by(|a,b| a.0.cmp(b.0));
     }
     for (k, v) in filter_order {
+        if matches!(d, Dataset::MyResources) && k == "show_hidden" { continue; }
         if ["page", "page_size", "sort", "order", "q"].contains(&k.as_str()) {
             continue;
         }

@@ -20,6 +20,9 @@ const inviteContextId = (id) => "invite-row-context-" + esc(id);
 const inviteContext = (o) => "所属部门：" + (o.department_name || "未记录") +
   "；邀请编号 " + o.id + "；列表状态：" +
   (Object.hasOwn(invitationStates, o.status) ? invitationStates[o.status] : "未知");
+const appName = col("name", "名称", {
+  fmt: (v, row) => esc(v) + (row.hidden ? ' <span class="muted">（已隐藏）</span>' : ""),
+});
 const al = {
   id: col("id", "编号", { numeric: true }),
   name: col("name", "名称"),
@@ -129,7 +132,7 @@ const defs = {
   apps: {
     path: "/admin/resources",
     fixedFilters: { kind: "application" },
-    cols: [al.name, { ...al.active, label: "应用状态" }, al.desc],
+    cols: [appName, { ...al.active, label: "应用状态" }, al.desc],
     name: "应用",
   },
   resources: {
@@ -190,7 +193,7 @@ const defs = {
   memberApps: {
     path: "/me/resources",
     fixedFilters: { kind: "application" },
-    cols: [al.name, al.desc],
+    cols: [appName, al.desc],
     name: "我的应用",
   },
 };
@@ -200,11 +203,12 @@ function dateFmt(v) {
   const d = new Date(v);
   return isNaN(+d) ? esc(v) : esc(d.toLocaleString("zh-CN", { hour12: false }));
 }
-export const displayGrid = (k, scope, readonly = false, labAdmin = false, labs = []) =>
+export const displayGrid = (k, scope, readonly = false, labAdmin = false, labs = [], canShowHidden = false) =>
   '<lab-data-grid data-kind="' +
   esc(k) +
   '"' +
   (labs.length ? ' data-labs="' + esc(JSON.stringify(labs.map(({id,name,department_id,active})=>({id,name,department_id,active})))) + '"' : "") +
+  (canShowHidden ? ' data-can-show-hidden' : "") +
   (scope ? ' data-department-scope="' + esc(JSON.stringify(scope)) + '"' : "") +
   (readonly ? ' data-readonly="true"' : "") + (labAdmin ? ' data-lab-admin="true"' : "") +
   "></lab-data-grid>";
@@ -250,6 +254,12 @@ export function serverLinks(resource) {
   return connect + '<a class="' + (connect ? "secondary" : "primary") +
     '" target="_blank" rel="noopener noreferrer" href="' + esc(href) + '">' + icon("external", 18) + '查看</a>';
 }
+export function appLink(resource) {
+  const href = safeUrl(resource.url);
+  return href
+    ? '<a class="primary" target="_blank" rel="noopener noreferrer" href="' + esc(href) + '">' + icon("external", 18) + '打开</a>'
+    : '<span class="muted">未设置访问地址</span>';
+}
 function rowActions(k, o, readonly, labAdmin) {
   const at = 'data-id="' + esc(o.id) + '"';
   if (k === "applications" || k === "history")
@@ -267,7 +277,7 @@ function rowActions(k, o, readonly, labAdmin) {
   }
   if (k === "apps")
     return (
-      button("app-sso", "接入配置", "primary", at) +
+      appLink(o) + button("app-sso", "接入配置", "primary", at) +
       button("app-record", "编辑应用", "secondary", at)
     );
   if (k === "invitations")
@@ -292,11 +302,7 @@ function rowActions(k, o, readonly, labAdmin) {
   }
   if (k === "audit") return button("audit-detail", "详情", "ghost", at);
   if (k === "mine" || k === "memberApps") {
-    const href = safeUrl(o.url);
-    const open = k !== "memberApps" ? "" : href
-      ? '<a class="primary" target="_blank" rel="noopener noreferrer" href="' + esc(href) + '">打开应用</a>'
-      : '<span class="muted">未设置访问地址</span>';
-    return serverLinks(o) + open + button("resource-details", "使用说明", "secondary", at);
+    return (k === "memberApps" ? appLink(o) : serverLinks(o)) + button("resource-details", "使用说明", "secondary", at);
   }
   return (
     (k === "resources" ? serverLinks(o) : "") +
@@ -515,6 +521,8 @@ export class DataGrid extends HTMLElement {
       '</label><div class="query-control">' + icon("search", 16) +
       '<input type="search" id="grid-search" placeholder="' + (this.dataset.kind === "audit" ? "姓名、账号、应用、服务器或操作" : "输入关键词") + '" maxlength="160" value="' +
       esc(this.search) + '"></div></div>' +
+      (this.hasAttribute("data-can-show-hidden")
+        ? '<label class="show-hidden-apps"><input type="checkbox" data-show-hidden>显示隐藏应用</label>' : "") +
       '<div class="grid-commands"><button type="button" class="secondary toggle-filters" aria-expanded="' +
       Boolean(Object.keys(this.filters).length) + '">' + icon("filter", 16) +
       '<span>组合筛选</span><span class="filter-total" hidden></span></button>' +
@@ -591,6 +599,10 @@ export class DataGrid extends HTMLElement {
       }
     };
     this.oninput = (e) => {
+      if (e.target.hasAttribute("data-show-hidden")) {
+        this.page = 1;
+        return this.apply();
+      }
       if (e.target.id === "grid-department") {
         this.department = e.target.value;
         this.syncLabs();
@@ -640,6 +652,7 @@ export class DataGrid extends HTMLElement {
       sort: this.sort,
       order: this.order,
     });
+    if (this.querySelector("[data-show-hidden]:checked")) url.set("show_hidden", "true");
     if (this.search) url.set("q", this.search);
     if (this.departmentScope && this.department)
       url.set("filter.department_id", this.department);

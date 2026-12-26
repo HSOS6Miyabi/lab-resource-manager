@@ -455,6 +455,10 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         type: "textarea",
         value: v.description,
       });
+    if (k === "resources" && applicationOnly)
+      out += '<div class="account-status"><strong>工作台显示</strong>' +
+        '<label><input type="checkbox" role="switch" data-app-hidden' + (v.hidden ? " checked" : "") +
+        '><span>隐藏应用</span></label><small>从“我的应用”中隐藏，保留访问权限和服务器连接入口。</small></div>';
     if (k === "resources" || (k === "labs" && !n))
       out += field("active", "状态", {
         type: "select",

@@ -23,6 +23,7 @@ import { displayGrid, allItems } from "./grid.js";
 import {
   adminRoutes,
   canVisitAdmin,
+  isManager,
   isDepartmentAdmin,
   isLabAdmin,
   roleLabel,
@@ -451,7 +452,7 @@ export async function memberPage(path, u) {
       heading("APPLICATIONS", "我的应用", "查看你获准使用的应用和登录说明。") +
       memberTermAccessNotice(accountTermStatus(u.expires_on), true) +
       '<section class="card" aria-label="我的应用">' +
-      displayGrid("memberApps") +
+      displayGrid("memberApps", null, false, false, [], isManager(u)) +
       "</section>"
     );
   // Presentation only: keep the original resource and renewal routes intact.

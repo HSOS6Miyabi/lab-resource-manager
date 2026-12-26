@@ -46,7 +46,6 @@ import {
   val,
   failure,
   flash,
-  safeUrl,
   checkedAttrs,
 } from "./ui.js";
 import {
@@ -78,7 +77,7 @@ import {
 import { wireAvatar, cleanAvatar } from "./avatar.js";
 import { cleanupAdminAvatar } from "./admin-avatar.js";
 import { createAvatarPolicyPrompt } from "./avatar-policy.js";
-import { allItems, serverLinks } from "./grid.js";
+import { allItems, appLink, serverLinks } from "./grid.js";
 import { wireHomeTemplate } from "./linux-home.js";
 import { apiUrl, invitationUrl } from "./app-location.js";
 import { notificationKeys, wireStorage } from "./service-settings.js";
@@ -915,7 +914,6 @@ document.addEventListener("click", async (e) => {
         .closest("lab-data-grid")
         ?.rows?.find((v) => String(v.id) === i);
       if (!rec) throw Error("当前资源不可用。");
-      const href = safeUrl(rec.url);
       modal(
         rec.name,
         '<div class="stack"><p class="muted">' +
@@ -923,12 +921,7 @@ document.addEventListener("click", async (e) => {
           '</p><section><h3>使用说明</h3><p class="pre">' +
           esc(rec.instructions || "管理员尚未填写说明。") +
           "</p></section>" +
-          serverLinks(rec) +
-          (href && rec.kind === "application"
-            ? '<a class="primary" href="' +
-              esc(href) +
-              '" target="_blank" rel="noopener noreferrer">' + (rec.kind === "application" ? "打开应用" : "打开资源") + "</a>"
-            : "") +
+          (rec.kind === "application" ? appLink(rec) : serverLinks(rec)) +
           (a === "resource-details"
             ? '<section><h3>资源附件</h3><button class="secondary" data-resource-files="' +
               esc(rec.id) +
@@ -1410,6 +1403,8 @@ document.addEventListener("submit", async (e) => {
         n = o._id;
       delete o._type;
       delete o._id;
+      const visibility = f.querySelector("[data-app-hidden]");
+      if (visibility) o.hidden = visibility.checked;
       if ("active" in o) o.active = o.active === "true";
       if (k === "users") {
         const enabled = f.querySelector("[data-account-enabled]");

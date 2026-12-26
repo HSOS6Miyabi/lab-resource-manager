@@ -840,6 +840,15 @@ async fn save_server_home(tx: &mut Tx<'_>, id: i64, v: &Value) -> Result<(), Err
     }
     Ok(())
 }
+async fn save_visibility(tx: &mut Tx<'_>, id: i64, v: &Value) -> Result<(), Error> {
+    if let Some(value) = v.get("hidden") {
+        let hidden = value.as_bool().ok_or_else(|| Error::bad("应用隐藏状态无效"))?;
+        sqlx::query("UPDATE resources SET hidden=$1 WHERE id=$2 AND kind='application' RETURNING id")
+            .bind(hidden).bind(id).fetch_one(&mut **tx).await?;
+    }
+    Ok(())
+}
+
 pub async fn create_resource(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     let scope = management_scope(&s, &h).await?;
     if scope.department().is_some() {
@@ -856,6 +865,7 @@ pub async fn create_resource(State(s): State<App>, h: HeaderMap, Json(v): J) -> 
     let id:i64=sqlx::query_scalar("INSERT INTO resources(name,kind,description,instructions,url,active) VALUES($1,$2,$3,$4,$5,$6) RETURNING id").bind(txt(&v,"name",160)?).bind(k).bind(v["description"].as_str().unwrap_or("")).bind(v["instructions"].as_str().unwrap_or("")).bind(safe_url(&v)?.unwrap_or("")).bind(v["active"].as_bool().unwrap_or(true)).fetch_one(&mut *tx).await?;
     save_server_home(&mut tx, id, &v).await?;
     save_terminal(&mut tx, id, &v, &s.sites.primary().origin).await?;
+    save_visibility(&mut tx, id, &v).await?;
     crate::management::resource_departments(&mut tx, scope, &v, id, true).await?;
     audit(&mut tx, Some(who), "resource.created", id).await?;
     tx.commit().await?;
@@ -888,6 +898,7 @@ pub async fn patch_resource(
     sqlx::query("UPDATE resources SET name=COALESCE($1,name),description=COALESCE($2,description),instructions=COALESCE($3,instructions),url=COALESCE($4,url),active=COALESCE($5,active) WHERE id=$6 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["description"].as_str()).bind(v["instructions"].as_str()).bind(safe_url(&v)?).bind(v["active"].as_bool()).bind(id).fetch_one(&mut *tx).await?;
     save_server_home(&mut tx, id, &v).await?;
     save_terminal(&mut tx, id, &v, &s.sites.primary().origin).await?;
+    save_visibility(&mut tx, id, &v).await?;
     crate::management::resource_departments(&mut tx, scope, &v, id, false).await?;
     audit(&mut tx, Some(who), "resource.updated", id).await?;
     tx.commit().await?;
