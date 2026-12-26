@@ -116,3 +116,25 @@ docker exec "$runner" sh -ec '
   unset pw
   exec python3 -B /repo/backend/tests/admin_avatar_e2e.py /usr/local/bin/lab-resource-manager
 '
+
+# Separate acceptance DB for the existing POSIX administrator and UTC term policy.
+# This is still the exact same disposable, network-none PR fixture.
+for c in "$pg" "$runner"; do
+  [[ "$(docker inspect --format '{{index .Config.Labels "lab.fixture"}}' "$c")" == "$label" ]]
+done
+docker exec --user postgres "$pg" psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  -c 'CREATE DATABASE lab_posix_acceptance OWNER lab_app'
+docker exec --user postgres "$pg" psql -X -v ON_ERROR_STOP=1 -U postgres -d lab_posix_acceptance \
+  -c 'CREATE EXTENSION IF NOT EXISTS timescaledb' \
+  -c 'REVOKE ALL ON DATABASE lab_posix_acceptance FROM PUBLIC' \
+  -c 'GRANT CONNECT, TEMPORARY ON DATABASE lab_posix_acceptance TO lab_app'
+[[ "$(docker exec --user postgres "$pg" psql -X -At -v ON_ERROR_STOP=1 -U postgres -d lab_posix_acceptance -c "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")" == '2.29.1' ]]
+docker exec "$runner" sh -ec '
+  IFS= read -r pw < /proof
+  test "${#pw}" -eq 48
+  case "$pw" in *[!0-9a-f]*) exit 1;; esac
+  export LAB_E2E_EPHEMERAL=1
+  export DATABASE_URL="postgresql://lab_app:$pw@127.0.0.1:5432/lab_posix_acceptance"
+  unset pw
+  exec python3 -B /repo/backend/tests/posix_admin_grants_e2e.py /usr/local/bin/lab-resource-manager
+'
