@@ -425,11 +425,11 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         !!n,
       );
     }
-    if (k === "labs")
+    if (k === "labs" || k === "departments")
       out += field("display_order", "显示顺序", {
         type: "number", required: true, value: v.display_order ?? 100,
         attrs: 'min="0" max="999999" step="1"',
-        help: "数字越小越靠前。顺序相同时按课题组名称排列。",
+        help: k === "departments" ? "数字越小越靠前。顺序相同时，新建的部门排在前面。" : "数字越小越靠前。顺序相同时按课题组名称排列。",
       });
     if (k === "labs" && isGlobalAdmin(actor)) {
       const deps = await allItems("/admin/departments");

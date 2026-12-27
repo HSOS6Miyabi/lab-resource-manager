@@ -817,8 +817,8 @@ document.addEventListener("click", async (e) => {
         .closest("lab-data-grid")
         ?.querySelector("#grid-department")?.value;
       if (value === undefined) return;
-      if (value === "unassigned") {
-        flash("未分配部门是临时筛选，默认视图请选择某个部门或所有部门。");
+      if (value === "unassigned" || value === "global_admin") {
+        flash("此选项仅用于临时筛选，默认视图请选择某个部门或所有部门。");
         return;
       }
       user = currentUser(
@@ -1443,7 +1443,7 @@ document.addEventListener("submit", async (e) => {
         delete o._confirm_group_scope;
         Object.assign(o, groupMutation(f, !!n));
       }
-      if (k === "labs") o.display_order = Number(o.display_order);
+      if (k === "labs" || k === "departments") o.display_order = Number(o.display_order);
       if (k === "labs" && o.department_id)
         o.department_id = Number(o.department_id);
       if (k === "labs" && o.department_id === "") delete o.department_id;

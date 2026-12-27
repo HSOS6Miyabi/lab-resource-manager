@@ -82,6 +82,7 @@ const defs = {
   departments: {
     path: "/admin/departments",
     cols: [
+      col("display_order", "显示顺序", { numeric: true }),
       al.name,
       al.desc,
       col("created_at", "创建时间", { fmt: dateFmt }),
@@ -349,8 +350,9 @@ export class DataGrid extends HTMLElement {
     if (!this.def) return;
     this.page = 1;
     this.size = pageSize();
-    this.defaultSort = k === "labs" ? "display_order" : k==="audit" ? "occurred_at" : "id";
-    this.defaultOrder = k === "labs" ? "asc" : "desc";
+    const ordered = k === "labs" || k === "departments";
+    this.defaultSort = ordered ? "display_order" : k==="audit" ? "occurred_at" : "id";
+    this.defaultOrder = ordered ? "asc" : "desc";
     this.sort = this.defaultSort;
     this.order = this.defaultOrder;
     this.search = "";
@@ -373,7 +375,7 @@ export class DataGrid extends HTMLElement {
       this.order = view.order;
       this.search = view.search;
       this.filters = { ...view.filters };
-      if (this.departmentScope && (view.department === "" || view.department === "unassigned" ||
+      if (this.departmentScope && (view.department === "" || view.department === "unassigned" || (k === "users" && view.department === "global_admin") ||
           this.departmentScope.items.some(d => String(d.id) === view.department))) this.department = view.department;
     }
     this.build();
@@ -404,7 +406,7 @@ export class DataGrid extends HTMLElement {
     if (this.departmentScope && u.has("view_department")) {
       const v = u.get("view_department");
       this.department =
-        v === "unassigned" ||
+        v === "unassigned" || (this.dataset.kind === "users" && v === "global_admin") ||
         this.departmentScope.items.some((d) => String(d.id) === v)
           ? v
           : "";
@@ -501,6 +503,7 @@ export class DataGrid extends HTMLElement {
       .join("");
     const dept = this.departmentScope
       ? '<div class="field grid-dept"><label for="grid-department">查看部门</label><div class="dept-control"><select id="grid-department"><option value="">所有部门</option><option value="unassigned">未分配部门</option>' +
+        (this.dataset.kind === "users" ? '<option value="global_admin">全局管理员</option>' : "") +
         this.departmentScope.items
           .map(
             (d) =>
@@ -564,8 +567,8 @@ export class DataGrid extends HTMLElement {
       );
     }
     this.syncLabs();
-    if (this.department === "unassigned")
-      this.querySelector("#grid-department").value = "unassigned";
+    if (["unassigned", "global_admin"].includes(this.department))
+      this.querySelector("#grid-department").value = this.department;
     this.updateToolbar();
     this.onclick = (e) => {
       const b = e.target.closest("button");
@@ -624,8 +627,8 @@ export class DataGrid extends HTMLElement {
     const favorite = this.querySelector('[data-a="save-dept-view"]');
     if (favorite) {
       const saved = this.department === String(this.departmentScope.defaultId || "");
-      const temporary = this.department === "unassigned";
-      const title = temporary ? "未分配部门仅可临时筛选" : saved ? "当前为默认视图" : "设为默认视图";
+      const temporary = ["unassigned", "global_admin"].includes(this.department);
+      const title = temporary ? "此选项仅用于临时筛选" : saved ? "当前为默认视图" : "设为默认视图";
       favorite.title = title;
       favorite.setAttribute("aria-label", title);
       favorite.setAttribute("aria-pressed", String(saved));

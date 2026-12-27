@@ -110,6 +110,7 @@ CREATE TRIGGER directory_default_changed AFTER UPDATE OF default_shell ON settin
 
 -- Additive organizational partition; not a lab, authorization group or resource.
 CREATE TABLE IF NOT EXISTS departments(id BIGSERIAL PRIMARY KEY,name TEXT NOT NULL UNIQUE,description TEXT NOT NULL DEFAULT '',created_at TIMESTAMPTZ NOT NULL DEFAULT now());
+ALTER TABLE departments ADD COLUMN IF NOT EXISTS display_order INTEGER NOT NULL DEFAULT 100 CHECK(display_order BETWEEN 0 AND 999999);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS department_id BIGINT REFERENCES departments(id) ON DELETE RESTRICT;
 
 DO $$ BEGIN

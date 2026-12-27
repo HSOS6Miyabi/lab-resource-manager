@@ -682,7 +682,7 @@ pub async fn user_grants(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>
     user_grants_tx(&s, scope, id, &v, None).await?;
     Ok(ok())
 }
-fn lab_display_order(v: &Value) -> Result<Option<i32>, Error> {
+fn display_order(v: &Value) -> Result<Option<i32>, Error> {
     v.get("display_order").map(|n| {
         n.as_i64().filter(|n| (0..=999999).contains(n))
             .map(|n| n as i32)
@@ -703,7 +703,7 @@ pub async fn create_lab(State(s): State<App>, h: HeaderMap, Json(v): J) -> R {
     .bind(txt(&v, "name", 160)?)
     .bind(v["active"].as_bool().unwrap_or(true))
     .bind(dep)
-    .bind(lab_display_order(&v)?.unwrap_or(100))
+    .bind(display_order(&v)?.unwrap_or(100))
     .fetch_one(&mut *tx)
     .await?;
     audit(&mut tx, Some(who), "lab.created", id).await?;
@@ -722,7 +722,7 @@ pub async fn patch_lab(State(s): State<App>, h: HeaderMap, Path(id): Path<i64>, 
         return Err(Error::forbidden());
     }
     crate::management::target(&mut tx, scope, "labs", id).await?;
-    sqlx::query("UPDATE labs SET name=COALESCE($1,name),active=COALESCE($2,active),display_order=COALESCE($4,display_order) WHERE id=$3 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["active"].as_bool()).bind(id).bind(lab_display_order(&v)?).fetch_one(&mut *tx).await?;
+    sqlx::query("UPDATE labs SET name=COALESCE($1,name),active=COALESCE($2,active),display_order=COALESCE($4,display_order) WHERE id=$3 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["active"].as_bool()).bind(id).bind(display_order(&v)?).fetch_one(&mut *tx).await?;
     audit(&mut tx, Some(who), "lab.updated", id).await?;
     tx.commit().await?;
     Ok(ok())
@@ -1193,9 +1193,10 @@ pub async fn create_department(State(s): State<App>, h: HeaderMap, Json(v): J) -
     let who = administrator(&s, &h).await?;
     let mut tx = s.pool.begin().await?;
     let id: i64 =
-        sqlx::query_scalar("INSERT INTO departments(name,description) VALUES($1,$2) RETURNING id")
+        sqlx::query_scalar("INSERT INTO departments(name,description,display_order) VALUES($1,$2,$3) RETURNING id")
             .bind(txt(&v, "name", 160)?)
             .bind(v["description"].as_str().unwrap_or(""))
+            .bind(display_order(&v)?.unwrap_or(100))
             .fetch_one(&mut *tx)
             .await?;
     audit(&mut tx, Some(who), "department.created", id).await?;
@@ -1210,7 +1211,7 @@ pub async fn patch_department(
 ) -> R {
     let who = administrator(&s, &h).await?;
     let mut tx = s.pool.begin().await?;
-    sqlx::query("UPDATE departments SET name=COALESCE($1,name),description=COALESCE($2,description) WHERE id=$3 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["description"].as_str()).bind(id).fetch_one(&mut *tx).await?;
+    sqlx::query("UPDATE departments SET name=COALESCE($1,name),description=COALESCE($2,description),display_order=COALESCE($4,display_order) WHERE id=$3 RETURNING id").bind(v.get("name").map(|_|txt(&v,"name",160)).transpose()?).bind(v["description"].as_str()).bind(id).bind(display_order(&v)?).fetch_one(&mut *tx).await?;
     audit(&mut tx, Some(who), "department.updated", id).await?;
     tx.commit().await?;
     Ok(ok())

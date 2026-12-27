@@ -83,7 +83,7 @@
 - 调用 `POST /admin/invitations` 生成可重复使用的邀请链接。全局管理员指定 `department_id`，部门管理员默认使用本部门。有效期默认为 7 天。传入正整数 `valid_days` 指定天数，或单独传入 `"permanent": true` 创建永久链接。响应包含 `id`、`token`、`url`、`department_id`、`department_name` 和 `expires_at`。永久链接的 `expires_at` 为 `null`。调用 `DELETE /admin/invitations/:id` 后链接立即失效。邀请有效期和申请的账号使用期限分别设置。
 - 未登录访问邀请链接后，前端 `POST /public/invitations/resolve {token}` 获取确定的部门和该部门有效课题组选项。申请必须带匹配的 `invite_token`，不允许提交部门参数、不能改选其他部门的课题组；没有链接的直接提交拒绝。登录成员续期是另一个入口，无需邀请，`GET /me/labs` 仅返回本部门启用的课题组；无部门成员可传 `lab_id: null` 提交延期，任何具体课题组 ID 都不允许。
 - 用户名全局唯一且大小写不冲突；不同部门的同名申请依次建议 `litiansuo`、`litiansuo2`、`litiansuo3`。并发抢占同一用户名只会有一个成功，其余返回 `409 username_taken`，不会告诉申请方已有账号属于谁。
-- `filter.department_id=<id|unassigned>` 可用于用户、组、课题组、资源等列表；对多部门资源和权限组表示集合包含；`filter.department_ids=1,2` 筛资源匹配全部、筛用户匹配任一实际部门；权限组的 `posix_gid` 支持排序及数字匹配；对用户的 unassigned 不会包括全局管理员或带显示偏好的全局管理员。Users/Groups/Labs/Applications/Invitations 可按 `department_name` 过滤与排序。没有可见范围的数据不会因为过滤条件变大而显示。
+- `filter.department_id=<id|unassigned>` 可用于用户、组、课题组、资源等列表；对多部门资源和权限组表示集合包含；`filter.department_ids=1,2` 筛资源匹配全部、筛用户匹配任一实际部门；权限组的 `posix_gid` 支持排序及数字匹配；用户列表可用 `filter.department_id=global_admin` 查询所有全局管理员，`unassigned` 仅列出未分配部门的非全局管理员。部门的 `display_order` 取值为 0 至 999999，默认为 100。列表按该值升序、编号降序排列。Users/Groups/Labs/Applications/Invitations 可按 `department_name` 过滤与排序。没有可见范围的数据不会因为过滤条件变大而显示。
 
 ### Linux 家目录、主机清单与 PAM（可选）
 - 全局管理员在 `GET/PATCH /admin/settings` 中编辑 `linux_home_template`。可为每个服务器资源的独立同名属性指定例外；应用资源不允许该字段。传 `null` 清除。可输入 `/srv/lab`、`/srv/lab/%u` 或 `/srv/lab/{username}`，写入时统一为最后一种写法；仅受限绝对根、末尾单一用户名占位，拒绝系统目录、遍历和其他占位符。

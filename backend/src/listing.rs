@@ -72,7 +72,7 @@ impl Dataset {
         match self{
  #[cfg(feature="sso")] Self::SsoLinks=>("oidc_subject_link","to_jsonb(t)",&["id","issuer","subject","user_id"]),
  Self::Invitations=>("public_invitations","to_jsonb(t)",&["id","department_id","department_name","created_at","created_by","expires_at","revoked_at","uses","status"]),
- Self::Departments=>("departments","to_jsonb(t)",&["id","name","description","created_at"]),
+ Self::Departments=>("departments","to_jsonb(t)",&["id","name","description","created_at","display_order"]),
  Self::Apps=>("applications","to_jsonb(t)",AF),Self::MyApps=>("applications","to_jsonb(t)-'decided_by'",AF),
 
  Self::Users=>("(SELECT u.*,l.name AS lab_name FROM public_users u LEFT JOIN labs l ON l.id=u.lab_id)",
@@ -170,13 +170,13 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
     };
     let n = parse("page", 1, 100_000)?;
     let lim = parse("page_size", 50, 500)?;
-    let labs = matches!(d, Dataset::Labs);
-    let direction = match p.get("order").map(String::as_str).unwrap_or(if labs { "asc" } else { "desc" }) {
+    let ordered = matches!(d, Dataset::Labs | Dataset::Departments);
+    let direction = match p.get("order").map(String::as_str).unwrap_or(if ordered { "asc" } else { "desc" }) {
         "asc" => " ASC NULLS LAST",
         "desc" => " DESC NULLS LAST",
         _ => return Err(Error::bad("排序方向无效")),
     };
-    let sort = p.get("sort").map(String::as_str).unwrap_or(if labs { "display_order" } else { "id" });
+    let sort = p.get("sort").map(String::as_str).unwrap_or(if ordered { "display_order" } else { "id" });
     if !fields.contains(&sort) {
         return Err(Error::bad("不支持这个排序字段"));
     }
@@ -351,6 +351,10 @@ async fn scoped_page(s:&App,d:Dataset,uid:Option<i64>,lab_scope:Option<(i64,i64)
         }
         if field == "lab_id" && v == "unassigned" && matches!(d, Dataset::Users) {
             q.push(" AND t.lab_id IS NULL");
+            continue;
+        }
+        if field == "department_id" && v == "global_admin" && matches!(d, Dataset::Users) {
+            q.push(" AND t.role='admin'");
             continue;
         }
         if field == "department_id" && v == "unassigned" {

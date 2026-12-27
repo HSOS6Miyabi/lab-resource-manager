@@ -28,7 +28,16 @@ def run(root,bt):
  assert not a.call("GET","/setup")["initialized"]
  a.call("POST","/setup",{**setup,"bootstrap_token":"wrong"},403);a.call("POST","/setup",setup);a.call("POST","/setup",setup,409)
  assert a.call("POST","/auth/login",dict(username="testadmin",password=ap))["role"]=="admin"
- da=a.call("POST","/admin/departments",{"name":"合成甲部门"})["id"];db=a.call("POST","/admin/departments",{"name":"合成乙部门"})["id"]
+ da=a.call("POST","/admin/departments",{"name":"合成甲部门","display_order":30})["id"]
+ db=a.call("POST","/admin/departments",{"name":"合成乙部门","display_order":10})["id"]
+ dc=a.call("POST","/admin/departments",{"name":"合成丙部门"})["id"]
+ departments=a.call("GET","/admin/departments")["items"]
+ assert [x["id"] for x in departments]==[db,da,dc]
+ assert {x["id"]:x["display_order"] for x in departments}=={da:30,db:10,dc:100}
+ a.call("PATCH",f"/admin/departments/{da}",{"display_order":5})
+ departments=a.call("GET","/admin/departments")["items"]
+ assert [x["id"] for x in departments]==[da,db,dc]
+ assert next(x["display_order"] for x in departments if x["id"]==da)==5
  assert a.call("GET","/admin/departments?filter.name="+urllib.parse.quote("甲")+"&sort=name")["total"]==1
  r=a.call("POST","/admin/users",{"username":"depadmin","email":"dep@example.test","real_name":"甲部门管理","password":pw,"role":"department_admin","department_id":da});did=r["id"]
  assert r["department_name"]=="合成甲部门"
@@ -39,6 +48,10 @@ def run(root,bt):
  a.call("PATCH",f"/admin/users/{did}",{"department_id":None},422)
  pref=a.call("PATCH","/me/preferences",{"preferred_department_id":da});assert pref["department_id"] is None and pref["preferred_department_id"]==da
  assert [e["id"] for e in a.call("GET",f"/admin/users?filter.department_id={da}")["items"]]==[did]
+ global_admins=a.call("GET","/admin/users?filter.department_id=global_admin")["items"]
+ assert [x["username"] for x in global_admins]==["testadmin"]
+ assert global_admins[0]["role"]=="admin" and global_admins[0]["department_id"] is None and global_admins[0]["preferred_department_id"]==da
+ assert dclient.call("GET","/admin/users?filter.department_id=global_admin")["items"]==[]
  a.call("DELETE",f"/admin/departments/{da}",{},409)
  dclient.call("PATCH","/me/preferences",{"preferred_department_id":db},403)
  lab=dclient.call("POST","/admin/labs",{"name":"王老师"})["id"];other=dclient.call("POST","/admin/labs",{"name":"李老师"})["id"]
