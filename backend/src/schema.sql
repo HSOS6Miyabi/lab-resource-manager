@@ -299,6 +299,15 @@ CREATE TABLE IF NOT EXISTS terminal_resource_links (
  server_id bigint NOT NULL REFERENCES resources(id) ON DELETE RESTRICT,
  CHECK (application_id <> server_id)
 );
+CREATE TABLE IF NOT EXISTS oidc_resource_clients (
+ application_id bigint PRIMARY KEY REFERENCES resources(id) ON DELETE CASCADE,
+ claim_name text NOT NULL DEFAULT 'resource_ids' CHECK (claim_name ~ '^resource_[a-z0-9_]{1,48}$' AND claim_name <> 'resource_admin')
+);
+CREATE TABLE IF NOT EXISTS oidc_resource_members (
+ application_id bigint NOT NULL REFERENCES oidc_resource_clients ON DELETE CASCADE,
+ resource_id bigint NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+ PRIMARY KEY(application_id,resource_id), CHECK (application_id <> resource_id)
+);
 CREATE OR REPLACE VIEW effective_grants AS
 WITH base AS NOT MATERIALIZED (
  SELECT ug.user_id,ug.resource_id FROM user_grants ug JOIN users u ON u.id=ug.user_id
@@ -312,7 +321,13 @@ WITH base AS NOT MATERIALIZED (
 )
 SELECT b.user_id,b.resource_id FROM base b
 WHERE NOT EXISTS (SELECT 1 FROM terminal_resource_links l WHERE l.application_id=b.resource_id)
-UNION ALL
+ AND NOT EXISTS (SELECT 1 FROM oidc_resource_clients c WHERE c.application_id=b.resource_id)
+UNION
+SELECT b.user_id,m.application_id FROM base b
+JOIN oidc_resource_members m ON m.resource_id=b.resource_id
+JOIN resources member ON member.id=m.resource_id AND member.kind='server' AND member.active
+JOIN resources client ON client.id=m.application_id AND client.kind='application' AND client.active
+UNION
 SELECT b.user_id,l.application_id FROM base b
 JOIN terminal_resource_links l ON l.server_id=b.resource_id
 JOIN resources host ON host.id=l.server_id AND host.kind='server' AND host.active

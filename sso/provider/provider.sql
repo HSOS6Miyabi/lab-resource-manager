@@ -194,6 +194,18 @@ CREATE OR REPLACE VIEW provider_accounts WITH (security_barrier=true) AS
  WHERE u.state='active' AND (NOT u.require_verified_email OR u.email_verified)
    AND (u.expires_on IS NULL OR u.expires_on >= (now() AT TIME ZONE 'UTC')::date) AND NOT EXISTS(SELECT 1 FROM public.portal_local_password_status pp WHERE pp.id=u.id AND pp.password_change_required);
 GRANT SELECT ON provider_accounts TO lab_provider;
+CREATE OR REPLACE VIEW provider_resource_claims WITH (security_barrier=true) AS
+ SELECT c.application_id, g.user_id, c.claim_name,
+        array_agg(DISTINCT m.resource_id::text ORDER BY m.resource_id::text) AS resource_ids,
+        u.role='admin' AS resource_admin
+ FROM oidc_resource_clients c
+ JOIN oidc_resource_members m USING(application_id)
+ JOIN resources r ON r.id=m.resource_id AND r.active AND r.kind='server'
+ JOIN effective_grants g ON g.resource_id=r.id
+ JOIN users u ON u.id=g.user_id
+ GROUP BY c.application_id,g.user_id,c.claim_name,u.role;
+GRANT SELECT ON provider_resource_claims TO lab_provider;
+GRANT SELECT(claim_name) ON oidc_resource_clients TO lab_provider;
 CREATE OR REPLACE VIEW public.provider_subject_grants WITH (security_barrier=true) AS
  SELECT resource_id,issuer,subject,user_id FROM public.provider_accounts;
 GRANT SELECT ON public.provider_subject_grants TO lab_app;

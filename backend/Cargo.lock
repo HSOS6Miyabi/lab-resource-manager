@@ -1934,7 +1934,9 @@ version = "0.1.0"
 dependencies = [
  "argon2 0.5.3",
  "axum",
+ "base64 0.22.1",
  "chrono",
+ "flate2",
  "hex",
  "lab-services",
  "lab-sso",
@@ -1942,6 +1944,9 @@ dependencies = [
  "pinyin",
  "rand 0.8.8",
  "reqwest",
+ "ring",
+ "roxmltree",
+ "rsa 0.9.10",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1950,6 +1955,8 @@ dependencies = [
  "subtle",
  "tokio",
  "tower-http",
+ "url",
+ "uuid",
  "webauthn-rs",
  "zeroize",
 ]
@@ -2975,6 +2982,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rsa"
 version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3487,9 +3503,9 @@ dependencies = [
 
 [[package]]
 name = "socket2"
-version = "0.4.10"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f7916fc008ca5542385b89a3d3ce689953c143e9304a9bf8beec1de48994c0d"
+checksum = "66d72b759436ae32898a2af0a14218dbf55efde3feeb170eb623637db85ee1e0"
 dependencies = [
  "libc",
  "winapi",
@@ -4023,7 +4039,7 @@ dependencies = [
  "io-uring",
  "libc",
  "slab",
- "socket2 0.4.10",
+ "socket2 0.4.4",
  "tokio",
 ]
 

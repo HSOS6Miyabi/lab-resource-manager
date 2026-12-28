@@ -5,6 +5,13 @@ edition = "2021"
 publish = false
 
 [dependencies]
+base64="0.22"
+url="2"
+rsa={version="0.9",features=["sha2"]}
+ring="0.17"
+roxmltree="0.21"
+flate2="1"
+uuid={version="1",features=["v4"]}
 maxminddb = "0.24"
 axum = { version = "0.8", features = ["json"] }
 tokio = { version = "1", features = ["full"] }
@@ -30,5 +37,3 @@ lab-sso={path="../sso",optional=true}
 default=["services","sso"]
 sso=["services","dep:lab-sso"]
 services=["dep:lab-services"]
-
-

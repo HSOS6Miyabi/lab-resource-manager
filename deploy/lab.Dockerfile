@@ -52,7 +52,7 @@ FROM debian:trixie-slim AS runtime
 RUN echo 'slapd slapd/no_configuration boolean true' | debconf-set-selections \
  && apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl ffmpeg jq ldap-utils libssl3t64 nginx slapd slapd-contrib \
+      ca-certificates curl xmlsec1 ffmpeg jq ldap-utils libssl3t64 nginx slapd slapd-contrib \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 lab \
  && useradd -u 10001 -g lab -M -s /usr/sbin/nologin lab \
@@ -63,9 +63,7 @@ COPY --from=native /out/release/lab-host-policy /usr/local/share/lab/lab-host-po
 COPY --from=pam /out/release/lab-login-forwarder /usr/local/bin/
 COPY --from=pam /out/release/libpam_lab_https.so /usr/local/share/lab/pam_lab_https.so
 COPY --from=pam /out/release/libpam_lab_https.so /usr/local/share/lab/libnss_lab.so.2
-COPY --from=provider /usr/local/bin/node /usr/local/bin/node
-COPY --from=provider /opt/provider /opt/provider
-RUN node --version
+COPY --from=provider /opt/provider/provider.sql /opt/provider/provider.sql
 COPY --from=frontend /src/dist/ /usr/share/nginx/html/
 RUN ! command -v python3 && ! command -v python && test -x /usr/local/bin/lab-directory-editor \
  && test -r /usr/lib/ldap/smbk5pwd.so && test -r /usr/lib/ldap/argon2.so

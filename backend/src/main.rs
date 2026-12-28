@@ -1,3 +1,4 @@
+mod idp;
 mod accounts;
 mod automation;
 mod password_policy;
@@ -425,7 +426,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
         )
         .with_state(s.clone())
-        .nest("/api/v1", api)
+        .merge(idp::routes(&s).await?).nest("/api/v1", api)
         .layer(axum::middleware::from_fn(client::capture));
     client::load_geo();
     let bind = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
