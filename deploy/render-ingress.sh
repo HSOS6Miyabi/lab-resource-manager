@@ -16,8 +16,24 @@ key=${LAB_UI_TLS_KEY_FILE:-}
 valid_path() { printf '%s\n' "$1" | grep -Eq '^(/[A-Za-z0-9._-]+)+/?$'; }
 address() { printf '%s\n' "$1" | grep -Eq '^(127\.0\.0\.1:)?[0-9]{1,5}$'; }
 for path in "$root" "$mime" "$tmp"; do valid_path "$path" || die 'invalid static/runtime path'; done
-address "$listen" && address "$health_listen" || die 'invalid ingress listen address'
-printf '%s\n' "$upstream" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9.-]*:[0-9]{1,5}$' || die 'invalid private upstream'
+endpoint() {
+  case "$1" in
+    unix:*) valid_path "${1#unix:}" ;;
+    *) address "$1" ;;
+  esac
+}
+endpoint "$listen" && endpoint "$health_listen" || die 'invalid ingress listen address'
+case "$upstream" in
+  unix:*)
+    endpoint "$upstream" || die 'invalid upstream socket'
+    pool="upstream lab_api { server $upstream; }"
+    upstream=lab_api
+    ;;
+  *)
+    printf '%s\n' "$upstream" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9.-]*:[0-9]{1,5}$' || die 'invalid private upstream'
+    pool=''
+    ;;
+esac
 if [ -n "$cert$key" ]; then
   valid_path "$cert" && valid_path "$key" || die 'certificate and key paths must both be absolute'
   tls=" ssl"
@@ -65,7 +81,9 @@ tls_config() {
   fi
 }
 realip=''
-if [ -n "${LAB_TRUSTED_PROXY_IP:-}" ]; then
+if [ "${LAB_TRUSTED_PROXY_IP:-}" = unix: ]; then
+  realip="set_real_ip_from unix:; real_ip_header X-Forwarded-For;"
+elif [ -n "${LAB_TRUSTED_PROXY_IP:-}" ]; then
   case "$LAB_TRUSTED_PROXY_IP" in *[!0-9a-fA-F.:]*) die 'invalid trusted proxy IP';; esac
   realip="set_real_ip_from $LAB_TRUSTED_PROXY_IP; real_ip_header X-Forwarded-For;"
 fi
@@ -76,6 +94,7 @@ error_log stderr warn;
 events { worker_connections 1024; }
 http {
   $realip
+  $pool
   include "$mime";
   default_type application/octet-stream;
   server_tokens off;

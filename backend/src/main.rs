@@ -428,21 +428,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nest("/api/v1", api)
         .layer(axum::middleware::from_fn(client::capture));
     client::load_geo();
-    let listener = tokio::net::TcpListener::bind(
-        env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into()),
-    )
-    .await?;
+    let bind = env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
     #[cfg(feature = "services")]
     let mut maintenance = service_maintenance::start(
         &s.svc, wakes.remove(lab_services::api::BLOB_GC_WAKE_CHANNEL),
     );
-    let server = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
+    let server = async move {
+        #[cfg(unix)]
+        if let Some(path) = bind.strip_prefix("unix:") {
+            let listener = bind_unix(std::path::Path::new(path)).await?;
+            let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+            let app = app.layer(axum::Extension(axum::extract::ConnectInfo(peer)));
+            return axum::serve(listener, app).await;
+        }
+        let listener = tokio::net::TcpListener::bind(bind).await?;
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+    }
     .await;
     #[cfg(feature = "services")]
     maintenance.shutdown().await;
     server?;
     Ok(())
+}
+
+#[cfg(unix)]
+async fn bind_unix(path: &std::path::Path) -> std::io::Result<tokio::net::UnixListener> {
+    use std::fs;
+    use std::io::{Error, ErrorKind};
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use tokio::net::{UnixListener, UnixStream};
+
+    if !path.is_absolute() {
+        return Err(Error::new(ErrorKind::InvalidInput, "expected absolute socket path"));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => {
+            match UnixStream::connect(path).await {
+                Err(e) if e.kind() == ErrorKind::ConnectionRefused => fs::remove_file(path)?,
+                Err(e) => return Err(e),
+                Ok(_) => return Err(Error::new(ErrorKind::AddrInUse, "socket already active")),
+            }
+        }
+        Ok(_) => return Err(Error::new(ErrorKind::AlreadyExists, "expected socket")),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
+    Ok(listener)
 }

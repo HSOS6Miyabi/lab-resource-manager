@@ -131,3 +131,14 @@ psql -X -v ON_ERROR_STOP=1 -f /受保护路径/provider.sql
 不在命令参数里放密码或访问令牌；不要把脚本指向共享数据库中的其他库，不重建原角色或卷。脚本自带事务；正常完成后启动同版提供方并检查其已有健康信号和经过授权的 OIDC/SAML 合成验收。不要让同库旧实例在升级窗口继续签发。
 
 应用登录时，门户会检查账号状态、有效期以及个人和用户组授权。首次安装应用身份表时，系统会保留同一签发地址下已有的应用标识。其他成员使用门户生成的唯一标识。后续更改外部登录绑定不影响应用账号。
+
+### 使用 Unix socket 连接反向代理
+
+在 Compose 项目目录创建 api-sockets（属主 10001:10001，权限 0750）。通过 systemd-tmpfiles 在 Docker 启动前创建 /run/nginx/lab-web（属主 101:101，权限 0700）。将 http-unix.compose.yaml 作为最后一个覆盖文件加载。外层 Nginx 以 root 身份访问该目录，在原有 location 中保留 Host 并设置以下指令。
+
+```nginx
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_pass http://unix:/run/nginx/lab-web/http.sock;
+```
+
+API 的 BIND_ADDR 可填 IP:端口或 unix:/绝对路径。Web 的 LAB_UI_LISTEN、LAB_UI_HEALTH_LISTEN 和 LAB_UI_UPSTREAM 可分别选择 TCP 或 Unix socket。使用上述覆盖文件时，API 和 Web 均只监听 Unix socket。仅在受信任的代理独占套接字访问权限时启用转发地址信任。

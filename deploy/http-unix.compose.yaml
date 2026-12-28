@@ -1,0 +1,22 @@
+services:
+  api:
+    environment:
+      BIND_ADDR: unix:/run/lab-api/http.sock
+      LAB_TRUST_XFF: "true"
+    volumes:
+      - ./api-sockets:/run/lab-api
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--unix-socket", "/run/lab-api/http.sock", "http://localhost/healthz"]
+  web:
+    ports: !reset []
+    group_add: ["10001"]
+    environment:
+      LAB_UI_UPSTREAM: unix:/run/lab-api/http.sock
+      LAB_UI_LISTEN: unix:/run/lab-web/http.sock
+      LAB_UI_HEALTH_LISTEN: unix:/tmp/health.sock
+      LAB_TRUSTED_PROXY_IP: "unix:"
+    volumes:
+      - ./api-sockets:/run/lab-api:ro
+      - /run/nginx/lab-web:/run/lab-web
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--unix-socket", "/tmp/health.sock", "http://localhost/healthz"]
