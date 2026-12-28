@@ -143,3 +143,9 @@ proxy_pass http://unix:/run/nginx/lab-web/http.sock;
 
 API 的 BIND_ADDR 可填 IP:端口或 unix:/绝对路径。Web 的 LAB_UI_LISTEN、LAB_UI_HEALTH_LISTEN 和 LAB_UI_UPSTREAM 可分别选择 TCP 或 Unix socket。使用上述覆盖文件时，API 和 Web 均只监听 Unix socket。仅在受信任的代理独占套接字访问权限时启用转发地址信任。
 部署 provider 服务时，同时加载 provider-unix.compose.yaml。身份服务通过 LAB_PORTAL_SOCKET 指定的 API 套接字查询登录状态、SSH 用户资料和应用管理权限。
+
+### 全局 Nginx 与内置身份提供方
+
+在 PostgreSQL Unix socket 部署中，准备 provider-keys，执行 sso/provider/provider.sql 并设置 LAB_ISSUER 为主站 HTTPS 地址加 /realms/lab。加载 global-nginx.compose.yaml，API 启动时将前端发布至 /home/wwwroot/lab-ui/current。将 /home/wwwroot/lab-ui 和 /run/nginx/lab-api 的属主设为 10001:10001，后者通过 systemd-tmpfiles 创建，权限 0750。Nginx 工作进程需要套接字访问权限。
+
+在全局 Nginx 的 http 中定义 upstream lab_api { server unix:/run/nginx/lab-api/http.sock; }。执行 docker compose exec -T api lab-global-nginx 主机名，将输出包含在对应的 server 中。另将主站 /realms/lab/ 转发至 http://lab_api，覆盖 Host 和 X-Forwarded-For，禁用访问日志。保留子路径入口的尾斜杠重定向。检查 nginx -t 后重新加载。

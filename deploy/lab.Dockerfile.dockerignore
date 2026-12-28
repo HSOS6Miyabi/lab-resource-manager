@@ -57,3 +57,4 @@
 **/*.py
 **/*.pyc
 **/__pycache__/**
+!deploy/global-nginx.sh

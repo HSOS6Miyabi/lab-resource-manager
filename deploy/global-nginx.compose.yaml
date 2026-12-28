@@ -1,0 +1,18 @@
+services:
+  api:
+    image: kenvix/lab-resource-manager:latest
+    environment:
+      LAB_PUBLISH_UI: "true"
+      LAB_PROVIDER_DIR: /run/provider
+      LAB_ISSUER: ${LAB_ISSUER:?Set the public HTTPS issuer}
+      PGDATABASE: lab
+      LAB_TRUST_XFF: "true"
+      BIND_ADDR: unix:/run/lab-api/http.sock
+    volumes:
+      - ./provider-keys:/run/provider:ro
+      - /run/nginx/lab-api:/run/lab-api
+      - /home/wwwroot/lab-ui:/srv/lab-ui
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--unix-socket", "/run/lab-api/http.sock", "http://localhost/healthz"]
+  web:
+    profiles: ["standalone-web"]

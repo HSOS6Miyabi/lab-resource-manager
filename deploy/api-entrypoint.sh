@@ -13,4 +13,16 @@ case "${LAB_PG_SOCKET:-}" in
   *) echo "Unsupported PostgreSQL socket directory" >&2; exit 78;;
 esac
 unset pw
+if [ "${LAB_PUBLISH_UI:-}" = true ]; then
+  cd /srv/lab-ui
+  umask 022
+  release=$(mktemp -d release.XXXXXXXX)
+  cp -R /usr/share/nginx/html/. "$release/"
+  test -s "$release/index.html"
+  test -d "$release/assets"
+  chmod -R u=rwX,go=rX "$release"
+  ln -s "$release" "$release.next"
+  mv -Tf "$release.next" current
+  cd /
+fi
 exec /usr/local/bin/lab-resource-manager "$@"

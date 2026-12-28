@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { apiUrl, appLocation, invitationUrl } from "../src/app-location.js";
+import { apiUrl, appLocation, invitationUrl, webmuxPath } from "../src/app-location.js";
 
 test("same bundle derives root, prefix and nested prefixes from active site", () => {
   for (const [url, expected] of [
@@ -58,4 +58,16 @@ test("invitation uses active site base and only a canonical capability fragment"
   assert.throws(() =>
     invitationUrl("#apply=" + cap + "&other=1", "https://b.example/"),
   );
+});
+
+test("terminal links follow the active site", () => {
+  const primary = "https://portal.example/";
+  const page = "https://campus.example/team/lab/#/resources";
+  const path = (url) => webmuxPath(url, page, primary);
+  assert.equal(path(primary + "webmux/node-1/"), "/team/lab/webmux/node-1/");
+  assert.equal(path(primary + "webmux/"), "/team/lab/webmux/");
+  assert.equal(path("https://campus.example/team/lab/webmux/n/"), "/team/lab/webmux/n/");
+  for (const bad of ["https://other.example/webmux/n/", primary + "webmux/n/?x", primary + "webmux/n/#a", primary + "other/"]) {
+    assert.equal(path(bad), "");
+  }
 });

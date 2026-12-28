@@ -177,6 +177,13 @@ SITE
   printf '    location = %s/healthz {\n' "$p"
   proxy "$strip" "$auth" '/healthz'
   printf '%s\n' '    }'
+  cat <<SITE
+    location = $p/site.json {
+      default_type application/json;
+      add_header Cache-Control "no-store";
+      return 200 '{"primary":"$origin${base%/}/"}';
+    }
+SITE
   for entry in "$p/" "$p/index.html"; do
     printf '    location = %s {\n    root "%s";\n    rewrite ^ /index.html break;\n    default_type text/html;\n' "$entry" "$root"
     ui_headers

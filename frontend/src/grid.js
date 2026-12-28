@@ -2,7 +2,7 @@ import { ipCell, clientCell } from "./log-origin.js";
 import { captureGridScroll } from "./page-refresh.js";
 import { checkLogTimeOrder, checkPositiveLogInt64, localLogTime, logWindowHint } from "./log-time.js";
 import { appendPrefill } from "./invitation-prefill.js";
-import { invitationUrl } from "./app-location.js";
+import { invitationUrl, webmuxPath } from "./app-location.js";
 import { actorLabel, actionLabel, targetLabel } from "./audit.js";
 import { captureLogPagerFocus, pageSize, pager, restoreLogPagerFocus, updatePager } from "./pagination.js";
 import { personCell } from "./person-cell.js";
@@ -242,21 +242,23 @@ export async function allItems(path) {
 }
 export function terminalLink(resource) {
   if (resource.kind !== "server" || !resource.active || !resource.terminal_url) return "";
-  const href = safeUrl(resource.terminal_url);
-  if (!href) return "";
-  const url = new URL(href);
-  if (url.origin !== location.origin || !/^\/webmux\/[a-z0-9-]+\/$/.test(url.pathname) || url.search || url.hash) return "";
-  return '<a class="primary" target="_blank" rel="noopener noreferrer" href="' + esc(url.pathname) + '">' + icon("terminal", 18) + '连接</a>';
+  const path = webmuxPath(safeUrl(resource.terminal_url));
+  if (!path) return "";
+  return '<a class="primary" target="_blank" rel="noopener noreferrer" href="' + esc(path) + '">' + icon("terminal", 18) + '连接</a>';
 }
 export function serverLinks(resource) {
-  const connect = terminalLink(resource);
   const href = resource.kind === "server" && resource.active && safeUrl(resource.url);
+  if (!resource.terminal_url && href && webmuxPath(href)) {
+    return terminalLink({ ...resource, terminal_url: href });
+  }
+  const connect = terminalLink(resource);
   if (!href) return connect;
   return connect + '<a class="' + (connect ? "secondary" : "primary") +
     '" target="_blank" rel="noopener noreferrer" href="' + esc(href) + '">' + icon("external", 18) + '查看</a>';
 }
 export function appLink(resource) {
-  const href = safeUrl(resource.url);
+  const canonical = safeUrl(resource.url);
+  const href = webmuxPath(canonical) || canonical;
   return href
     ? '<a class="primary" target="_blank" rel="noopener noreferrer" href="' + esc(href) + '">' + icon("external", 18) + '打开</a>'
     : '<span class="muted">未设置访问地址</span>';

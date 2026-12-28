@@ -54,3 +54,34 @@ export function invitationUrl(raw, href) {
   home.hash = issued.hash;
   return home;
 }
+
+let primarySite;
+
+export async function loadSite() {
+  try {
+    const response = await fetch(new URL("site.json", appLocation()), {
+      redirect: "error",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) return;
+    const { primary } = await response.json();
+    if (appLocation(primary).href === primary) primarySite = primary;
+  } catch {
+    // A standalone development server may serve only the current site.
+  }
+}
+
+export function webmuxPath(raw, href, primary = primarySite) {
+  if (!raw) return "";
+  const local = appLocation(href);
+  const url = new URL(raw, local);
+  if (url.username || url.password || url.search || url.hash) return "";
+  for (const root of [local.href, primary]) {
+    if (!root || !url.href.startsWith(root)) continue;
+    const path = url.href.slice(root.length);
+    if (/^webmux\/(?:[a-z0-9-]+\/)?$/.test(path)) {
+      return new URL(path, local).pathname;
+    }
+  }
+  return "";
+}

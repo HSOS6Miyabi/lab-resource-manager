@@ -67,6 +67,7 @@ COPY --from=provider /opt/provider/provider.sql /opt/provider/provider.sql
 COPY --from=frontend /src/dist/ /usr/share/nginx/html/
 RUN ! command -v python3 && ! command -v python && test -x /usr/local/bin/lab-directory-editor \
  && test -r /usr/lib/ldap/smbk5pwd.so && test -r /usr/lib/ldap/argon2.so
+COPY --chmod=0755 deploy/global-nginx.sh /usr/local/bin/lab-global-nginx
 COPY --chmod=0755 deploy/api-entrypoint.sh /usr/local/bin/lab-entrypoint
 COPY --chmod=0755 deploy/render-ingress.sh /usr/local/bin/lab-render-ingress
 COPY --chmod=0755 deploy/web-entrypoint.sh /usr/local/bin/lab-web-entrypoint

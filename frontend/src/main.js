@@ -79,7 +79,7 @@ import { cleanupAdminAvatar } from "./admin-avatar.js";
 import { createAvatarPolicyPrompt } from "./avatar-policy.js";
 import { allItems, appLink, serverLinks } from "./grid.js";
 import { wireHomeTemplate } from "./linux-home.js";
-import { apiUrl, invitationUrl } from "./app-location.js";
+import { apiUrl, invitationUrl, loadSite, appLocation } from "./app-location.js";
 import { notificationKeys, wireStorage } from "./service-settings.js";
 import { canVisitAdmin, managerLanding, isGlobalAdmin, isLabAdmin } from "./roles.js";
 const app = document.getElementById("app"),
@@ -305,7 +305,7 @@ function finishLogin() {
     return;
   }
   if (path === "login" && q.get("app") === "webmux") {
-    location.replace("/webmux/");
+    location.replace(new URL("webmux/", appLocation()));
     return;
   }
   go("profile");
@@ -334,7 +334,10 @@ async function render() {
   if (modalPosition) window.scrollTo({ left: modalPosition[0], top: modalPosition[1], behavior: "instant" });
   [path, q] = readRoute();
   try {
-    if (initialized == null) initialized = (await api("/setup")).initialized;
+    if (initialized == null) {
+      const [setup] = await Promise.all([api("/setup"), loadSite()]);
+      initialized = setup.initialized;
+    }
     if (now !== seq) return;
     if (!initialized && path !== "setup") {
       go("setup");

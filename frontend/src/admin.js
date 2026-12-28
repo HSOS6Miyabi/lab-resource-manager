@@ -399,7 +399,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         hide("kind", applicationOnly ? "application" : "server") +
         field("url", "访问地址", {
           value: v.url,
-          placeholder: applicationOnly ? "例如 https://app.example.edu" : "填写网页地址后显示“查看”按钮",
+          placeholder: applicationOnly ? "例如 https://app.example.edu" : "填写 WebMux 节点地址显示“连接”，其他网页显示“查看”",
         }) +
         field("instructions", "使用说明", {
           type: "textarea",
@@ -477,7 +477,7 @@ export async function editDialog(k, n, actor, applicationOnly = false) {
         : null,
       !applicationOnly && (!n || v.kind === "server") ? api("/admin/terminal-applications") : null,
     ]);
-    if (terminals) {
+    if (terminals?.items.length) {
       const linked = terminals.items.filter(a => n && String(a.server_id) === String(n));
       const selected = linked[0]?.id ?? "";
       out += field("terminal_application_id", "WebMux 远程终端", {
