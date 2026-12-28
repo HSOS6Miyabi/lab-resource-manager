@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, randomBytes } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
+import { lookup } from "./portal.js";
 import { server } from "./server.js";
 
 test("SSH OIDC binds the terminal and requires fresh authentication", async (t) => {
@@ -21,6 +22,19 @@ test("SSH OIDC binds the terminal and requires fresh authentication", async (t) 
   const host = "issuer.example.test";
   const issuer = "https://" + host + "/realms/lab";
   let username = "alice";
+  const socketPath = process.platform === "win32"
+    ? String.raw`\\.\pipe\lab-ssh-${process.pid}`
+    : `/tmp/lab-ssh-${process.pid}.sock`;
+  const api = createServer((req, res) => {
+    assert.equal(req.url, "/api/v1/me");
+    assert.equal(req.headers.host, host);
+    assert.equal(req.headers["x-lab-public-base-path"], "/");
+    assert.match(req.headers.cookie, /^lab_session=(old|fresh)$/);
+    res.end(JSON.stringify({ id: 42, username, state: "active", uid_number: 1001, gid_number: 100 }));
+  });
+  await new Promise(resolve => api.listen(socketPath, resolve));
+  t.after(() => new Promise(resolve => api.close(resolve)));
+  const profile = req => lookup(req, "/me", issuer, socketPath);
   const app = server({
     issuer,
     jwk,
@@ -38,17 +52,12 @@ test("SSH OIDC binds the terminal and requires fresh authentication", async (t) 
     },
     clients: [],
     cookieKey: randomBytes(32).toString("hex"),
-    session: async () => 42,
+    session: async req => (await profile(req))?.id,
     account: async () => undefined,
     ssh: {
       hosts: { IN13: publicKey },
       port: listener.address().port,
-      profile: async () => ({
-        username,
-        state: "active",
-        uid_number: 1001,
-        gid_number: 100,
-      }),
+      profile,
     },
   });
   listener.on("request", app);

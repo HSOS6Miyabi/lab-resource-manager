@@ -142,3 +142,4 @@ proxy_pass http://unix:/run/nginx/lab-web/http.sock;
 ```
 
 API 的 BIND_ADDR 可填 IP:端口或 unix:/绝对路径。Web 的 LAB_UI_LISTEN、LAB_UI_HEALTH_LISTEN 和 LAB_UI_UPSTREAM 可分别选择 TCP 或 Unix socket。使用上述覆盖文件时，API 和 Web 均只监听 Unix socket。仅在受信任的代理独占套接字访问权限时启用转发地址信任。
+部署 provider 服务时，同时加载 provider-unix.compose.yaml。身份服务通过 LAB_PORTAL_SOCKET 指定的 API 套接字查询登录状态、SSH 用户资料和应用管理权限。

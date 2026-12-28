@@ -1,0 +1,6 @@
+services:
+  provider:
+    environment:
+      LAB_PORTAL_SOCKET: /run/lab-api/http.sock
+    volumes:
+      - ./api-sockets:/run/lab-api:ro

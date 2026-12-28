@@ -1,6 +1,6 @@
 import { providerAccountLookup } from "./accounts.js";
 import { gateway } from "./management.js";
-import { get } from "node:http";
+import { lookup } from "./portal.js";
 import { Pool } from "pg";
 import { existsSync, readFileSync } from "node:fs";
 import { createPrivateKey } from "node:crypto";
@@ -28,40 +28,7 @@ const jwk = {
   alg: "RS256",
   use: "sig",
 };
-async function portal(req, path) {
-  const cookie = req.headers.cookie
-    ?.split(/;\s*/)
-    .find((v) => v.startsWith("lab_session="));
-  if (!cookie) return;
-  return new Promise((resolve, reject) => {
-    const call = get(
-      "http://web:8080/api/v1" + path,
-      {
-        headers: { cookie, host: new URL(origin).host },
-        signal: AbortSignal.timeout(5000),
-      },
-      (response) => {
-        if (response.statusCode !== 200) {
-          response.resume();
-          resolve();
-          return;
-        }
-        let body = "";
-        response.setEncoding("utf8");
-        response.on("data", (part) => (body += part));
-        response.on("error", reject);
-        response.on("end", () => {
-          try {
-            resolve(JSON.parse(body));
-          } catch (err) {
-            reject(err);
-          }
-        });
-      },
-    );
-    call.on("error", reject);
-  });
-}
+const portal = (req, path) => lookup(req, path, origin, process.env.LAB_PORTAL_SOCKET);
 async function remember(id) {
   const result = await db.query(
     `insert into provider_state(model,id,body,expires)
