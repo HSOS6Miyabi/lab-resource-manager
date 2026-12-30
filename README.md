@@ -3,6 +3,7 @@
 Rust 后端、PostgreSQL、Web 管理和成员面板。服务器及应用权限独立核验，部门与用户组分开管理。新账号只接受管理员复制的部门邀请链接；已登录成员可申请延期。
 
 - [系统设计](docs/SYSTEM_DESIGN.zh-CN.md)
+- [维护交接与用户需求台账](docs/MAINTENANCE_HANDOFF.zh-CN.md)
 - [实施台账](docs/IMPLEMENTATION_STATUS.zh-CN.md)
 - [已确认运行决策与验收边界](docs/OPERATIONS-DECISIONS.zh-CN.md)
 - [Docker Compose 配置与部署](deploy/README.zh-CN.md)
